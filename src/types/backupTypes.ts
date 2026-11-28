@@ -5,7 +5,9 @@ import { Patrulla } from './patrullaTypes';
 
 export type TipoRespaldo = 'AUTOMATICO' | 'MANUAL' | 'EMERGENCIA_PRE_RESTAURACION';
 
-export type EstadoRespaldo = 'CORRECTO' | 'CORRUPTO' | 'EN_PROCESO';
+export type EstadoRespaldo = 'CORRECTO' | 'CORRUPTO' | 'EN_PROCESO' | 'COMPLETADO_PRE_RESTAURACION';
+
+export type TipoAlmacenamientoRespaldo = 'INLINE' | 'FRAGMENTADO';
 
 export interface EstadisticasRespaldo {
   totalCuadrantes: number;
@@ -38,12 +40,16 @@ export interface RespaldoOperativo {
   tipoServicio: TipoServicio; // 'GUARDIA' (U.G.) | 'US' (U.S.)
   tipo: TipoRespaldo;
   estado: EstadoRespaldo;
-  versionEsquema: string; // "v1.0"
+  versionEsquema: string; // "v2.0-sha256" (o histórico "v1.0")
   checksumIntegridad: string;
   checksumSha256?: string; // SHA-256 hexadecimal (64 chars) sobre el JSON canónico de `datos`
+  almacenamiento?: TipoAlmacenamientoRespaldo;
+  totalFragmentos?: number;
+  tamanoAproxBytes?: number;
+  conteoPorColeccion?: Record<string, number>;
   motivo?: string;
   estadisticas: EstadisticasRespaldo;
-  datos: SnapshotDatosOperativos;
+  datos: SnapshotDatosOperativos | null;
   creadoPorUid: string;
   creadoPorNombre: string;
   origen: 'CLIENTE_ADMIN' | 'SISTEMA_AUTOMATICO' | 'SERVIDOR_BACKGROUND';
@@ -59,6 +65,10 @@ export interface RespaldoResumen {
   estado: EstadoRespaldo;
   versionEsquema: string;
   checksumIntegridad: string;
+  checksumSha256?: string;
+  almacenamiento?: TipoAlmacenamientoRespaldo;
+  totalFragmentos?: number;
+  tamanoAproxBytes?: number;
   motivo?: string;
   estadisticas: EstadisticasRespaldo;
   creadoPorNombre: string;

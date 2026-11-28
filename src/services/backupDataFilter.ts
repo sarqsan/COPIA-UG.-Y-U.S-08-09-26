@@ -220,8 +220,51 @@ export const calcularEstadisticasSnapshot = (
   };
 };
 
+const SHA256_HEX_64_REGEX = /^[0-9a-f]{64}$/i;
+
+/**
+ * Mensaje inequívoco para respaldos históricos v1.0 sin verificación SHA-256 del contenido.
+ */
+export const MENSAJE_RESPALDO_HISTORICO_V1 =
+  'Histórico v1.0 — solo consulta. No dispone de verificación SHA-256 del contenido y no es restaurable automáticamente.';
+
+/**
+ * Indica si un respaldo dispone del campo criptográfico `checksumSha256` (64 hex)
+ * exigido obligatoriamente por el servidor para permitir su restauración.
+ */
+export const tieneVerificacionSha256Contenido = (
+  respaldo?: { checksumSha256?: string } | null
+): boolean => {
+  return (
+    typeof respaldo?.checksumSha256 === 'string' &&
+    SHA256_HEX_64_REGEX.test(respaldo.checksumSha256.trim())
+  );
+};
+
+/**
+ * Identifica de forma inequívoca los respaldos históricos v1.0 que tienen el formato antiguo
+ * `CHK-...` (o esquema `v1.0`) y carecen de verificación SHA-256 criptográfica del contenido.
+ */
+export const esRespaldoHistoricoV1NoRestaurable = (
+  respaldo?: {
+    versionEsquema?: string;
+    checksumIntegridad?: string;
+    checksumSha256?: string;
+  } | null
+): boolean => {
+  if (!respaldo) return false;
+  if (tieneVerificacionSha256Contenido(respaldo)) {
+    return false;
+  }
+  const chk = String(respaldo.checksumIntegridad || '').trim();
+  const version = String(respaldo.versionEsquema || '').trim().toLowerCase();
+  return chk.startsWith('CHK-') || version === 'v1.0';
+};
+
 /**
  * Valida exhaustivamente la integridad interna de un respaldo antes de permitir su restauración.
+ * Para respaldos fragmentados (`almacenamiento === 'FRAGMENTADO'`), NO exige `datos` como objeto
+ * ni intenta reconstruir/validar fragmentos en el navegador: delega la verificación íntegra al servidor.
  */
 export const validarIntegridadRespaldo = (
   respaldo: RespaldoOperativo
@@ -252,7 +295,21 @@ export const validarIntegridadRespaldo = (
     errores.push(`Tipo de respaldo inválido: "${respaldo.tipo}".`);
   }
 
-  // 2. Validar estructura de datos
+  // 1.B Respaldos fragmentados del servidor: datos === null es esperado;
+  // la verificación obligatoria de manifiesto, SHA-256 global y fragmentos se delega al servidor.
+  if (respaldo.almacenamiento === 'FRAGMENTADO') {
+    advertencias.push(
+      'Respaldo fragmentado: la validación obligatoria del manifiesto, SHA-256 global y cada fragmento se ejecuta exclusivamente en el servidor.'
+    );
+    return {
+      valido: errores.length === 0,
+      errores,
+      advertencias,
+      totalRegistrosVerificados: respaldo.estadisticas?.totalRegistros || 0,
+    };
+  }
+
+  // 2. Validar estructura de datos (solo respaldos inline)
   const datos = respaldo.datos;
   if (!datos || typeof datos !== 'object') {
     errores.push('El respaldo no contiene el contenedor de datos operativos.');

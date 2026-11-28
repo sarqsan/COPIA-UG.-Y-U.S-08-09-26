@@ -14,6 +14,11 @@ import {
   getRespaldoById,
   eliminarRespaldo,
 } from '../../services/backupRestoreService';
+import {
+  esRespaldoHistoricoV1NoRestaurable,
+  tieneVerificacionSha256Contenido,
+  MENSAJE_RESPALDO_HISTORICO_V1,
+} from '../../services/backupDataFilter';
 import { useAuth } from '../../firebase/context';
 import {
   Database,
@@ -146,6 +151,14 @@ export const RespaldosModuleView: React.FC<RespaldosModuleViewProps> = ({
         return;
       }
 
+      if (esRespaldoHistoricoV1NoRestaurable(backupAyer)) {
+        setErrorMsg(
+          `El respaldo más reciente anterior ("${backupAyer.id}") corresponde a un formato antiguo: ${MENSAJE_RESPALDO_HISTORICO_V1}`
+        );
+        setProcesando(false);
+        return;
+      }
+
       // Abrir modal de confirmación con este backup
       const resumen: RespaldoResumen = {
         id: backupAyer.id,
@@ -157,6 +170,10 @@ export const RespaldosModuleView: React.FC<RespaldosModuleViewProps> = ({
         estado: backupAyer.estado,
         versionEsquema: backupAyer.versionEsquema,
         checksumIntegridad: backupAyer.checksumIntegridad,
+        checksumSha256: backupAyer.checksumSha256,
+        almacenamiento: backupAyer.almacenamiento,
+        totalFragmentos: backupAyer.totalFragmentos,
+        tamanoAproxBytes: backupAyer.tamanoAproxBytes,
         motivo: backupAyer.motivo,
         estadisticas: backupAyer.estadisticas,
         creadoPorNombre: backupAyer.creadoPorNombre,
@@ -407,10 +424,15 @@ export const RespaldosModuleView: React.FC<RespaldosModuleViewProps> = ({
                   const esUS = respaldo.tipoServicio === 'US';
                   const esEmergencia = respaldo.tipo === 'EMERGENCIA_PRE_RESTAURACION';
                   const esDiario = respaldo.tipo === 'AUTOMATICO';
+                  const esHistoricoV1 = esRespaldoHistoricoV1NoRestaurable(respaldo);
+                  const tieneSha256 = tieneVerificacionSha256Contenido(respaldo);
+                  const esFragmentado = respaldo.almacenamiento === 'FRAGMENTADO';
 
                   return (
                     <tr
                       key={respaldo.id}
+                      data-backup-id={respaldo.id}
+                      data-backup-historico-v1={esHistoricoV1 ? 'true' : 'false'}
                       className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition"
                     >
                       {/* Fecha / Hora */}
@@ -458,29 +480,52 @@ export const RespaldosModuleView: React.FC<RespaldosModuleViewProps> = ({
                             Respaldo Previo
                           </span>
                         )}
+                        {esFragmentado && (
+                          <span className="mt-1 inline-flex items-center gap-1 rounded-md bg-purple-50 dark:bg-purple-950/50 px-1.5 py-0.5 text-[10px] font-semibold text-purple-700 dark:text-purple-300">
+                            <Layers className="w-3 h-3" />
+                            Fragmentado ({respaldo.totalFragmentos || 0} partes)
+                          </span>
+                        )}
                       </td>
 
                       {/* Estado */}
                       <td className="py-3 px-4">
-                        <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-bold text-[11px]">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          OK
-                        </span>
+                        {esHistoricoV1 ? (
+                          <div className="space-y-1 max-w-xs">
+                            <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 dark:bg-amber-950/60 px-2 py-0.5 text-amber-800 dark:text-amber-300 font-bold text-[11px]">
+                              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                              Histórico v1.0 — solo consulta
+                            </span>
+                            <p className="text-[10px] leading-snug text-amber-800 dark:text-amber-300 font-medium">
+                              {MENSAJE_RESPALDO_HISTORICO_V1}
+                            </p>
+                          </div>
+                        ) : tieneSha256 ? (
+                          <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-bold text-[11px]">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Verificado SHA-256
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-slate-600 dark:text-slate-300 font-bold text-[11px]">
+                            <AlertCircle className="w-3.5 h-3.5" />
+                            Sin SHA-256 de contenido
+                          </span>
+                        )}
                       </td>
 
                       {/* Cuadrantes */}
                       <td className="py-3 px-4 text-center font-bold text-slate-700 dark:text-slate-300">
-                        {respaldo.estadisticas.totalCuadrantes}
+                        {respaldo.estadisticas?.totalCuadrantes ?? 0}
                       </td>
 
                       {/* Servicios */}
                       <td className="py-3 px-4 text-center font-bold text-slate-700 dark:text-slate-300">
-                        {respaldo.estadisticas.totalServicios}
+                        {respaldo.estadisticas?.totalServicios ?? 0}
                       </td>
 
                       {/* Personal */}
                       <td className="py-3 px-4 text-center font-bold text-slate-700 dark:text-slate-300">
-                        {respaldo.estadisticas.totalPersonas}
+                        {respaldo.estadisticas?.totalPersonas ?? 0}
                       </td>
 
                       {/* Acciones */}
@@ -494,20 +539,29 @@ export const RespaldosModuleView: React.FC<RespaldosModuleViewProps> = ({
                             <Eye className="w-4 h-4" />
                           </button>
 
-                          {isAdmin && (
-                            <button
-                              onClick={() => {
-                                setModalConfirmarRestauracion(respaldo);
-                                setConfirmacionTexto('');
-                                setCheckEntiendo(false);
-                              }}
-                              disabled={procesando}
-                              className="px-2.5 py-1 text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 rounded-lg transition cursor-pointer shadow-xs disabled:opacity-50"
-                              title="Restaurar este punto de respaldo"
-                            >
-                              Restaurar
-                            </button>
-                          )}
+                          {isAdmin &&
+                            (esHistoricoV1 ? (
+                              <span
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-amber-800 dark:text-amber-300 bg-amber-100/80 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 rounded-lg cursor-not-allowed select-none"
+                                title={MENSAJE_RESPALDO_HISTORICO_V1}
+                              >
+                                <Lock className="w-3 h-3" />
+                                Solo consulta
+                              </span>
+                            ) : (
+                              <button
+                                onClick={() => {
+                                  setModalConfirmarRestauracion(respaldo);
+                                  setConfirmacionTexto('');
+                                  setCheckEntiendo(false);
+                                }}
+                                disabled={procesando}
+                                className="px-2.5 py-1 text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 rounded-lg transition cursor-pointer shadow-xs disabled:opacity-50"
+                                title="Restaurar este punto de respaldo mediante el servidor"
+                              >
+                                Restaurar
+                              </button>
+                            ))}
                         </div>
                       </td>
                     </tr>
@@ -683,6 +737,13 @@ export const RespaldosModuleView: React.FC<RespaldosModuleViewProps> = ({
               </button>
             </div>
 
+            {esRespaldoHistoricoV1NoRestaurable(respaldoDetalle) && (
+              <div className="p-3.5 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                <span>{MENSAJE_RESPALDO_HISTORICO_V1}</span>
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-3 text-xs">
               <div className="p-3 bg-slate-50 dark:bg-slate-800 rounded-xl">
                 <span className="text-slate-400 block">Fecha y Hora</span>
@@ -700,25 +761,34 @@ export const RespaldosModuleView: React.FC<RespaldosModuleViewProps> = ({
                 <span className="text-slate-400 block">Versión de Esquema</span>
                 <span className="font-bold text-slate-900 dark:text-white">
                   {respaldoDetalle.versionEsquema}
+                  {respaldoDetalle.almacenamiento === 'FRAGMENTADO'
+                    ? ` · Fragmentado (${respaldoDetalle.totalFragmentos || 0} partes)`
+                    : ''}
                 </span>
               </div>
               <div className="p-3 bg-slate-50 dark:bg-slate-800 rounded-xl">
-                <span className="text-slate-400 block">Checksum de Integridad</span>
-                <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                  {respaldoDetalle.checksumIntegridad}
-                </span>
+                <span className="text-slate-400 block">Verificación SHA-256 de Contenido</span>
+                {tieneVerificacionSha256Contenido(respaldoDetalle) ? (
+                  <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 break-all">
+                    {respaldoDetalle.checksumSha256}
+                  </span>
+                ) : (
+                  <span className="font-mono font-semibold text-amber-700 dark:text-amber-300 break-all">
+                    No disponible ({respaldoDetalle.checksumIntegridad || 'sin checksum SHA-256'})
+                  </span>
+                )}
               </div>
             </div>
 
             <div className="p-3 bg-slate-50 dark:bg-slate-800 rounded-xl text-xs space-y-1.5">
               <span className="font-bold text-slate-900 dark:text-white block">Contenido del Snapshot:</span>
               <div className="grid grid-cols-3 gap-2 text-slate-600 dark:text-slate-300">
-                <div>Cuadrantes: <strong>{respaldoDetalle.estadisticas.totalCuadrantes}</strong></div>
-                <div>Servicios: <strong>{respaldoDetalle.estadisticas.totalServicios}</strong></div>
-                <div>Personal: <strong>{respaldoDetalle.estadisticas.totalPersonas}</strong></div>
-                <div>Ausencias: <strong>{respaldoDetalle.estadisticas.totalAusenciasIncidencias}</strong></div>
-                <div>Cambios: <strong>{respaldoDetalle.estadisticas.totalSolicitudesCambio}</strong></div>
-                <div>Patrullas: <strong>{respaldoDetalle.estadisticas.totalPatrullas || 0}</strong></div>
+                <div>Cuadrantes: <strong>{respaldoDetalle.estadisticas?.totalCuadrantes ?? 0}</strong></div>
+                <div>Servicios: <strong>{respaldoDetalle.estadisticas?.totalServicios ?? 0}</strong></div>
+                <div>Personal: <strong>{respaldoDetalle.estadisticas?.totalPersonas ?? 0}</strong></div>
+                <div>Ausencias: <strong>{respaldoDetalle.estadisticas?.totalAusenciasIncidencias ?? 0}</strong></div>
+                <div>Cambios: <strong>{respaldoDetalle.estadisticas?.totalSolicitudesCambio ?? 0}</strong></div>
+                <div>Patrullas: <strong>{respaldoDetalle.estadisticas?.totalPatrullas ?? 0}</strong></div>
               </div>
             </div>
 

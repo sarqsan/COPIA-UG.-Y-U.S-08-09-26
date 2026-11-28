@@ -443,33 +443,114 @@ export async function verifyDocumentoViaServer(documento: DocumentoCambioFirmado
   }
 }
 
-export async function restoreBackupViaAdminServer(backupId: string): Promise<{
+export interface ServerBackupRestoreResult {
   success: boolean;
+  httpStatus?: number;
+  code?: string;
+  datosModificados?: boolean;
+  networkError?: boolean;
+  tipoServicio?: 'GUARDIA' | 'US';
   backupEmergenciaId?: string;
+  backupEmergenciaAlmacenamiento?: 'INLINE' | 'FRAGMENTADO';
+  backupEmergenciaFragmentos?: number;
   cuadrantesRestaurados?: number;
   serviciosRestaurados?: number;
   personasRestauradas?: number;
+  compensacionesRestauradas?: number;
   mensaje?: string;
   error?: string;
-}> {
+}
+
+const SENSITIVE_ERROR_PATTERN =
+  /(\/home\/|\/var\/|\/usr\/|\/tmp\/|[a-zA-Z]:\\|FIREBASE_SERVICE_ACCOUNT|AUTH_SESSION_SECRET|CSV_HMAC_SECRET|BEGIN PRIVATE KEY|firestore\.googleapis\.com|ECONNREFUSED|ETIMEDOUT|\bat\s+\S+\s*\(|TypeError:|ReferenceError:|SyntaxError:|Error:\s)/i;
+
+function getSafeRestoreFallbackMessage(httpStatus: number, code?: string): string {
+  if (httpStatus === 422 || code === 'BACKUP_INTEGRITY_ERROR') {
+    return 'El respaldo seleccionado no supera la verificación obligatoria de integridad. La restauración no se ha iniciado y no se ha modificado ningún dato.';
+  }
+  if (httpStatus === 401) {
+    return 'Sesión administrativa no válida o caducada. Inicia sesión nuevamente para restaurar respaldos.';
+  }
+  if (httpStatus === 403) {
+    return 'Acceso denegado: solo una cuenta administradora autorizada puede restaurar respaldos.';
+  }
+  if (httpStatus === 404) {
+    return 'El respaldo seleccionado no existe en el servidor. No se ha modificado ningún dato.';
+  }
+  if (httpStatus === 503) {
+    if (code === 'EMERGENCY_BACKUP_FAILED') {
+      return 'Restauración detenida antes de modificar datos: no se pudo almacenar o verificar el respaldo previo de emergencia.';
+    }
+    return 'El servicio administrativo de restauración no está disponible temporalmente. No se ha modificado ningún dato.';
+  }
+  if (httpStatus >= 500) {
+    return 'El servidor no pudo completar la restauración solicitada. La operación se ha detenido sin aplicar cambios desde el navegador.';
+  }
+  return 'El servidor rechazó la solicitud de restauración. No se ha modificado ningún dato.';
+}
+
+function sanitizeServerRestoreError(
+  rawError: unknown,
+  httpStatus: number,
+  code?: string
+): string {
+  const fallback = getSafeRestoreFallbackMessage(httpStatus, code);
+  if (typeof rawError !== 'string') return fallback;
+  const trimmed = rawError.trim();
+  if (!trimmed || trimmed.length > 360 || SENSITIVE_ERROR_PATTERN.test(trimmed)) {
+    return fallback;
+  }
+  return trimmed;
+}
+
+export async function restoreBackupViaAdminServer(
+  backupId: string
+): Promise<ServerBackupRestoreResult> {
   try {
     const res = await fetch('/api/admin/respaldos/restaurar', {
       method: 'POST',
       headers: buildAuthenticatedHeaders(),
+      credentials: 'include',
       body: JSON.stringify({ backupId }),
     });
-    const data = await res.json();
-    if (!res.ok || !data.success) {
+
+    let data: any = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+
+    const code = typeof data?.code === 'string' ? data.code : undefined;
+
+    if (!res.ok || !data?.success) {
       return {
         success: false,
-        error: data?.error || 'No se pudo completar la restauración en el servidor.',
+        httpStatus: res.status,
+        code: code || `HTTP_${res.status}`,
+        datosModificados: data?.datosModificados === false ? false : undefined,
+        networkError: false,
+        error: sanitizeServerRestoreError(data?.error, res.status, code),
       };
     }
-    return data;
-  } catch {
+
+    return {
+      ...data,
+      success: true,
+      httpStatus: res.status,
+      networkError: false,
+    };
+  } catch (err: any) {
+    const isAbort = err?.name === 'AbortError' || /timeout/i.test(String(err?.message || ''));
     return {
       success: false,
-      error: 'Servidor administrativo no accesible para restaurar respaldos.',
+      httpStatus: 0,
+      code: isAbort ? 'NETWORK_TIMEOUT' : 'NETWORK_ERROR',
+      datosModificados: false,
+      networkError: true,
+      error: isAbort
+        ? 'La conexión con el servidor administrativo agotó el tiempo de espera. Restauración abortada sin modificar ningún dato.'
+        : 'No se pudo conectar con el servidor administrativo para validar y ejecutar la restauración. Operación abortada sin modificar ningún dato.',
     };
   }
 }
