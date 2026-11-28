@@ -335,7 +335,8 @@ async function run() {
 
       const rulesNorm = fs.readFileSync(path.join(REPO_ROOT, 'firestore.rules'), 'utf8').replace(/\s+/g, ' ');
       assert.ok(
-        rulesNorm.includes('allow read: if isAdmin() || ( isActiveUser() && currentPersonaId() == personaId );') ||
+        rulesNorm.includes('allow read: if canReadOwnPersonaOrAdmin(personaId);') ||
+          rulesNorm.includes('allow read: if isAdmin() || ( isActiveUser() && currentPersonaId() == personaId );') ||
           rulesNorm.includes('allow read: if isAdmin() || (isActiveUser() && currentPersonaId() == personaId);'),
         'firestore.rules debe limitar lectura directa de /personas/{personaId} al titular o ADMIN'
       );
