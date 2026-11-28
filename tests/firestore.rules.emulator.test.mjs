@@ -1367,21 +1367,21 @@ async function main() {
     await assertSucceeds(
       adminLegacyBootDb.doc('aceptaciones_proteccion_datos/admin-legacy-boot').set({
         uid: 'admin-legacy-boot',
-        version: CURRENT_PD_VERSION,
-        textoId: CURRENT_PD_TEXT_ID,
-        textoSha256: CURRENT_PD_SHA256,
+        version: CURRENT_DP_VERSION,
+        textoId: 'aviso-proteccion-datos-ug-us-2026-11-27-v4',
+        textoSha256: V4_SHA256,
         estado: 'ACEPTADO',
         fechaHoraAceptacion: '2026-11-28T00:00:00.000Z',
       })
     );
     await assertSucceeds(
       adminLegacyBootDb
-        .doc(`aceptaciones_proteccion_datos/admin-legacy-boot/historial/${CURRENT_PD_VERSION}`)
+        .doc(`aceptaciones_proteccion_datos/admin-legacy-boot/historial/${CURRENT_DP_VERSION}`)
         .set({
           uid: 'admin-legacy-boot',
-          version: CURRENT_PD_VERSION,
-          textoId: CURRENT_PD_TEXT_ID,
-          textoSha256: CURRENT_PD_SHA256,
+          version: CURRENT_DP_VERSION,
+          textoId: 'aviso-proteccion-datos-ug-us-2026-11-27-v4',
+          textoSha256: V4_SHA256,
           estado: 'ACEPTADO',
           fechaHoraAceptacion: '2026-11-28T00:00:00.000Z',
         })
