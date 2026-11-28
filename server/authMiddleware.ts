@@ -7,8 +7,19 @@ import {
   type DataProtectionAcceptanceRecord,
 } from '../src/constants/proteccionDatosAviso';
 
+import {
+  runWithZeroIamAuthContext,
+  type ZeroIamRequestAuthContext,
+} from './zeroIamServerStore';
+import {
+  FirebaseIdTokenVerificationError,
+  getConfiguredFirebaseProjectId,
+  verifyFirebaseIdTokenZeroIam,
+  type VerifyFirebaseIdTokenOptions,
+} from './firebaseIdTokenVerifier';
+
 export interface AuthenticatedRequest extends Request {
-  authUser?: AuthSessionPayload;
+  authUser?: AuthSessionPayload & { firebaseUid?: string; authTime?: number };
   rawAuthToken?: string;
 }
 
@@ -104,6 +115,22 @@ export function extractBearerToken(req: Request): string | null {
 }
 
 export interface AuthMiddlewareDeps {
+  /** Activa el modo Zero-IAM estricto: exige exclusivamente Firebase ID Token RS256 (sin JWT propio/cookies) */
+  zeroIamMode?: boolean;
+  zeroIamVerifyOptions?: VerifyFirebaseIdTokenOptions;
+  resolveZeroIamAccount?: (
+    firebaseUid: string
+  ) => Promise<{
+    uid: string;
+    rol: 'ADMIN' | 'USUARIO';
+    personaId: string | null;
+    tipoServicio?: 'GUARDIA' | 'US';
+    nombre: string;
+    username?: string;
+    email?: string;
+    activo: boolean;
+    tokenValidAfter?: number;
+  } | null>;
   verifyFirebaseIdToken?: (token: string) => Promise<AuthSessionPayload | null>;
   isSessionJtiRevoked?: (jti: string) => Promise<boolean>;
   getAccountAuthState?: (
@@ -113,9 +140,12 @@ export interface AuthMiddlewareDeps {
 }
 
 /**
- * Middleware de autenticación obligatoria para endpoints /api/* protegidos (R-04, NC-11, NC-15).
- * Comprueba firma del token, expiración, revocación persistente en servidor,
- * estado activo de la cuenta e invalidación tras cambio de contraseña (tokenValidAfter).
+ * Middleware de autenticación obligatoria para endpoints /api/* protegidos (R-04, NC-11, NC-15, Zero-IAM).
+ * - En modo Zero-IAM: exige exclusivamente un Firebase ID Token RS256 verificado criptográficamente
+ *   (firma, alg, kid, iss, aud, proyecto, sub, exp, iat, auth_time), NUNCA acepta cookies ni
+ *   tokens HMAC propios como sustituto de identidad, y propaga el contexto aislado por petición
+ *   para que todas las llamadas a Firestore REST queden sujetas a `firestore.rules`.
+ * - En modo Admin SDK / pruebas locales: mantiene compatibilidad con sesiones verificadas y ID Tokens.
  */
 export function createRequireAuthMiddleware(deps: AuthMiddlewareDeps = {}) {
   return async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
@@ -133,6 +163,157 @@ export function createRequireAuthMiddleware(deps: AuthMiddlewareDeps = {}) {
       return res.status(401).json({
         success: false,
         error: 'Autenticación requerida. Inicia sesión para continuar.',
+      });
+    }
+
+    // MODO ZERO-IAM ESTRICTO: exclusivamente Firebase ID Token RS256 + verificación real en Firestore REST
+    if (deps.zeroIamMode && deps.resolveZeroIamAccount) {
+      let verified;
+      try {
+        verified = await verifyFirebaseIdTokenZeroIam(token, {
+          projectId: getConfiguredFirebaseProjectId(),
+          ...(deps.zeroIamVerifyOptions || {}),
+        });
+      } catch (err: any) {
+        const code =
+          err instanceof FirebaseIdTokenVerificationError ? err.code : 'INVALID_TOKEN';
+        recordSecurityAudit(
+          req,
+          {
+            event: 'API_ACCESS_DENIED',
+            outcome: 'DENIED',
+            detail: `Firebase ID Token rechazado (${code}).`,
+          },
+          deps.persistAudit
+        );
+        return res.status(401).json({
+          success: false,
+          code,
+          error:
+            code === 'TOKEN_EXPIRED'
+              ? 'Tu sesión ha expirado. Vuelve a iniciar sesión.'
+              : 'Sesión inválida o no verificada. Vuelve a iniciar sesión.',
+        });
+      }
+
+      const initialCtx: ZeroIamRequestAuthContext = {
+        firebaseIdToken: token,
+        firebaseUid: verified.uid,
+      };
+
+      return runWithZeroIamAuthContext(initialCtx, async () => {
+        try {
+          const account = await deps.resolveZeroIamAccount!(verified.uid);
+          if (!account) {
+            recordSecurityAudit(
+              req,
+              {
+                event: 'UNAUTHORIZED_FIREBASE_ACCOUNT',
+                actorUid: verified.uid,
+                outcome: 'DENIED',
+                detail: 'Cuenta Firebase Auth sin registro autorizado en /cuentas ni /auth_links.',
+              },
+              deps.persistAudit
+            );
+            return res.status(403).json({
+              success: false,
+              code: 'ACCOUNT_NOT_AUTHORIZED',
+              error: 'Tu cuenta no está registrada o autorizada en el sistema.',
+            });
+          }
+
+          if (!account.activo) {
+            recordSecurityAudit(
+              req,
+              {
+                event: 'DISABLED_ACCOUNT_BLOCKED',
+                actorUid: account.uid,
+                actorRol: account.rol,
+                outcome: 'DENIED',
+                detail: 'Sesión Zero-IAM rechazada: cuenta desactivada.',
+              },
+              deps.persistAudit
+            );
+            return res.status(403).json({
+              success: false,
+              code: 'ACCOUNT_DISABLED',
+              error: 'Tu cuenta se encuentra desactivada. Contacta con los administradores.',
+            });
+          }
+
+          const effectiveRol: 'ADMIN' | 'USUARIO' = account.rol === 'ADMIN' ? 'ADMIN' : 'USUARIO';
+          const effectiveUnit: 'GUARDIA' | 'US' =
+            account.tipoServicio === 'US' ? 'US' : 'GUARDIA';
+
+          initialCtx.cuentaUid = account.uid;
+          initialCtx.rol = effectiveRol;
+          initialCtx.personaId = account.personaId ?? null;
+          initialCtx.tipoServicio = effectiveUnit;
+
+          if (deps.isSessionJtiRevoked && (await deps.isSessionJtiRevoked(verified.tokenHash))) {
+            recordSecurityAudit(
+              req,
+              {
+                event: 'REVOKED_SESSION_BLOCKED',
+                actorUid: account.uid,
+                actorRol: effectiveRol,
+                outcome: 'DENIED',
+                detail: 'Intento de uso de Firebase ID Token revocado en Firestore.',
+              },
+              deps.persistAudit
+            );
+            return res.status(401).json({
+              success: false,
+              code: 'SESSION_REVOKED',
+              error: 'Sesión revocada. Vuelve a iniciar sesión.',
+            });
+          }
+
+          if (
+            typeof account.tokenValidAfter === 'number' &&
+            (verified.iat < account.tokenValidAfter || verified.authTime < account.tokenValidAfter)
+          ) {
+            recordSecurityAudit(
+              req,
+              {
+                event: 'STALE_SESSION_AFTER_PASSWORD_CHANGE',
+                actorUid: account.uid,
+                actorRol: effectiveRol,
+                outcome: 'DENIED',
+                detail: 'Firebase ID Token anterior a tokenValidAfter (cambio de credenciales o cierre global).',
+              },
+              deps.persistAudit
+            );
+            return res.status(401).json({
+              success: false,
+              code: 'SESSION_STALE',
+              error: 'Tus credenciales fueron modificadas. Inicia sesión nuevamente.',
+            });
+          }
+
+          req.authUser = {
+            uid: account.uid,
+            firebaseUid: verified.uid,
+            rol: effectiveRol,
+            personaId: account.personaId ?? null,
+            tipoServicio: effectiveUnit,
+            nombre: account.nombre,
+            username: account.username || account.email || account.uid,
+            jti: verified.tokenHash,
+            iat: verified.iat,
+            exp: verified.exp,
+            authTime: verified.authTime,
+          };
+          req.rawAuthToken = token;
+          return next();
+        } catch (err: any) {
+          console.error('[ZeroIamAuth] Error verificando cuenta en Firestore REST:', err?.message || err);
+          return res.status(503).json({
+            success: false,
+            code: 'AUTH_BACKEND_UNAVAILABLE',
+            error: 'No se pudo verificar el estado de la cuenta en este momento.',
+          });
+        }
       });
     }
 

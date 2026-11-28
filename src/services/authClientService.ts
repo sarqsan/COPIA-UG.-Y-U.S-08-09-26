@@ -81,7 +81,10 @@ export async function loginViaServer(params: {
   totpCode?: string;
 }): Promise<{
   success: boolean;
+  authMode?: 'firebase-id-token' | 'session-token';
   sessionToken?: string;
+  firebaseIdToken?: string | null;
+  firebaseRefreshToken?: string | null;
   firebaseCustomToken?: string | null;
   cuenta?: Cuenta;
   proteccionDatos?: DataProtectionStatus;
@@ -107,9 +110,28 @@ export async function loginViaServer(params: {
     if (data.sessionToken) {
       setAuthSessionToken(data.sessionToken);
     }
+    // En modo Zero-IAM (sin Custom Token de Admin SDK), autenticar también el cliente
+    // Firebase Auth nativo para habilitar lecturas Firestore bajo firestore.rules y
+    // renovación automática del ID Token antes de expirar.
+    if (data.authMode === 'firebase-id-token' && !data.firebaseCustomToken) {
+      try {
+        const [{ signInWithEmailAndPassword }, { auth }] = await Promise.all([
+          import('firebase/auth'),
+          import('../firebase/config'),
+        ]);
+        const cleanId = params.identifier.trim().toLowerCase();
+        const candidateEmail = cleanId.includes('@') ? cleanId : `${cleanId}@grupo.local`;
+        await signInWithEmailAndPassword(auth, candidateEmail, params.password);
+      } catch (clientAuthErr: any) {
+        console.warn('[authClientService] Sincronización Firebase Auth cliente diferida:', clientAuthErr?.message || clientAuthErr);
+      }
+    }
     return {
       success: true,
+      authMode: data.authMode,
       sessionToken: data.sessionToken,
+      firebaseIdToken: data.firebaseIdToken ?? null,
+      firebaseRefreshToken: data.firebaseRefreshToken ?? null,
       firebaseCustomToken: data.firebaseCustomToken ?? null,
       cuenta: data.cuenta,
       proteccionDatos: data.proteccionDatos,
@@ -804,3 +826,125 @@ export async function fetchOperationalAusenciasUSViaServer(): Promise<{
     return { success: false, error: 'Error de conexión al consultar ausencias U.S.' };
   }
 }
+
+/**
+ * Obtiene la clave pública VAPID para registrar notificaciones Web Push RFC 8291/8292 (0 €).
+ */
+export async function fetchVapidPublicKeyViaServer(): Promise<{
+  configured: boolean;
+  publicKey: string | null;
+}> {
+  if (!getAuthSessionToken()) {
+    return { configured: false, publicKey: null };
+  }
+  try {
+    const res = await fetch('/api/push/vapid-public-key', {
+      method: 'GET',
+      headers: buildAuthenticatedHeaders(),
+    });
+    if (!res.ok) return { configured: false, publicKey: null };
+    const data = await res.json();
+    return {
+      configured: Boolean(data?.configured && data?.publicKey),
+      publicKey: typeof data?.publicKey === 'string' ? data.publicKey : null,
+    };
+  } catch {
+    return { configured: false, publicKey: null };
+  }
+}
+
+/**
+ * Registra una suscripción PushSubscription del navegador en el buzón cifrado del servidor.
+ */
+export async function registerWebPushSubscriptionViaServer(
+  subscription: PushSubscriptionJSON
+): Promise<{ success: boolean; subscriptionId?: string; error?: string }> {
+  if (!getAuthSessionToken()) {
+    return { success: false, error: 'Sesión no autenticada.' };
+  }
+  try {
+    const res = await fetch('/api/push/subscribe', {
+      method: 'POST',
+      headers: buildAuthenticatedHeaders(),
+      body: JSON.stringify({ subscription }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data?.success) {
+      return { success: false, error: data?.error || 'No se pudo registrar la suscripción Web Push.' };
+    }
+    return { success: true, subscriptionId: data.subscriptionId };
+  } catch {
+    return { success: false, error: 'Error de conexión al registrar suscripción Web Push.' };
+  }
+}
+
+/**
+ * ADMIN Zero-IAM: sincroniza las proyecciones operativas mínimas desde los datos maestros.
+ */
+export async function sincronizarIndicesZeroIamAdmin(): Promise<{
+  success: boolean;
+  directorioCount?: number;
+  matriculasCount?: number;
+  ausenciasCuposCount?: number;
+  error?: string;
+}> {
+  if (!getAuthSessionToken()) {
+    return { success: false, error: 'Sesión no autenticada.' };
+  }
+  try {
+    const res = await fetch('/api/admin/indices/sincronizar', {
+      method: 'POST',
+      headers: buildAuthenticatedHeaders(),
+    });
+    const data = await res.json();
+    if (!res.ok || !data?.success) {
+      return { success: false, error: data?.error || 'No se pudieron sincronizar los índices.' };
+    }
+    return {
+      success: true,
+      directorioCount: data.directorioCount,
+      matriculasCount: data.matriculasCount,
+      ausenciasCuposCount: data.ausenciasCuposCount,
+    };
+  } catch {
+    return { success: false, error: 'Error de conexión al sincronizar índices.' };
+  }
+}
+
+/**
+ * ADMIN Zero-IAM: vincula una cuenta heredada con Firebase Auth conservando uid y personaId históricos.
+ */
+export async function vincularCuentaHeredadaAdmin(params: {
+  cuentaUid: string;
+  firebaseUid?: string;
+  email?: string;
+  password?: string;
+}): Promise<{
+  success: boolean;
+  cuentaUidPreservado?: string;
+  personaIdPreservado?: string | null;
+  error?: string;
+}> {
+  if (!getAuthSessionToken()) {
+    return { success: false, error: 'Sesión no autenticada.' };
+  }
+  try {
+    const res = await fetch('/api/admin/cuentas/vincular-firebase-auth', {
+      method: 'POST',
+      headers: buildAuthenticatedHeaders(),
+      body: JSON.stringify(params),
+    });
+    const data = await res.json();
+    if (!res.ok || !data?.success) {
+      return { success: false, error: data?.error || 'No se pudo vincular la cuenta heredada.' };
+    }
+    return {
+      success: true,
+      cuentaUidPreservado: data.cuentaUidPreservado,
+      personaIdPreservado: data.personaIdPreservado,
+    };
+  } catch {
+    return { success: false, error: 'Error de conexión al vincular la cuenta heredada.' };
+  }
+}
+

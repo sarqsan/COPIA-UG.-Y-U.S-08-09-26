@@ -123,6 +123,11 @@ export function getCsvHmacSecret(): string {
 /**
  * Valida de forma anticipada (fail-fast) los secretos y credenciales obligatorias
  * al arrancar en producción. Nunca incluye valores de secretos en mensajes ni logs.
+ *
+ * En arquitectura Zero-IAM (predeterminada en producción), `FIREBASE_SERVICE_ACCOUNT_JSON`
+ * y `GOOGLE_APPLICATION_CREDENTIALS` NO son obligatorias para arrancar `/api/*`:
+ * la identidad se verifica con Firebase ID Tokens RS256 y las operaciones sobre Firestore
+ * se ejecutan vía REST con el token del usuario bajo `firestore.rules`.
  */
 export function assertProductionSecurityConfig(options?: {
   requireFirebaseAdmin?: boolean;
@@ -143,7 +148,7 @@ export function assertProductionSecurityConfig(options?: {
     missing.push('CSV_HMAC_SECRET');
   }
 
-  if (options?.requireFirebaseAdmin !== false) {
+  if (options?.requireFirebaseAdmin === true) {
     const hasServiceAccount = Boolean(process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim());
     const hasAdc = Boolean(process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim());
     if (!hasServiceAccount && !hasAdc) {
@@ -161,11 +166,30 @@ export function assertProductionSecurityConfig(options?: {
 
 export function getAllowedCorsOrigins(): string[] {
   const raw = process.env.CORS_ALLOWED_ORIGINS?.trim();
-  if (!raw) return [];
-  return raw
-    .split(',')
-    .map((o) => o.trim())
-    .filter(Boolean);
+  const explicit = raw
+    ? raw
+        .split(',')
+        .map((o) => o.trim().replace(/\/+$/, ''))
+        .filter(Boolean)
+    : [];
+
+  if (explicit.length > 0) {
+    return explicit;
+  }
+
+  // En Vercel Production/Preview sin CORS_ALLOWED_ORIGINS explícito, autorizar
+  // únicamente el origen propio inyectado por Vercel (bloqueando orígenes externos)
+  const autoOrigins: string[] = [];
+  const vercelProdHost = (process.env.VERCEL_PROJECT_PRODUCTION_URL || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  const vercelHost = (process.env.VERCEL_URL || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  if (vercelProdHost && /^[a-z0-9.-]+$/i.test(vercelProdHost)) {
+    autoOrigins.push(`https://${vercelProdHost}`);
+  }
+  if (vercelHost && /^[a-z0-9.-]+$/i.test(vercelHost)) {
+    const url = `https://${vercelHost}`;
+    if (!autoOrigins.includes(url)) autoOrigins.push(url);
+  }
+  return autoOrigins;
 }
 
 export function getConfiguredEmailSender(): string {

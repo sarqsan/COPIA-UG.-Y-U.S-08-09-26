@@ -138,9 +138,9 @@ test('FR-05 NC-03: incidencias_ausencia usa imaginariaNotificadaPersonaId y conf
   assert.ok(!block.includes('imaginariaPersonaId'));
 });
 
-test('FR-06 NC-03: subcolección cuentas/{uid}/fcmTokens/{tokenId} autorizada al propietario y ADMIN', () => {
+test('FR-06 NC-03: subcolección cuentas/{uid}/fcmTokens/{tokenId} autorizada al propietario (incl. auth_links) y ADMIN', () => {
   const block = extractMatchBlock(rules, 'match /fcmTokens/{tokenId}');
-  assert.ok(block.includes('request.auth.uid == uid'));
+  assert.ok(block.includes('isSelfAccount(uid)') || block.includes('request.auth.uid == uid'));
   assert.ok(block.includes('isAdmin()'));
   assert.ok(block.includes('allow create, update:'));
   assert.ok(block.includes('allow delete:'));
@@ -168,7 +168,11 @@ test('FR-08 Bloque 4: hasAcceptedCurrentDataProtection() + /aceptaciones_protecc
     'isActiveUser() debe exigir hasAcceptedCurrentDataProtection()'
   );
   const dpBlock = extractMatchBlock(rules, 'match /aceptaciones_proteccion_datos/{uid}');
-  assert.ok(dpBlock.includes('allow write: if false;'));
+  assert.ok(
+    dpBlock.includes('hasValidDataProtectionAcceptancePayload(uid)'),
+    'aceptaciones_proteccion_datos debe validar el esquema estricto con SHA-256 v4'
+  );
+  assert.ok(dpBlock.includes('allow update, delete: if false;'), 'aceptaciones_proteccion_datos debe ser estrictamente inmutable');
   assert.ok(rules.includes('match /decisiones_alias/{uid}'));
   assert.ok(rules.includes('match /propuestas_alias/{propuestaId}'));
   assert.ok(rules.includes('match /configuracion_politica_alias/{docId}'));
@@ -177,7 +181,7 @@ test('FR-08 Bloque 4: hasAcceptedCurrentDataProtection() + /aceptaciones_protecc
   assert.ok(rules.includes('match /invitaciones_alta/{tokenId}'));
 });
 
-test('FR-10 Orden Complementaria + Ampliación Alias: /cuentas/{uid}, /personas, /decisiones_alias, /propuestas_alias y /configuracion_politica_alias', () => {
+test('FR-10 Orden Complementaria + Ampliación Alias (Zero-IAM): /cuentas/{uid}, /personas, /decisiones_alias, /propuestas_alias y /configuracion_politica_alias', () => {
   const fnBlock = extractMatchBlock(rules, 'function hasOnlyAllowedUserSelfProfileChanges()');
   assert.ok(
     fnBlock.includes("changed.hasOnly(['ultimoAcceso'])"),
@@ -205,16 +209,18 @@ test('FR-10 Orden Complementaria + Ampliación Alias: /cuentas/{uid}, /personas,
   assert.ok(personasBlock.includes('allow delete: if false;'));
 
   const aliasBlock = extractMatchBlock(rules, 'match /decisiones_alias/{uid}');
-  assert.ok(aliasBlock.includes('allow write: if false;'));
-  assert.ok(aliasBlock.includes('request.auth.uid == uid'));
+  assert.ok(aliasBlock.includes('hasValidUserAliasAcceptDecision(uid)'), 'decisiones_alias solo permite al usuario registrar MANTENER o PROPUESTA_ENVIADA');
+  assert.ok(aliasBlock.includes('allow delete: if false;'), 'decisiones_alias es no borrable');
 
   const propuestasBlock = extractMatchBlock(rules, 'match /propuestas_alias/{propuestaId}');
-  assert.ok(propuestasBlock.includes('allow write: if false;'), 'Escritura directa en propuestas_alias debe estar prohibida');
+  assert.ok(propuestasBlock.includes('hasValidUserAliasProposalPayload()'), 'propuestas_alias solo permite crear en PENDIENTE_REVISION');
+  assert.ok(propuestasBlock.includes('allow update: if isAdmin();'), 'Solo ADMIN puede aprobar/rechazar propuestas de alias');
+  assert.ok(propuestasBlock.includes('allow delete: if false;'), 'propuestas_alias es no borrable');
   assert.ok(propuestasBlock.includes('resource.data.uid == request.auth.uid'), 'Usuario solo puede leer sus propias propuestas');
   assert.ok(propuestasBlock.includes('isAdmin()'));
 
   const politicaBlock = extractMatchBlock(rules, 'match /configuracion_politica_alias/{docId}');
-  assert.ok(politicaBlock.includes('allow read, write: if false;'), 'Política de términos restringidos debe ser inaccesible desde cliente');
+  assert.ok(politicaBlock.includes('allow read, write: if isAdmin();'), 'Política de términos restringidos debe ser exclusiva de ADMIN');
 });
 
 test('FR-09 NC-10: allow delete: if false activo en colecciones con trazabilidad histórica', () => {
@@ -333,6 +339,46 @@ test('FR-15 3.A + 3.B + 3.G: guardas de existencia CEL, campo canónico fechaLei
 
   const rlBlock = extractMatchBlock(rules, 'match /rate_limits_servidor/{limitKey}');
   assert.ok(rlBlock.includes('allow read, write: if false;'), 'rate_limits_servidor debe estar bloqueada desde cliente');
+});
+
+test('FR-16 Zero-IAM: auth_links, proyecciones mínimas, rate_limits monotónicos, revocación append-only y push_buzones cifrados', () => {
+  assert.ok(rules.includes('function resolvedAccountUid()'));
+  assert.ok(
+    rules.includes('d8e02236cd0a4c1fc1ddfb7f8ffaccc412976bd618a40a093c5143f8c4859ab6'),
+    'firestore.rules debe fijar el SHA-256 exacto del texto legal vigente v4 (computeSha256Utf8(getProteccionDatosTextoCompleto()))'
+  );
+
+  const authLinksBlock = extractMatchBlock(rules, 'match /auth_links/{firebaseUid}');
+  assert.ok(authLinksBlock.includes('allow list: if isAdmin();'));
+  assert.ok(authLinksBlock.includes('allow create, update: if isAdmin()'));
+  assert.ok(authLinksBlock.includes('allow delete: if false;'));
+
+  const matIdxBlock = extractMatchBlock(rules, 'match /matriculas_indice_verificacion/{plateHash}');
+  assert.ok(matIdxBlock.includes("currentUnit() == 'US'"));
+  assert.ok(matIdxBlock.includes('allow list: if false;'), 'matriculas_indice_verificacion jamás debe permitir list');
+  assert.ok(matIdxBlock.includes('allow create, update: if isAdmin();'));
+  assert.ok(matIdxBlock.includes('allow delete: if false;'));
+
+  const dirBlock = extractMatchBlock(rules, 'match /directorio_operativo/{personaId}');
+  assert.ok(dirBlock.includes('allow create, update: if isAdmin();'));
+  assert.ok(dirBlock.includes('allow delete: if false;'));
+
+  const cuposBlock = extractMatchBlock(rules, 'match /ausencias_us_cupos/{ausenciaId}');
+  assert.ok(cuposBlock.includes("currentUnit() == 'US'"));
+  assert.ok(cuposBlock.includes('allow create, update: if isAdmin();'));
+  assert.ok(cuposBlock.includes('allow delete: if false;'));
+
+  const pushBlock = extractMatchBlock(rules, 'match /push_buzones/{uid}');
+  assert.ok(pushBlock.includes('hasValidPushMailboxSelfWrite(uid)'));
+  assert.ok(pushBlock.includes('allow delete: if false;'));
+
+  const rlUserBlock = extractMatchBlock(rules, 'match /rate_limits/{bucketKey}');
+  assert.ok(rlUserBlock.includes('hasValidInitialRateLimit(bucketKey)'));
+  assert.ok(rlUserBlock.includes('hasValidRateLimitAdvance(bucketKey)'));
+  assert.ok(rlUserBlock.includes('allow delete: if false;'));
+
+  const revUserBlock = extractMatchBlock(rules, 'match /sesiones_revocadas/{tokenHash}');
+  assert.ok(revUserBlock.includes('allow update, delete: if false;'));
 });
 
 console.log('\n====================================================================');

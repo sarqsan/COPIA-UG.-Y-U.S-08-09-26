@@ -791,6 +791,226 @@ async function main() {
     await assertFails(adminDb.doc('rate_limits_servidor/rl-test-1').get());
     await assertFails(adminDb.doc('rate_limits_servidor/rl-new').set({ count: 0 }));
 
+    // 13. ZERO-IAM: auth_links (cuentas heredadas), Aviso v4 con SHA-256, propuestas_alias, rate_limits monotónicos,
+    //     sesiones_revocadas append-only, fragmentos de respaldo >1 MiB y proyecciones mínimas
+    section('13. zero-iam-rules');
+    const V4_SHA256 = 'd8e02236cd0a4c1fc1ddfb7f8ffaccc412976bd618a40a093c5143f8c4859ab6';
+
+    // 13.1 auth_links: solo ADMIN puede crear/listar; usuario vinculado resuelve su cuenta heredada y personaId
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc('cuentas/legacy-us-99').set({
+        uid: 'legacy-us-99',
+        personaId: 'pers-us-legacy-99',
+        rol: 'USUARIO',
+        tipoServicio: 'US',
+        activo: true,
+      });
+      await db.doc('personas/pers-us-legacy-99').set({
+        id: 'pers-us-legacy-99',
+        nombre: 'Integrante Heredado',
+        tipoServicio: 'US',
+        grupo: 'US_SEGURIDAD',
+      });
+      await db.doc('directorio_operativo/pers-us-1').set({
+        id: 'pers-us-1',
+        alias: 'LinceUS',
+        empleo: 'ROL 2',
+        grupo: 'US_SEGURIDAD',
+        tipoServicio: 'US',
+        activo: true,
+      });
+      await db.doc('directorio_operativo/pers-ug-1').set({
+        id: 'pers-ug-1',
+        alias: 'BravoUG',
+        empleo: 'ROL 2',
+        grupo: 'U.G.',
+        tipoServicio: 'GUARDIA',
+        activo: true,
+      });
+      await db.doc('matriculas_indice_verificacion/hash-mat-01').set({
+        activo: true,
+        fechaActualizacion: '2026-11-28T00:00:00.000Z',
+      });
+      await db.doc('ausencias_us_cupos/aus-us-cupo-1').set({
+        id: 'aus-us-cupo-1',
+        fechaInicio: '2026-12-10',
+        fechaFin: '2026-12-12',
+        estado: 'APROBADA',
+        tipoServicio: 'US',
+      });
+      await db.doc('push_buzones/ug-1').set({
+        uid: 'ug-1',
+        personaId: 'pers-ug-1',
+        rol: 'USUARIO',
+        tipoServicio: 'GUARDIA',
+        activo: true,
+        encryptedSubscriptions: {},
+      });
+    });
+
+    await assertFails(
+      usDb.doc('auth_links/fb-uid-legacy-99').set({
+        firebaseUid: 'fb-uid-legacy-99',
+        cuentaUid: 'legacy-us-99',
+      })
+    );
+    await assertSucceeds(
+      adminDb.doc('auth_links/fb-uid-legacy-99').set({
+        firebaseUid: 'fb-uid-legacy-99',
+        cuentaUid: 'legacy-us-99',
+      })
+    );
+    await assertFails(adminDb.doc('auth_links/fb-uid-legacy-99').delete());
+    await assertFails(usDb.collection('auth_links').get());
+
+    const legacyLinkedDb = testEnv.authenticatedContext('fb-uid-legacy-99').firestore();
+    await assertSucceeds(legacyLinkedDb.doc('auth_links/fb-uid-legacy-99').get());
+    await assertSucceeds(legacyLinkedDb.doc('cuentas/legacy-us-99').get());
+    // Sin aceptar Aviso v4 todavía, cuadrantes sigue bloqueado
+    await assertFails(legacyLinkedDb.doc('cuadrantes/cuad-us').get());
+
+    // Aceptación Aviso v4 con SHA-256 erróneo -> DENEGADA; con SHA-256 v4 válido -> PERMITIDA; update/delete -> DENEGADA
+    await assertFails(
+      legacyLinkedDb.doc('aceptaciones_proteccion_datos/legacy-us-99').set({
+        uid: 'legacy-us-99',
+        version: CURRENT_DP_VERSION,
+        textoId: 'aviso-proteccion-datos-ug-us-2026-11-27-v4',
+        textoSha256: '0'.repeat(64),
+        estado: 'ACEPTADO',
+        fechaHoraAceptacion: '2026-11-28T10:00:00.000Z',
+      })
+    );
+    await assertSucceeds(
+      legacyLinkedDb.doc('aceptaciones_proteccion_datos/legacy-us-99').set({
+        uid: 'legacy-us-99',
+        version: CURRENT_DP_VERSION,
+        textoId: 'aviso-proteccion-datos-ug-us-2026-11-27-v4',
+        textoSha256: V4_SHA256,
+        estado: 'ACEPTADO',
+        fechaHoraAceptacion: '2026-11-28T10:00:00.000Z',
+      })
+    );
+    await assertFails(
+      legacyLinkedDb.doc('aceptaciones_proteccion_datos/legacy-us-99').update({ estado: 'REVOCADO' })
+    );
+    await assertFails(legacyLinkedDb.doc('aceptaciones_proteccion_datos/legacy-us-99').delete());
+
+    // Tras aceptar Aviso v4, el usuario heredado vinculado accede a su ficha y cuadrantes U.S., pero NO a U.G. ni terceros
+    await assertSucceeds(legacyLinkedDb.doc('personas/pers-us-legacy-99').get());
+    await assertSucceeds(legacyLinkedDb.doc('cuadrantes/cuad-us').get());
+    await assertFails(legacyLinkedDb.doc('cuadrantes/cuad-ug').get());
+    await assertFails(legacyLinkedDb.doc('personas/pers-us-1').get());
+
+    // 13.2 Anti-escalada en /cuentas/{uid}: nunca auto-asignar ADMIN, personaId o activo; ciclo de vida monotónico
+    await assertFails(ugDb.doc('cuentas/ug-1').update({ rol: 'ADMIN' }));
+    await assertFails(ugDb.doc('cuentas/ug-1').update({ personaId: 'pers-us-1' }));
+    await assertSucceeds(ugDb.doc('cuentas/ug-1').update({ tokenValidAfter: 1000, requiereCambioCredenciales: false }));
+    await assertFails(ugDb.doc('cuentas/ug-1').update({ tokenValidAfter: 500 }));
+    await assertFails(ugDb.doc('cuentas/ug-1').update({ requiereCambioCredenciales: true }));
+
+    // 13.3 propuestas_alias: usuario crea PENDIENTE_REVISION; no puede aprobar ni crear APROBADA; ADMIN sí aprueba
+    await assertSucceeds(
+      ugDb.doc('propuestas_alias/prop-ug-valid').set({
+        id: 'prop-ug-valid',
+        uid: 'ug-1',
+        estado: 'PENDIENTE_REVISION',
+        aliasPropuesto: 'BravoNuevo',
+        fechaSolicitud: '2026-11-28T11:00:00.000Z',
+      })
+    );
+    await assertFails(ugDb.doc('propuestas_alias/prop-ug-valid').update({ estado: 'APROBADA' }));
+    await assertSucceeds(adminDb.doc('propuestas_alias/prop-ug-valid').update({ estado: 'APROBADA' }));
+    await assertFails(adminDb.doc('propuestas_alias/prop-ug-valid').delete());
+
+    // 13.4 sesiones_revocadas (append-only) y rate_limits monotónicos en /cuentas/{uid}
+    await assertSucceeds(
+      ugDb.doc('cuentas/ug-1/sesiones_revocadas/tokhash-01').set({
+        tokenHash: 'tokhash-01',
+        exp: Math.floor(Date.now() / 1000) + 3600,
+      })
+    );
+    await assertFails(ugDb.doc('cuentas/ug-1/sesiones_revocadas/tokhash-01').delete());
+    await assertFails(usDb.doc('cuentas/ug-1/sesiones_revocadas/tokhash-01').get());
+
+    const futureResetMs = Date.now() + 15 * 60 * 1000;
+    await assertSucceeds(
+      ugDb.doc('cuentas/ug-1/rate_limits/doc_verif').set({
+        bucketKey: 'doc_verif',
+        bucket: 'documentos_verificar',
+        count: 1,
+        resetAtMs: futureResetMs,
+      })
+    );
+    await assertSucceeds(
+      ugDb.doc('cuentas/ug-1/rate_limits/doc_verif').update({
+        count: 2,
+      })
+    );
+    // Intento de rebajar o resetear contador antes de expirar ventana -> DENEGADO
+    await assertFails(
+      ugDb.doc('cuentas/ug-1/rate_limits/doc_verif').update({
+        count: 1,
+      })
+    );
+    await assertFails(ugDb.doc('cuentas/ug-1/rate_limits/doc_verif').delete());
+
+    // 13.5 Fragmentos de respaldo >1 MiB: solo ADMIN con esquema completo + SHA-256 (64 hex); update/delete prohibidos
+    await assertSucceeds(
+      adminDb.doc('respaldos_sistema/bkp-1/fragmentos/chunk-valid-0000').set({
+        backupId: 'bkp-1',
+        indice: 0,
+        totalFragmentos: 2,
+        contenido: '{"ok":true}',
+        bytes: 11,
+        sha256: 'a'.repeat(64),
+        tipoServicio: 'GUARDIA',
+      })
+    );
+    await assertFails(
+      adminDb.doc('respaldos_sistema/bkp-1/fragmentos/chunk-valid-0000').update({ contenido: '{"tampered":true}' })
+    );
+    await assertFails(adminDb.doc('respaldos_sistema/bkp-1/fragmentos/chunk-valid-0000').delete());
+    await assertFails(ugDb.doc('respaldos_sistema/bkp-1/fragmentos/chunk-valid-0000').get());
+
+    // 13.6 Proyecciones mínimas Zero-IAM: directorio_operativo, matriculas_indice_verificacion (get-only), ausencias_us_cupos, push_buzones
+    await assertSucceeds(usDb.collection('directorio_operativo').where('tipoServicio', '==', 'US').get());
+    await assertFails(usDb.collection('directorio_operativo').where('tipoServicio', '==', 'GUARDIA').get());
+    await assertFails(usDb.doc('directorio_operativo/pers-us-1').update({ alias: 'Hacked' }));
+
+    await assertSucceeds(usDb.doc('matriculas_indice_verificacion/hash-mat-01').get());
+    await assertFails(usDb.collection('matriculas_indice_verificacion').get()); // list PROHIBIDO
+    await assertFails(ugDb.doc('matriculas_indice_verificacion/hash-mat-01').get()); // U.G. PROHIBIDO
+    await assertFails(usDb.doc('matriculas_indice_verificacion/hash-mat-02').set({ activo: true }));
+
+    await assertSucceeds(usDb.doc('ausencias_us_cupos/aus-us-cupo-1').get());
+    await assertFails(ugDb.doc('ausencias_us_cupos/aus-us-cupo-1').get());
+    await assertFails(usDb.doc('ausencias_us_cupos/aus-us-cupo-1').update({ estado: 'ANULADA' }));
+
+    await assertSucceeds(
+      usDb.doc('push_buzones/us-1').set({
+        uid: 'us-1',
+        personaId: 'pers-us-1',
+        rol: 'USUARIO',
+        tipoServicio: 'US',
+        activo: true,
+        encryptedSubscriptions: { s1: 'enc-v1' },
+      })
+    );
+    // Intento de falsificar rol ADMIN o escribir buzón ajeno o leer buzón de otra unidad -> DENEGADO
+    await assertFails(
+      usDb.doc('push_buzones/us-1').set({
+        uid: 'us-1',
+        personaId: 'pers-us-1',
+        rol: 'ADMIN',
+        tipoServicio: 'US',
+        activo: true,
+        encryptedSubscriptions: {},
+      })
+    );
+    await assertFails(usDb.doc('push_buzones/ug-1').get());
+    await assertFails(usDb.doc('push_buzones/us-1').delete());
+
     console.log(`[PASS] Suite oficial Firebase Firestore Rules Emulator completada sin errores (${checkIndex} aserciones verificadas).`);
   } finally {
     await testEnv.cleanup();

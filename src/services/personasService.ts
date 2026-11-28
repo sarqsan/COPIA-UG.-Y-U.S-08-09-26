@@ -17,7 +17,10 @@ import { assertNotImpersonating } from '../utils/impersonationGuard';
 import { normalizeEmpleo } from '../utils/validators';
 import { getApellidoUG } from '../utils/ugNomenclatura';
 import { getApprovedVisibleAlias } from '../utils/aliasHelper';
-import { fetchOperationalPersonasDirectoryViaServer } from './authClientService';
+import {
+  fetchOperationalPersonasDirectoryViaServer,
+  sincronizarIndicesZeroIamAdmin,
+} from './authClientService';
 import { generateInitialMockPersonas } from './seedService';
 import { actualizarNombreCuentaPorPersonaId, eliminarCuentaPorPersonaId, asegurarCuentasParaPersonas } from './cuentasService';
 import { propagarCambioPersonaEnCuadrantes, eliminarPersonaDeCuadrantes } from './cuadranteService';
@@ -284,6 +287,7 @@ export const crearPersona = async (
 
   try {
     await setDoc(personaRef, nuevaPersona);
+    sincronizarIndicesZeroIamAdmin().catch(() => {});
   } catch (error) {
     console.warn('Error guardando persona en Firestore:', error);
   }
@@ -337,6 +341,7 @@ export const actualizarPersona = async (
   try {
     const docRef = doc(db, PERSONAS_COLLECTION, id);
     await setDoc(docRef, updates, { merge: true });
+    sincronizarIndicesZeroIamAdmin().catch(() => {});
   } catch (error) {
     console.warn('Error actualizando persona en Firestore:', error);
   }

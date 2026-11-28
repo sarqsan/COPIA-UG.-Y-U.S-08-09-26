@@ -3,6 +3,7 @@ import path from 'path';
 import crypto from 'crypto';
 import type { Cuenta, Persona } from '../src/types';
 import {
+  assertProductionSecurityConfig,
   isStrictProductionEnv,
   ProductionConfigError,
   type AttemptTracker,
@@ -529,8 +530,57 @@ export interface PushTargetResolutionResult {
   tokens: string[];
 }
 
+import type {
+  WebPushDispatchPayload,
+  WebPushMulticastResult,
+  WebPushSubscriptionInput,
+} from './webPushVapidService';
+import {
+  computeSubscriptionId,
+  sendWebPushVapidMulticast,
+} from './webPushVapidService';
+
 export interface ServerDataStore extends PersistentLockoutStore {
   isFirebaseAdminReady: boolean;
+  isZeroIamMode?: boolean;
+  storeMode?: 'firebase-admin' | 'zero-iam-firestore-rest' | 'memory-local';
+  resolveAuthenticatedAccountByFirebaseUid?(
+    firebaseUid: string
+  ): Promise<StoredAccountRecord | null>;
+  linkLegacyAccountToFirebaseAuth?(params: {
+    firebaseUid: string;
+    cuentaUid: string;
+    linkedByAdminUid: string;
+  }): Promise<{ firebaseUid: string; cuentaUid: string; personaId: string | null }>;
+  registerWebPushSubscription?(params: {
+    uid: string;
+    personaId: string | null;
+    rol: 'ADMIN' | 'USUARIO';
+    tipoServicio: 'GUARDIA' | 'US';
+    activo: boolean;
+    subscription: WebPushSubscriptionInput;
+  }): Promise<{ subscriptionId: string; totalActive: number }>;
+  unregisterWebPushSubscription?(uid: string, subscriptionId: string): Promise<boolean>;
+  resolveWebPushTargetSubscriptions?(params: {
+    destinatarioUid?: string | null;
+    destinatarioPersonaId?: string | null;
+    esParaAdmin?: boolean;
+    esParaTodos?: boolean;
+    tipoServicio?: 'GUARDIA' | 'US';
+  }): Promise<{
+    found: boolean;
+    targetAccount: PushTargetResolutionResult['targetAccount'];
+    subscriptions: Array<{ id: string; subscription: WebPushSubscriptionInput }>;
+  }>;
+  sendWebPushVapid?(
+    subscriptions: Array<{ id: string; subscription: WebPushSubscriptionInput }>,
+    payload: WebPushDispatchPayload
+  ): Promise<WebPushMulticastResult>;
+  syncOperationalProjectionsAdmin?(): Promise<{
+    directorioCount: number;
+    matriculasCount: number;
+    ausenciasCuposCount: number;
+  }>;
   findAccountByIdentifier(identifier: string): Promise<StoredAccountRecord | null>;
   getAccountByUid(uid: string): Promise<StoredAccountRecord | null>;
   saveAccount(account: StoredAccountRecord): Promise<void>;
@@ -642,6 +692,7 @@ export interface ServerDataStore extends PersistentLockoutStore {
     idToken: string
   ): Promise<{
     uid: string;
+    firebaseUid?: string;
     rol: 'ADMIN' | 'USUARIO';
     personaId: string | null;
     tipoServicio: 'GUARDIA' | 'US';
@@ -650,6 +701,7 @@ export interface ServerDataStore extends PersistentLockoutStore {
     jti: string;
     iat: number;
     exp: number;
+    authTime?: number;
   } | null>;
   sendFcmV1Multicast(
     tokens: string[],
@@ -793,6 +845,8 @@ export function createInMemoryServerStore(initial?: {
   const compensacionesImaginarias = new Map<string, Record<string, any>>();
   const compensacionesImaginariasLegacy = new Map<string, Record<string, any>>();
   const fcmTokensByUid = new Map<string, string[]>();
+  const webPushByUid = new Map<string, Map<string, WebPushSubscriptionInput>>();
+  const authLinksByFirebaseUid = new Map<string, { firebaseUid: string; cuentaUid: string; personaId: string | null }>();
   const auditLogs: SecurityAuditEntry[] = [];
 
   (initial?.accounts || []).forEach((a) => accounts.set(a.uid, { ...a }));
@@ -1753,6 +1807,103 @@ export function createInMemoryServerStore(initial?: {
       return Boolean(doc && doc.activo === true);
     },
 
+    async resolveAuthenticatedAccountByFirebaseUid(firebaseUid: string) {
+      const direct = accounts.get(firebaseUid);
+      if (direct) return { ...direct };
+      const link = authLinksByFirebaseUid.get(firebaseUid);
+      if (link) {
+        const linked = accounts.get(link.cuentaUid);
+        return linked ? { ...linked } : null;
+      }
+      return null;
+    },
+
+    async linkLegacyAccountToFirebaseAuth(params) {
+      const target = accounts.get(params.cuentaUid);
+      if (!target) {
+        throw new Error(`La cuenta heredada "${params.cuentaUid}" no existe.`);
+      }
+      const entry = {
+        firebaseUid: params.firebaseUid,
+        cuentaUid: params.cuentaUid,
+        personaId: target.personaId ?? null,
+      };
+      authLinksByFirebaseUid.set(params.firebaseUid, entry);
+      return entry;
+    },
+
+    async registerWebPushSubscription(params) {
+      const subId = computeSubscriptionId(params.subscription.endpoint);
+      let userMap = webPushByUid.get(params.uid);
+      if (!userMap) {
+        userMap = new Map();
+        webPushByUid.set(params.uid, userMap);
+      }
+      userMap.set(subId, params.subscription);
+      return { subscriptionId: subId, totalActive: userMap.size };
+    },
+
+    async unregisterWebPushSubscription(uid: string, subscriptionId: string) {
+      const userMap = webPushByUid.get(uid);
+      if (!userMap) return false;
+      return userMap.delete(subscriptionId);
+    },
+
+    async resolveWebPushTargetSubscriptions(params) {
+      const collectFor = (list: StoredAccountRecord[]) => {
+        const out: Array<{ id: string; subscription: WebPushSubscriptionInput }> = [];
+        for (const acc of list) {
+          if (!acc.activo) continue;
+          const m = webPushByUid.get(acc.uid);
+          if (!m) continue;
+          for (const [id, subscription] of m.entries()) {
+            out.push({ id, subscription });
+          }
+        }
+        return out;
+      };
+
+      if (params.esParaAdmin) {
+        const admins = Array.from(accounts.values()).filter((a) => a.activo && a.rol === 'ADMIN');
+        return { found: admins.length > 0, targetAccount: null, subscriptions: collectFor(admins) };
+      }
+      if (params.esParaTodos) {
+        const all = Array.from(accounts.values()).filter((a) => {
+          if (!a.activo) return false;
+          if (!params.tipoServicio) return true;
+          return (a.tipoServicio === 'US' ? 'US' : 'GUARDIA') === params.tipoServicio;
+        });
+        return { found: all.length > 0, targetAccount: null, subscriptions: collectFor(all) };
+      }
+
+      let target: StoredAccountRecord | null = null;
+      if (params.destinatarioUid) {
+        target = accounts.get(params.destinatarioUid) || null;
+      } else if (params.destinatarioPersonaId) {
+        target =
+          Array.from(accounts.values()).find((a) => a.personaId === params.destinatarioPersonaId) ||
+          null;
+      }
+      if (!target || !target.activo) {
+        return { found: false, targetAccount: null, subscriptions: [] };
+      }
+      return {
+        found: true,
+        targetAccount: {
+          uid: target.uid,
+          personaId: target.personaId ?? null,
+          rol: target.rol === 'ADMIN' ? 'ADMIN' : 'USUARIO',
+          tipoServicio: target.tipoServicio === 'US' ? 'US' : 'GUARDIA',
+          activo: Boolean(target.activo),
+        },
+        subscriptions: collectFor([target]),
+      };
+    },
+
+    async sendWebPushVapid(subscriptions, payload) {
+      return sendWebPushVapidMulticast(subscriptions, payload);
+    },
+
     async createFirebaseCustomToken() {
       return null;
     },
@@ -1974,6 +2125,8 @@ export async function createFirebaseAdminServerStore(
 
   return {
     isFirebaseAdminReady: true,
+    isZeroIamMode: false,
+    storeMode: 'firebase-admin',
 
     async findAccountByIdentifier(identifier: string) {
       const clean = normalize(identifier);
@@ -3191,23 +3344,34 @@ export async function createFirebaseAdminServerStore(
 }
 
 /**
- * Inicializa el store conectado a Firebase Admin SDK si existen credenciales de cuenta de servicio;
- * en producción estricta (y en Preview salvo ALLOW_PREVIEW_ISOLATED_MODE=true) bloquea cualquier
- * fallback silencioso a memoria (I-02 / 3.H / 2.1).
+ * Inicializa el store del servidor:
+ * 1. Si existen credenciales de Firebase Admin SDK (`FIREBASE_SERVICE_ACCOUNT_JSON` o
+ *    `GOOGLE_APPLICATION_CREDENTIALS`), utiliza Firebase Admin SDK.
+ * 2. Si NO existen credenciales de cuenta de servicio:
+ *    - En producción estricta (Vercel Production / Preview por defecto) o cuando
+ *      `FIREBASE_AUTH_MODE=zero-iam`, arranca automáticamente en modo **Zero-IAM**
+ *      (`createZeroIamServerStore`: verificación RS256 de Firebase ID Tokens + Firestore REST
+ *      sujeto a `firestore.rules`, sin requerir claves privadas ni Blaze).
+ *    - En desarrollo/pruebas locales sin variables de producción, utiliza el almacén en memoria.
  */
 export async function createDefaultServerStore(): Promise<ServerDataStore> {
   const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
   const hasAdc = Boolean(process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim());
+  const forceZeroIam = (process.env.FIREBASE_AUTH_MODE || '').trim().toLowerCase() === 'zero-iam';
 
-  if (!serviceAccountJson && !hasAdc) {
-    if (isStrictProductionEnv()) {
-      throw new ProductionConfigError(
-        'Configuración de producción incompleta: faltan credenciales de Firebase Admin SDK (FIREBASE_SERVICE_ACCOUNT_JSON o GOOGLE_APPLICATION_CREDENTIALS). No se permite operar con almacén en memoria en producción.',
-        ['FIREBASE_SERVICE_ACCOUNT_JSON|GOOGLE_APPLICATION_CREDENTIALS']
+  if (forceZeroIam || (!serviceAccountJson && !hasAdc)) {
+    if (forceZeroIam || isStrictProductionEnv()) {
+      if (isStrictProductionEnv()) {
+        assertProductionSecurityConfig({ requireFirebaseAdmin: false });
+      }
+      const { createZeroIamServerStore } = await import('./zeroIamServerStore');
+      console.info(
+        '[ZeroIamStore] Iniciando backend en modo Zero-IAM (Firebase Auth RS256 + Firestore REST bajo firestore.rules, sin clave privada de cuenta de servicio).'
       );
+      return createZeroIamServerStore();
     }
     console.warn(
-      '[FirebaseAdminStore] Credenciales Firebase Admin no configuradas (FIREBASE_SERVICE_ACCOUNT_JSON / GOOGLE_APPLICATION_CREDENTIALS). Operando en modo local de desarrollo/pruebas sin Admin SDK.'
+      '[ServerStore] Sin credenciales Admin en entorno local de desarrollo/pruebas. Operando con almacén en memoria.'
     );
     return createInMemoryServerStore();
   }
@@ -3217,10 +3381,11 @@ export async function createDefaultServerStore(): Promise<ServerDataStore> {
   } catch (err: any) {
     console.error('[FirebaseAdminStore] Error inicializando Firebase Admin SDK:', err?.message || 'Error de inicialización');
     if (isStrictProductionEnv()) {
-      throw new ProductionConfigError(
-        'Error al inicializar Firebase Admin SDK en producción. Revisa FIREBASE_SERVICE_ACCOUNT_JSON / GOOGLE_APPLICATION_CREDENTIALS y FIRESTORE_DATABASE_ID.',
-        ['FIREBASE_SERVICE_ACCOUNT_JSON|GOOGLE_APPLICATION_CREDENTIALS']
+      const { createZeroIamServerStore } = await import('./zeroIamServerStore');
+      console.warn(
+        '[ZeroIamStore] Fallback controlado a modo Zero-IAM (sin clave privada) tras error de inicialización Admin SDK.'
       );
+      return createZeroIamServerStore();
     }
     return createInMemoryServerStore();
   }

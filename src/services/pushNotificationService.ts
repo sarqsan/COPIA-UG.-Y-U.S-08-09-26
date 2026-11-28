@@ -8,7 +8,67 @@ import {
   getTokensActivosAdmins,
   getTokensActivosTodos,
 } from './fcmTokenService';
-import { buildAuthenticatedHeaders } from './authClientService';
+import {
+  buildAuthenticatedHeaders,
+  fetchVapidPublicKeyViaServer,
+  registerWebPushSubscriptionViaServer,
+} from './authClientService';
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
+/**
+ * Registra suscripción nativa Web Push VAPID (RFC 8291/8292, coste 0 € sin clave IAM)
+ * usando el mismo Service Worker y guardándola cifrada en servidor vía POST /api/push/subscribe.
+ */
+export const registrarSuscripcionWebPushVapid = async (
+  swReg?: ServiceWorkerRegistration | null
+): Promise<boolean> => {
+  try {
+    if (
+      typeof window === 'undefined' ||
+      typeof navigator === 'undefined' ||
+      !('serviceWorker' in navigator) ||
+      !('PushManager' in window)
+    ) {
+      return false;
+    }
+
+    const vapid = await fetchVapidPublicKeyViaServer();
+    if (!vapid.configured || !vapid.publicKey) {
+      return false;
+    }
+
+    const registration = swReg || (await registrarServiceWorkerFCM());
+    if (!registration?.pushManager) return false;
+
+    let subscription = await registration.pushManager.getSubscription();
+    if (!subscription) {
+      subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(vapid.publicKey) as unknown as BufferSource,
+      });
+    }
+
+    const jsonSub = subscription.toJSON();
+    if (!jsonSub.endpoint || !jsonSub.keys?.p256dh || !jsonSub.keys?.auth) {
+      return false;
+    }
+    const res = await registerWebPushSubscriptionViaServer(jsonSub);
+    return res.success;
+  } catch (err) {
+    console.warn('[Web Push VAPID] Suscripción diferida:', err);
+    return false;
+  }
+};
 
 // VAPID Key opcional desde variable de entorno si se especifica
 const VAPID_KEY = (import.meta as any).env?.VITE_FIREBASE_VAPID_KEY || undefined;
@@ -234,10 +294,11 @@ export const mostrarNotificacionSistema = async (payload: PushNotificationPayloa
  */
 const obtenerYRegistrarToken = async (uid: string): Promise<string | null> => {
   try {
+    const swReg = await registrarServiceWorkerFCM();
+    await registrarSuscripcionWebPushVapid(swReg);
     if (!messagingInstance) {
       messagingInstance = getMessaging(app);
     }
-    const swReg = await registrarServiceWorkerFCM();
     const tokenOptions: any = {};
     if (VAPID_KEY) tokenOptions.vapidKey = VAPID_KEY;
     if (swReg) tokenOptions.serviceWorkerRegistration = swReg;

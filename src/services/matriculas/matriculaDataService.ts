@@ -12,6 +12,7 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { db } from '../../firebase/config';
+import { sincronizarIndicesZeroIamAdmin } from '../authClientService';
 import {
   MatriculaAutorizada,
   MatriculaAuditLog,
@@ -238,6 +239,7 @@ export const crearMatriculaManual = async (
   batch.set(doc(db, COLECCION_MATRICULAS, clave), nuevaMatricula);
   batch.set(doc(db, COLECCION_AUDITORIA, auditId), auditLog);
   await batch.commit();
+  sincronizarIndicesZeroIamAdmin().catch(() => {});
 
   return nuevaMatricula;
 };
@@ -337,6 +339,7 @@ export const desactivarMatricula = async (
   batch.update(doc(db, COLECCION_MATRICULAS, matriculaNormalizada), datosNuevos);
   batch.set(doc(db, COLECCION_AUDITORIA, auditId), auditLog);
   await batch.commit();
+  sincronizarIndicesZeroIamAdmin().catch(() => {});
 };
 
 /**
@@ -382,6 +385,7 @@ export const reactivarMatricula = async (
   batch.update(doc(db, COLECCION_MATRICULAS, matriculaNormalizada), datosNuevos);
   batch.set(doc(db, COLECCION_AUDITORIA, auditId), auditLog);
   await batch.commit();
+  sincronizarIndicesZeroIamAdmin().catch(() => {});
 };
 
 /**

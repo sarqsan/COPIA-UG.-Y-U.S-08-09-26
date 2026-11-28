@@ -28,12 +28,51 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    // Zero-IAM: vinculación controlada de cuentas heredadas (/auth_links/{firebaseUid} -> cuentaUid)
+    // preservando 100 % el uid y personaId históricos sin migración destructiva.
+    function authLinkPath() {
+      return /databases/$(database)/documents/auth_links/$(request.auth.uid);
+    }
+
+    function resolvedAccountUid() {
+      return isSignedIn()
+        ? (
+            exists(/databases/$(database)/documents/cuentas/$(request.auth.uid))
+              ? request.auth.uid
+              : (
+                  exists(authLinkPath()) &&
+                  'cuentaUid' in get(authLinkPath()).data &&
+                  get(authLinkPath()).data.cuentaUid is string
+                    ? get(authLinkPath()).data.cuentaUid
+                    : request.auth.uid
+                )
+          )
+        : '';
+    }
+
+    function isSelfAccount(uid) {
+      return isSignedIn() && (request.auth.uid == uid || resolvedAccountUid() == uid);
+    }
+
     function cuentaActualPath() {
-      return /databases/$(database)/documents/cuentas/$(request.auth.uid);
+      return /databases/$(database)/documents/cuentas/$(resolvedAccountUid());
     }
 
     function aceptacionPdPath() {
-      return /databases/$(database)/documents/aceptaciones_proteccion_datos/$(request.auth.uid);
+      return /databases/$(database)/documents/aceptaciones_proteccion_datos/$(resolvedAccountUid());
+    }
+
+    function currentDataProtectionTextHash() {
+      return 'd8e02236cd0a4c1fc1ddfb7f8ffaccc412976bd618a40a093c5143f8c4859ab6';
+    }
+
+    function currentCuentaRol() {
+      return ('rol' in request.auth.token && request.auth.token.rol == 'ADMIN') ||
+        (exists(cuentaActualPath()) &&
+          'rol' in get(cuentaActualPath()).data &&
+          get(cuentaActualPath()).data.rol == 'ADMIN')
+        ? 'ADMIN'
+        : 'USUARIO';
     }
 
     function tieneCuentaActivaEnDb() {
@@ -147,58 +186,176 @@ service cloud.firestore {
     // Orden Complementaria (Alias Libre): Lista blanca estricta para usuarios ordinarios en /cuentas/{uid}.
     // Bloquea cualquier modificación directa en Firestore de campos personales o privilegiados
     // (nombre, apellidos, email, telefono, firma, username, rol, empleo, grupo, tipoServicio, personaId, etc.).
-    // El alias libre se actualiza únicamente mediante backend (Admin SDK) registrando decisión independiente en /decisiones_alias.
     function hasOnlyAllowedUserSelfProfileChanges() {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
       return changed.hasOnly(['ultimoAcceso']);
     }
 
+    // Ciclo de vida controlado de credenciales Zero-IAM en /cuentas/{uid}:
+    // Solo permite avanzar tokenValidAfter de forma monotónica creciente y desactivar
+    // requiereCambioCredenciales (de true a false) tras cambio real de contraseña en Firebase Auth.
+    function hasOnlyAllowedUserSessionLifecycleChanges() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return changed.hasOnly(['ultimoAcceso', 'tokenValidAfter', 'requiereCambioCredenciales']) &&
+        (!changed.hasAny(['tokenValidAfter']) ||
+          (request.resource.data.tokenValidAfter is int &&
+            (!('tokenValidAfter' in resource.data) ||
+              request.resource.data.tokenValidAfter >= resource.data.tokenValidAfter))) &&
+        (!changed.hasAny(['requiereCambioCredenciales']) ||
+          request.resource.data.requiereCambioCredenciales == false);
+    }
+
+    // Validación estricta de constancia de aceptación del Aviso v4 (Zero-IAM, alineada con server.ts)
+    function hasValidDataProtectionAcceptancePayload(uid) {
+      let d = request.resource.data;
+      return tieneCuentaActivaEnDb() &&
+        'uid' in d && d.uid == resolvedAccountUid() && d.uid == uid &&
+        'version' in d && d.version == currentDataProtectionVersion() &&
+        'textoId' in d && d.textoId == 'aviso-proteccion-datos-ug-us-2026-11-27-v4' &&
+        'textoSha256' in d && d.textoSha256 == currentDataProtectionTextHash() &&
+        'estado' in d && d.estado == 'ACEPTADO' &&
+        'fechaHoraAceptacion' in d && d.fechaHoraAceptacion is string;
+    }
+
+    // Validación estricta de decisión propia sobre alias (solo MANTENER o PROPUESTA_ENVIADA; nunca MODIFICAR/APROBACION_ADMIN)
+    function hasValidUserAliasAcceptDecision(uid) {
+      let d = request.resource.data;
+      return 'uid' in d && d.uid == resolvedAccountUid() && d.uid == uid &&
+        'decision' in d && d.decision in ['MANTENER', 'PROPUESTA_ENVIADA'] &&
+        'fechaHora' in d && d.fechaHora is string &&
+        !('revisadoPorUid' in d && d.revisadoPorUid != null);
+    }
+
+    // Validación estricta de nueva propuesta de alias (siempre PENDIENTE_REVISION, sin campos admin)
+    function hasValidUserAliasProposalPayload() {
+      let d = request.resource.data;
+      return 'uid' in d && d.uid == resolvedAccountUid() &&
+        'estado' in d && d.estado == 'PENDIENTE_REVISION' &&
+        'aliasPropuesto' in d && d.aliasPropuesto is string &&
+        d.aliasPropuesto.size() >= 2 && d.aliasPropuesto.size() <= 40 &&
+        'fechaSolicitud' in d && d.fechaSolicitud is string &&
+        !('revisadoPorUid' in d && d.revisadoPorUid != null) &&
+        !('fechaRevision' in d && d.fechaRevision != null);
+    }
+
+    // Validación monotónica estricta de rate-limit distribuido por cuenta (Zero-IAM)
+    function hasValidInitialRateLimit(bucketKey) {
+      let d = request.resource.data;
+      return 'bucketKey' in d && d.bucketKey == bucketKey &&
+        'bucket' in d && d.bucket is string &&
+        'count' in d && d.count == 1 &&
+        'resetAtMs' in d && d.resetAtMs is int &&
+        d.resetAtMs >= request.time.toMillis() + 60000;
+    }
+
+    function hasValidRateLimitAdvance(bucketKey) {
+      let d = request.resource.data;
+      let prev = resource.data;
+      let windowExpired = prev.resetAtMs <= request.time.toMillis();
+      return 'bucketKey' in d && d.bucketKey == bucketKey &&
+        'bucket' in d && d.bucket == prev.bucket &&
+        'count' in d && d.count is int &&
+        'resetAtMs' in d && d.resetAtMs is int &&
+        (
+          (!windowExpired && d.count == prev.count + 1 && d.resetAtMs == prev.resetAtMs) ||
+          (windowExpired && d.count == 1 && d.resetAtMs >= request.time.toMillis() + 60000)
+        );
+    }
+
+    // Validación de fragmento inmutable de respaldo >1 MiB (creación exclusiva ADMIN)
+    function hasValidBackupChunkPayload(backupId) {
+      let d = request.resource.data;
+      return 'backupId' in d && d.backupId == backupId &&
+        'indice' in d && d.indice is int && d.indice >= 0 &&
+        'totalFragmentos' in d && d.totalFragmentos is int && d.totalFragmentos > 0 &&
+        'contenido' in d && d.contenido is string &&
+        'bytes' in d && d.bytes is int && d.bytes > 0 &&
+        'sha256' in d && d.sha256 is string && d.sha256.size() == 64 &&
+        'tipoServicio' in d && d.tipoServicio in ['GUARDIA', 'US'];
+    }
+
+    // Validación de buzón cifrado Web Push VAPID propio (sin suplantar rol/unidad/personaId)
+    function hasValidPushMailboxSelfWrite(uid) {
+      let d = request.resource.data;
+      return 'uid' in d && d.uid == resolvedAccountUid() && d.uid == uid &&
+        'rol' in d && d.rol == currentCuentaRol() &&
+        'tipoServicio' in d && d.tipoServicio == currentUnit() &&
+        'activo' in d && d.activo == true &&
+        'personaId' in d && d.personaId == currentPersonaId() &&
+        'encryptedSubscriptions' in d && d.encryptedSubscriptions is map;
+    }
+
+    // ------------------------------------------------------------------------
+    // 00. VÍNCULOS CONTROLADOS DE CUENTAS HEREDADAS CON FIREBASE AUTH (ZERO-IAM)
+    //     Permite conservar el uid y personaId históricos sin migración destructiva.
+    //     Solo ADMIN puede crear o actualizar vínculos; el propio usuario solo lee el suyo.
+    // ------------------------------------------------------------------------
+    match /auth_links/{firebaseUid} {
+      allow get: if isAdmin() || (isSignedIn() && request.auth.uid == firebaseUid);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() &&
+        'firebaseUid' in request.resource.data &&
+        request.resource.data.firebaseUid == firebaseUid &&
+        'cuentaUid' in request.resource.data &&
+        request.resource.data.cuentaUid is string;
+      allow delete: if false;
+    }
+
     // ------------------------------------------------------------------------
     // 0. CONSTANCIAS DE ACEPTACIÓN DEL AVISO OBLIGATORIO DE PROTECCIÓN DE DATOS
-    //    Persistencia exclusiva en servidor (Firebase Admin SDK); inmutable desde cliente.
+    //    Inmutable (create único verificado contra SHA-256 v4; update/delete siempre false).
     // ------------------------------------------------------------------------
     match /aceptaciones_proteccion_datos/{uid} {
-      allow read: if isAdmin() || (isSignedIn() && request.auth.uid == uid);
-      allow write: if false;
+      allow read: if isAdmin() || (isSignedIn() && isSelfAccount(uid));
+      allow create: if isSignedIn() && isSelfAccount(uid) && hasValidDataProtectionAcceptancePayload(uid);
+      allow update, delete: if false;
 
       match /historial/{versionId} {
-        allow read: if isAdmin() || (isSignedIn() && request.auth.uid == uid);
-        allow write: if false;
+        allow read: if isAdmin() || (isSignedIn() && isSelfAccount(uid));
+        allow create: if isSignedIn() && isSelfAccount(uid) &&
+          versionId == currentDataProtectionVersion() &&
+          hasValidDataProtectionAcceptancePayload(uid);
+        allow update, delete: if false;
       }
     }
 
     // ------------------------------------------------------------------------
     // 0B. REGISTRO INDEPENDIENTE DE DECISIONES SOBRE ALIAS LIBRE
-    //     Colección separada de /aceptaciones_proteccion_datos; escritura exclusiva Admin SDK.
+    //     Colección separada de /aceptaciones_proteccion_datos.
+    //     Usuario ordinario solo puede confirmar ACEPTAR su alias actual;
+    //     cualquier cambio o aprobación de alias nuevo sigue reservado exclusivamente a ADMIN.
     // ------------------------------------------------------------------------
     match /decisiones_alias/{uid} {
-      allow read: if isAdmin() || (isSignedIn() && request.auth.uid == uid);
-      allow write: if false;
+      allow read: if isAdmin() || (isSignedIn() && isSelfAccount(uid));
+      allow create, update: if isAdmin() || (isActiveUser() && isSelfAccount(uid) && hasValidUserAliasAcceptDecision(uid));
+      allow delete: if false;
 
       match /historial/{eventId} {
-        allow read: if isAdmin() || (isSignedIn() && request.auth.uid == uid);
-        allow write: if false;
+        allow read: if isAdmin() || (isSignedIn() && isSelfAccount(uid));
+        allow create: if isAdmin() || (isActiveUser() && isSelfAccount(uid) && hasValidUserAliasAcceptDecision(uid));
+        allow update, delete: if false;
       }
     }
 
     // ------------------------------------------------------------------------
     // 0C. PROPUESTAS DE ALIAS Y REVISIÓN ADMINISTRATIVA OBLIGATORIA
-    //     - El usuario solo puede leer sus propias propuestas (nunca las de otros usuarios).
-    //     - ADMIN puede leer todas las propuestas.
-    //     - Toda escritura (proponer, aprobar, rechazar) está prohibida desde cliente (solo Admin SDK),
-    //       impidiendo auto-aprobación, manipulación del estado o falsificación del revisor.
+    //     - El usuario solo puede leer sus propias propuestas y crear nuevas en PENDIENTE_REVISION.
+    //     - Solo ADMIN puede leer todas las propuestas y aprobar/rechazar (update).
+    //     - Bloquea auto-aprobación, manipulación de estado y borrado.
     // ------------------------------------------------------------------------
     match /propuestas_alias/{propuestaId} {
-      allow read: if isAdmin() || (isSignedIn() && 'uid' in resource.data && resource.data.uid == request.auth.uid);
-      allow write: if false;
+      allow read: if isAdmin() || (isSignedIn() && 'uid' in resource.data && (resource.data.uid == request.auth.uid || isSelfAccount(resource.data.uid)));
+      allow create: if isActiveUser() && hasValidUserAliasProposalPayload();
+      allow update: if isAdmin();
+      allow delete: if false;
     }
 
-    // Política centralizada de términos restringidos de alias (solo servidor Admin SDK)
+    // Política centralizada de términos restringidos de alias (acceso exclusivo ADMIN)
     match /configuracion_politica_alias/{docId} {
-      allow read, write: if false;
+      allow read, write: if isAdmin();
     }
 
-    // Colecciones internas de estado de servidor (revocación, bloqueo de intentos y rate-limit distribuido)
+    // Colecciones internas de estado de servidor (revocación global, bloqueo de intentos y rate-limit global Admin SDK)
     match /sesiones_revocadas/{jti} {
       allow read, write: if false;
     }
@@ -212,31 +369,52 @@ service cloud.firestore {
     }
 
     // ------------------------------------------------------------------------
-    // 1. CUENTAS DE ACCESO Y SUBCOLECCIÓN DE TOKENS FCM POR USUARIO (NC-04)
+    // 1. CUENTAS DE ACCESO Y SUBCOLECCIONES POR USUARIO (FCM, REVOCACIÓN, RATE-LIMIT)
     // ------------------------------------------------------------------------
     match /cuentas/{uid} {
       // El propio usuario puede leer su cuenta para comprobar estado/aviso; ADMIN puede leer todas
-      allow read: if isAdmin() || (isSignedIn() && request.auth.uid == uid);
+      allow read: if isAdmin() || (isSignedIn() && isSelfAccount(uid));
 
-      // Creación y cambios sensibles reservados al Admin SDK / ADMIN (nunca plaintext password)
+      // Creación y cambios sensibles reservados a ADMIN (nunca plaintext password)
       allow create: if isAdmin() && !('password' in request.resource.data);
 
-      // El usuario autenticado con aviso aceptado SOLO puede actualizar ultimoAcceso desde cliente;
-      // cualquier campo personal (nombre, email, telefono, firma, etc.) queda estrictamente bloqueado
+      // El usuario autenticado con aviso aceptado SOLO puede actualizar ultimoAcceso
+      // o avanzar su ciclo de vida de credenciales (tokenValidAfter monotónico / requiereCambioCredenciales=false);
+      // cualquier campo personal o privilegiado (rol, activo, personaId, alias, nombre, etc.) queda bloqueado.
       allow update: if (isAdmin() && !('password' in request.resource.data)) ||
-        (isActiveUser() && request.auth.uid == uid && hasOnlyAllowedUserSelfProfileChanges());
+        (isActiveUser() && isSelfAccount(uid) &&
+          (hasOnlyAllowedUserSelfProfileChanges() || hasOnlyAllowedUserSessionLifecycleChanges()));
 
       // Preservación histórica: borrado lógico (activo=false), nunca delete desde cliente
       allow delete: if false;
 
       // NC-04: Subcolección real utilizada por fcmTokenService.ts (cuentas/{uid}/fcmTokens/{tokenId})
       match /fcmTokens/{tokenId} {
-        allow read: if isAdmin() || (isSignedIn() && request.auth.uid == uid);
+        allow read: if isAdmin() || (isSignedIn() && isSelfAccount(uid));
         allow create, update: if isSignedIn() &&
-          request.auth.uid == uid &&
+          isSelfAccount(uid) &&
           'uid' in request.resource.data &&
-          request.resource.data.uid == request.auth.uid;
-        allow delete: if isAdmin() || (isSignedIn() && request.auth.uid == uid);
+          (request.resource.data.uid == request.auth.uid || request.resource.data.uid == resolvedAccountUid());
+        allow delete: if isAdmin() || (isSignedIn() && isSelfAccount(uid));
+      }
+
+      // Zero-IAM: revocación persistente e inmutable de Firebase ID Tokens por usuario (append-only)
+      match /sesiones_revocadas/{tokenHash} {
+        allow read: if isAdmin() || (isSignedIn() && isSelfAccount(uid));
+        allow create: if isSignedIn() && isSelfAccount(uid) &&
+          'tokenHash' in request.resource.data &&
+          request.resource.data.tokenHash == tokenHash &&
+          'exp' in request.resource.data &&
+          request.resource.data.exp is int;
+        allow update, delete: if false;
+      }
+
+      // Zero-IAM: contadores distribuidos de rate-limit monotónicos por cuenta
+      match /rate_limits/{bucketKey} {
+        allow read: if isAdmin() || (isSignedIn() && isSelfAccount(uid));
+        allow create: if isSignedIn() && isSelfAccount(uid) && hasValidInitialRateLimit(bucketKey);
+        allow update: if isSignedIn() && isSelfAccount(uid) && hasValidRateLimitAdvance(bucketKey);
+        allow delete: if false;
       }
     }
 
@@ -496,7 +674,7 @@ service cloud.firestore {
       allow get: if isAdmin() || (
         isActiveUser() && (
           (currentPersonaId() != null && 'destinatarioPersonaId' in resource.data && resource.data.destinatarioPersonaId == currentPersonaId()) ||
-          ('destinatarioUid' in resource.data && resource.data.destinatarioUid == request.auth.uid) ||
+          ('destinatarioUid' in resource.data && isSelfAccount(resource.data.destinatarioUid)) ||
           ('esParaTodos' in resource.data && resource.data.esParaTodos == true &&
             (!('tipoServicio' in resource.data) || docMatchesUserUnitForGet(resource.data)))
         )
@@ -505,7 +683,7 @@ service cloud.firestore {
       allow list: if isAdmin() || (
         isActiveUser() && (
           (currentPersonaId() != null && 'destinatarioPersonaId' in resource.data && resource.data.destinatarioPersonaId == currentPersonaId()) ||
-          ('destinatarioUid' in resource.data && resource.data.destinatarioUid == request.auth.uid) ||
+          ('destinatarioUid' in resource.data && isSelfAccount(resource.data.destinatarioUid)) ||
           ('esParaTodos' in resource.data && resource.data.esParaTodos == true &&
             docMatchesUserUnitForList(resource.data))
         )
@@ -531,7 +709,7 @@ service cloud.firestore {
           (
             (
               (currentPersonaId() != null && 'destinatarioPersonaId' in resource.data && resource.data.destinatarioPersonaId == currentPersonaId()) ||
-              ('destinatarioUid' in resource.data && resource.data.destinatarioUid == request.auth.uid)
+              ('destinatarioUid' in resource.data && isSelfAccount(resource.data.destinatarioUid))
             ) &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['leida', 'leidoPor', 'fechaLeida'])
           ) || (
@@ -550,9 +728,9 @@ service cloud.firestore {
     // 10. TOKENS FCM EN RAÍZ (COMPATIBILIDAD COMPLEMENTARIA A cuentas/{uid}/fcmTokens)
     // ------------------------------------------------------------------------
     match /fcmTokens/{tokenId} {
-      allow read: if isAdmin() || (isSignedIn() && 'uid' in resource.data && resource.data.uid == request.auth.uid);
-      allow create, update: if isSignedIn() && 'uid' in request.resource.data && request.resource.data.uid == request.auth.uid;
-      allow delete: if isAdmin() || (isSignedIn() && 'uid' in resource.data && resource.data.uid == request.auth.uid);
+      allow read: if isAdmin() || (isSignedIn() && 'uid' in resource.data && isSelfAccount(resource.data.uid));
+      allow create, update: if isSignedIn() && 'uid' in request.resource.data && isSelfAccount(request.resource.data.uid);
+      allow delete: if isAdmin() || (isSignedIn() && 'uid' in resource.data && isSelfAccount(resource.data.uid));
     }
 
     // ------------------------------------------------------------------------
@@ -602,11 +780,58 @@ service cloud.firestore {
         request.resource.data.tipo in ['AUTOMATICO', 'MANUAL', 'EMERGENCIA_PRE_RESTAURACION'];
       allow update, delete: if false;
 
-      // Fragmentos inmutables de respaldos de emergencia > límite de documento (escritura exclusiva Admin SDK)
+      // Fragmentos inmutables de respaldos de emergencia > límite de documento (creación estricta ADMIN)
       match /fragmentos/{chunkId} {
         allow read: if isAdmin();
-        allow write: if false;
+        allow create: if isAdmin() && hasValidBackupChunkPayload(backupId);
+        allow update, delete: if false;
       }
+    }
+
+    // ------------------------------------------------------------------------
+    // 12B. PROYECCIONES MÍNIMAS ZERO-IAM (SIN EXPONER COLECCIONES SENSIBLES)
+    // ------------------------------------------------------------------------
+
+    // Directorio operativo mínimo por unidad (sin teléfonos, correos ni datos personales sensibles)
+    match /directorio_operativo/{personaId} {
+      allow read: if isAdmin() || (isActiveUser() && docMatchesUserUnitForList(resource.data));
+      allow create, update: if isAdmin();
+      allow delete: if false;
+    }
+
+    // Índice de comprobación puntual de matrículas por hash (SOLO get; list prohibido; sin datos de titular)
+    match /matriculas_indice_verificacion/{plateHash} {
+      allow get: if isAdmin() || (isActiveUser() && currentUnit() == 'US');
+      allow list: if false;
+      allow create, update: if isAdmin();
+      allow delete: if false;
+    }
+
+    // Cupos agregados de ausencias U.S. (solo fechas y estado para cálculo de cupo; sin personaId ni motivo)
+    match /ausencias_us_cupos/{ausenciaId} {
+      allow read: if isAdmin() || (isActiveUser() && currentUnit() == 'US');
+      allow create, update: if isAdmin();
+      allow delete: if false;
+    }
+
+    // Buzones Web Push VAPID cifrados en servidor con AES-256-GCM (aislados por unidad y rol)
+    match /push_buzones/{uid} {
+      allow get: if isAdmin() || (
+        isActiveUser() && (
+          isSelfAccount(uid) ||
+          ('rol' in resource.data && resource.data.rol == 'ADMIN') ||
+          ('tipoServicio' in resource.data && resource.data.tipoServicio == currentUnit())
+        )
+      );
+      allow list: if isAdmin() || (
+        isActiveUser() && (
+          ('rol' in resource.data && resource.data.rol == 'ADMIN') ||
+          ('tipoServicio' in resource.data && resource.data.tipoServicio == currentUnit())
+        )
+      );
+      allow create, update: if isAdmin() ||
+        (isActiveUser() && isSelfAccount(uid) && hasValidPushMailboxSelfWrite(uid));
+      allow delete: if false;
     }
 
     // ------------------------------------------------------------------------
@@ -616,7 +841,7 @@ service cloud.firestore {
       allow read: if isAdmin();
       allow create: if isActiveUser() &&
         'adminUid' in request.resource.data &&
-        request.resource.data.adminUid == request.auth.uid &&
+        isSelfAccount(request.resource.data.adminUid) &&
         'accion' in request.resource.data &&
         request.resource.data.accion is string &&
         'detalles' in request.resource.data &&
@@ -624,12 +849,12 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // NC-04: patrullaService.ts escribe usuarioUid (compatible también con adminUid)
+    // NC-04: patrullaService.ts escribe usuarioUid (compatible también con adminUid y auth_links)
     match /patrullas_audit/{logId} {
       allow read: if isAdmin();
       allow create: if isActiveUser() && (
-        ('usuarioUid' in request.resource.data && request.resource.data.usuarioUid == request.auth.uid) ||
-        ('adminUid' in request.resource.data && request.resource.data.adminUid == request.auth.uid)
+        ('usuarioUid' in request.resource.data && (request.resource.data.usuarioUid == request.auth.uid || isSelfAccount(request.resource.data.usuarioUid))) ||
+        ('adminUid' in request.resource.data && (request.resource.data.adminUid == request.auth.uid || isSelfAccount(request.resource.data.adminUid)))
       );
       allow update, delete: if false;
     }

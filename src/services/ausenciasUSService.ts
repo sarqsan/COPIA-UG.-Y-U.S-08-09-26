@@ -25,7 +25,10 @@ import {
 import { db } from '../firebase/config';
 import { assertNotImpersonating, isImpersonating } from '../utils/impersonationGuard';
 import { getApprovedAliasUS } from '../utils/aliasHelper';
-import { fetchOperationalAusenciasUSViaServer } from './authClientService';
+import {
+  fetchOperationalAusenciasUSViaServer,
+  sincronizarIndicesZeroIamAdmin,
+} from './authClientService';
 
 export { expandirRangoFechas };
 
@@ -842,6 +845,7 @@ export const resolverSolicitudAusenciaUS = async (params: {
         motivoRechazo: sol.motivoRechazo || null,
       })
     );
+    sincronizarIndicesZeroIamAdmin().catch(() => {});
   } catch (e: any) {
     console.warn('Update Firestore ausencia diferida:', e.message || e);
   }
@@ -985,6 +989,7 @@ export const modificarSolicitudAusenciaUS = async (params: {
   try {
     const docRef = doc(db, AUSENCIAS_US_COLLECTION, solicitudId);
     await setDoc(docRef, sanitizeForFirestore(solActualizada), { merge: true });
+    sincronizarIndicesZeroIamAdmin().catch(() => {});
   } catch (e: any) {
     console.warn('Persistencia Firestore modificacion ausencia diferida:', e.message || e);
   }

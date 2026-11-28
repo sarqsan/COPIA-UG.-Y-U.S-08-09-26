@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useState } from 'react';
 import {
   User,
   onAuthStateChanged,
+  onIdTokenChanged,
   signInWithEmailAndPassword,
   signInWithCustomToken,
   signOut,
@@ -239,16 +240,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [currentCuenta?.uid, dataProtectionAccepted, impersonationState.active]);
 
-  // Restaurar sesión únicamente mediante token verificado del servidor (con renovación de Custom Token) o Firebase Auth real
+  // Restaurar sesión mediante token verificado del servidor o Firebase Auth nativo (Zero-IAM)
   useEffect(() => {
     let active = true;
-    let unsub: (() => void) | undefined;
+    let unsubAuth: (() => void) | undefined;
+    let unsubToken: (() => void) | undefined;
+
+    // Mantener el Firebase ID Token siempre renovado automáticamente en authClientService (Zero-IAM)
+    unsubToken = onIdTokenChanged(auth, async (user) => {
+      if (!active) return;
+      if (user) {
+        try {
+          const freshToken = await user.getIdToken();
+          if (freshToken) setAuthSessionToken(freshToken);
+        } catch {
+          // Ignorar fallo puntual de renovación offline
+        }
+      }
+    });
 
     const bootstrapAuth = async () => {
       try {
+        // Si Firebase Auth ya tiene usuario activo, refrescar ID Token antes de consultar /api/auth/me
+        if (auth.currentUser) {
+          const idToken = await auth.currentUser.getIdToken().catch(() => null);
+          if (idToken) setAuthSessionToken(idToken);
+        }
         const bundle = await fetchCurrentSessionBundleViaServer();
         if (active && bundle && bundle.cuenta.activo) {
-          // NC-11: Renovar Firebase Custom Token al recargar para evitar bloqueos por expiración
+          // NC-11: Renovar Firebase Custom Token si el backend opera con Admin SDK
           await syncFirebaseCustomToken(bundle.firebaseCustomToken);
           setDataProtectionStatus(bundle.proteccionDatos || DEFAULT_PENDING_DP_STATUS);
           setCurrentCuenta(bundle.cuenta);
@@ -257,8 +277,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             await loadPersonasForSession(bundle.cuenta);
           }
           if (active) setLoading(false);
-          // Mantener observación de firebaseUser sin sobrescribir la sesión verificada del servidor
-          unsub = onAuthStateChanged(auth, (user) => {
+          unsubAuth = onAuthStateChanged(auth, (user) => {
             if (active && user) setFirebaseUser(user);
           });
           return;
@@ -267,10 +286,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         // Fallback a Firebase Auth listener
       }
 
-      unsub = onAuthStateChanged(auth, async (user) => {
+      unsubAuth = onAuthStateChanged(auth, async (user) => {
         if (!active) return;
         setFirebaseUser(user);
         if (user) {
+          try {
+            const freshToken = await user.getIdToken();
+            if (freshToken) setAuthSessionToken(freshToken);
+            const bundle = await fetchCurrentSessionBundleViaServer();
+            if (active && bundle && bundle.cuenta.activo) {
+              setDataProtectionStatus(bundle.proteccionDatos || DEFAULT_PENDING_DP_STATUS);
+              setCurrentCuenta(bundle.cuenta);
+              setAuthError(null);
+              if (bundle.proteccionDatos?.aceptadoVigente) {
+                await loadPersonasForSession(bundle.cuenta);
+              }
+              if (active) setLoading(false);
+              return;
+            }
+          } catch {
+            // Fallback a lectura directa en Firestore si el backend no respondió
+          }
           await resolveAccountByUid(user.uid, user.email);
         } else if (!impersonationState.active) {
           setCurrentCuenta(null);
@@ -285,7 +321,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     return () => {
       active = false;
-      if (unsub) unsub();
+      if (unsubAuth) unsubAuth();
+      if (unsubToken) unsubToken();
     };
   }, []);
 
