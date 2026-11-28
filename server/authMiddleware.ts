@@ -307,6 +307,15 @@ export function createRequireAuthMiddleware(deps: AuthMiddlewareDeps = {}) {
           req.rawAuthToken = token;
           return next();
         } catch (err: any) {
+          if (err?.code === 'RULES_TRANSITION_PENDING') {
+            return res.status(503).json({
+              success: false,
+              code: 'RULES_TRANSITION_PENDING',
+              error:
+                err.message ||
+                'Actualización de reglas de acceso de Firestore en curso. Reintenta en unos segundos.',
+            });
+          }
           console.error('[ZeroIamAuth] Error verificando cuenta en Firestore REST:', err?.message || err);
           return res.status(503).json({
             success: false,

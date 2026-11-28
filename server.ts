@@ -672,7 +672,21 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             firebaseUid: verified.uid,
           },
           async () => {
-            const account = await store.resolveAuthenticatedAccountByFirebaseUid!(verified.uid);
+            let account;
+            try {
+              account = await store.resolveAuthenticatedAccountByFirebaseUid!(verified.uid);
+            } catch (resolveErr: any) {
+              if (resolveErr?.code === 'RULES_TRANSITION_PENDING') {
+                return res.status(503).json({
+                  success: false,
+                  code: 'RULES_TRANSITION_PENDING',
+                  error:
+                    resolveErr.message ||
+                    'Actualización de reglas de acceso de Firestore en curso. Reintenta en unos segundos.',
+                });
+              }
+              throw resolveErr;
+            }
             if (!account) {
               recordSecurityAudit(
                 req,
@@ -3234,7 +3248,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             actorUid: req.authUser!.uid,
             actorRol: req.authUser!.rol,
             outcome: 'SUCCESS',
-            detail: `Proyecciones Zero-IAM sincronizadas: directorio=${summary.directorioCount}, matriculas=${summary.matriculasCount}, cuposUS=${summary.ausenciasCuposCount}.`,
+            detail: `Proyecciones Zero-IAM sincronizadas: directorio=${summary.directorioCount}, matriculas=${summary.matriculasCount}, cuposUS=${summary.ausenciasCuposCount}, cuentasNorm=${summary.cuentasNormalizadasCount ?? 0}, cuadrantesNorm=${summary.cuadrantesNormalizadosCount ?? 0}.`,
           },
           persistAudit
         );

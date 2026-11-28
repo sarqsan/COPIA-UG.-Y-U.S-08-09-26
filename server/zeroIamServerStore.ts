@@ -92,6 +92,18 @@ export function updateZeroIamAuthContext(
   Object.assign(current, patch);
 }
 
+export class ZeroIamRulesTransitionPendingError extends Error {
+  readonly code = 'RULES_TRANSITION_PENDING';
+  readonly httpStatus = 503;
+
+  constructor(
+    message = 'Actualización de reglas de acceso de Firestore en curso. Reintenta en unos segundos.'
+  ) {
+    super(message);
+    this.name = 'ZeroIamRulesTransitionPendingError';
+  }
+}
+
 export const PLATE_VERIFICATION_INDEX_PREFIX = 'UG_US_PLATE_INDEX_V1:';
 
 export function computePlateVerificationIndexId(matriculaNormalizada: string): string {
@@ -113,6 +125,7 @@ function perteneceCuadranteAUnidad(data: Record<string, any>, unidad: 'GUARDIA' 
     data?.grupo === 'U.S.' ||
     data?.grupoId === 'US' ||
     data?.grupoId === 'US_SEGURIDAD' ||
+    Boolean(data?.configuracionUS) ||
     String(data?.id || '').toLowerCase().includes('-us-');
   return unidad === 'US' ? esUS : !esUS;
 }
@@ -129,7 +142,9 @@ function perteneceSolicitudAUnidad(data: Record<string, any>, unidad: 'GUARDIA' 
   const esUS =
     data?.tipoServicio === 'US' ||
     data?.solicitanteGrupo === 'US_SEGURIDAD' ||
-    data?.solicitanteGrupo === 'U.S.';
+    data?.solicitanteGrupo === 'U.S.' ||
+    data?.destinatarioGrupo === 'US_SEGURIDAD' ||
+    data?.destinatarioGrupo === 'U.S.';
   return unidad === 'US' ? esUS : !esUS;
 }
 
@@ -232,9 +247,14 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
         return link.data.cuentaUid.trim();
       }
     } catch (err: any) {
-      if (!(err instanceof FirestoreRestError && err.status === 403)) {
-        throw err;
+      // Bajo las reglas Zero-IAM, todo usuario autenticado tiene permiso `allow get`
+      // sobre su propio /auth_links/{request.auth.uid} (404 si no existe, nunca 403).
+      // Un 403 aquí indica de forma determinista que las reglas Zero-IAM todavía no están
+      // desplegadas o propagadas en la base Firestore destino.
+      if (err instanceof FirestoreRestError && err.status === 403) {
+        throw new ZeroIamRulesTransitionPendingError();
       }
+      throw err;
     }
 
     return firebaseUid;
@@ -291,6 +311,33 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
       }
       const personaId =
         typeof targetCuenta.data?.personaId === 'string' ? targetCuenta.data.personaId : null;
+
+      // Compatibilidad con cuentas heredadas de origin/main creadas sin campo tipoServicio:
+      // inferir unidad desde /personas/{personaId} y completar solo el campo faltante (merge)
+      // preservando intactos uid, personaId y el resto de datos históricos.
+      const existingUnit = targetCuenta.data?.tipoServicio;
+      if (existingUnit !== 'US' && existingUnit !== 'GUARDIA' && personaId) {
+        try {
+          const personaSnap = await rest.getDocument(`personas/${personaId}`, ctx.firebaseIdToken);
+          if (personaSnap.exists) {
+            const inferredUnit: 'GUARDIA' | 'US' =
+              personaSnap.data?.tipoServicio === 'US' ||
+              personaSnap.data?.grupo === 'US_SEGURIDAD' ||
+              personaSnap.data?.grupo === 'U.S.'
+                ? 'US'
+                : 'GUARDIA';
+            await rest.setDocument(
+              `cuentas/${params.cuentaUid}`,
+              { tipoServicio: inferredUnit },
+              ctx.firebaseIdToken,
+              { merge: true }
+            );
+          }
+        } catch {
+          // Si la ficha personal no existe o no es legible, no bloquear el vínculo /auth_links
+        }
+      }
+
       await rest.setDocument(
         `auth_links/${params.firebaseUid}`,
         {
@@ -1715,20 +1762,27 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
     },
 
     // Herramienta administrativa para sincronizar todas las proyecciones Zero-IAM
-    // a partir de las colecciones maestras ya existentes en Firestore
+    // y normalizar no destructivamente `tipoServicio` faltante en documentos históricos de origin/main
     async syncOperationalProjectionsAdmin() {
       const ctx = requireAuthCtx();
       const idToken = ctx.firebaseIdToken;
 
-      const [personasDocs, matriculasDocs, ausenciasDocs] = await Promise.all([
-        rest.listCollection('personas', idToken),
-        rest.listCollection('matriculas_autorizadas', idToken),
-        rest.listCollection('ausencias_us', idToken),
-      ]);
+      const [personasDocs, matriculasDocs, ausenciasDocs, cuentasDocs, cuadrantesDocs] =
+        await Promise.all([
+          rest.listCollection('personas', idToken),
+          rest.listCollection('matriculas_autorizadas', idToken),
+          rest.listCollection('ausencias_us', idToken),
+          rest.listCollection('cuentas', idToken),
+          rest.listCollection('cuadrantes', idToken),
+        ]);
 
+      const personaUnitById = new Map<string, 'GUARDIA' | 'US'>();
       const ops: FirestoreRestWriteOp[] = [];
       for (const p of personasDocs) {
         const persona: Persona = { id: p.id, ...(p.data as Omit<Persona, 'id'>) };
+        const pUnit: 'GUARDIA' | 'US' =
+          persona.tipoServicio === 'US' || persona.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA';
+        personaUnitById.set(persona.id, pUnit);
         ops.push({
           type: 'set',
           docPath: `directorio_operativo/${persona.id}`,
@@ -1757,6 +1811,42 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
         });
       }
 
+      // Normalización no destructiva (merge) de cuentas heredadas de origin/main sin `tipoServicio`
+      let cuentasNormalizadasCount = 0;
+      for (const c of cuentasDocs) {
+        const curUnit = c.data?.tipoServicio;
+        if (curUnit === 'GUARDIA' || curUnit === 'US') continue;
+        const pid = typeof c.data?.personaId === 'string' ? c.data.personaId : null;
+        if (!pid) continue;
+        const inferredUnit = personaUnitById.get(pid);
+        if (!inferredUnit) continue;
+        ops.push({
+          type: 'merge',
+          docPath: `cuentas/${c.id}`,
+          data: { tipoServicio: inferredUnit },
+        });
+        cuentasNormalizadasCount += 1;
+      }
+
+      // Normalización no destructiva (merge) de cuadrantes históricos de origin/main sin `tipoServicio`
+      let cuadrantesNormalizadosCount = 0;
+      for (const q of cuadrantesDocs) {
+        const curUnit = q.data?.tipoServicio;
+        if (curUnit === 'GUARDIA' || curUnit === 'US') continue;
+        const inferredUnit: 'GUARDIA' | 'US' = perteneceCuadranteAUnidad(
+          { id: q.id, ...q.data },
+          'US'
+        )
+          ? 'US'
+          : 'GUARDIA';
+        ops.push({
+          type: 'merge',
+          docPath: `cuadrantes/${q.id}`,
+          data: { tipoServicio: inferredUnit },
+        });
+        cuadrantesNormalizadosCount += 1;
+      }
+
       for (const chunk of chunkOperations(ops, FIRESTORE_SAFE_BATCH_LIMIT)) {
         await rest.commitWrites(chunk, idToken);
       }
@@ -1765,6 +1855,8 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
         directorioCount: personasDocs.length,
         matriculasCount: matriculasDocs.length,
         ausenciasCuposCount: ausenciasDocs.length,
+        cuentasNormalizadasCount,
+        cuadrantesNormalizadosCount,
       };
     },
   };

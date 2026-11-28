@@ -580,6 +580,8 @@ export interface ServerDataStore extends PersistentLockoutStore {
     directorioCount: number;
     matriculasCount: number;
     ausenciasCuposCount: number;
+    cuentasNormalizadasCount?: number;
+    cuadrantesNormalizadosCount?: number;
   }>;
   findAccountByIdentifier(identifier: string): Promise<StoredAccountRecord | null>;
   getAccountByUid(uid: string): Promise<StoredAccountRecord | null>;

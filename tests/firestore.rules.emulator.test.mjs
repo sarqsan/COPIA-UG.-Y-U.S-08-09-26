@@ -1290,6 +1290,152 @@ async function main() {
     await assertFails(legacyLinkedDb.doc('matriculas_autorizadas/1234BCD').get());
     await assertFails(legacyLinkedDb.doc('push_buzones/ug-1').get());
 
+    // ------------------------------------------------------------------------
+    // 13.8 Compatibilidad de transición (origin/main histórico vs Zero-IAM)
+    //   - Demuestra que el patrón anónimo de origin/main (request.auth == null)
+    //     es estrictamente rechazado (cero permisos abiertos provisionales).
+    //   - Demuestra compatibilidad segura con documentos históricos de origin/main
+    //     (cuadrantes sin tipoServicio, configuracionUS, destinatarioGrupo='US_SEGURIDAD',
+    //      cuentas ADMIN heredadas vía /auth_links) manteniendo aislamiento U.G. <-> U.S.
+    //      y bloqueo ADMIN para usuarios ordinarios.
+    // ------------------------------------------------------------------------
+    currentSection = '13.8 transition-compatibility-main-vs-zeroiam';
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc('cuadrantes/cuad-hist-us-config').set({
+        id: 'cuad-hist-us-config',
+        nombre: 'Cuadrante US Histórico origin/main',
+        fechaInicio: '2026-01-01',
+        fechaFin: '2026-01-31',
+        configuracionUS: { cupoMaxAusencias: 2 },
+      });
+      await db.doc('cuadrantes/cuad-hist-ug-legacy').set({
+        id: 'cuad-hist-ug-legacy',
+        nombre: 'Cuadrante UG Histórico origin/main',
+        fechaInicio: '2026-01-01',
+        fechaFin: '2026-01-31',
+      });
+      await db.doc('solicitudes_cambio/sol-hist-us-dest').set({
+        solicitantePersonaId: 'pers-us-a',
+        destinatarioPersonaId: 'pers-us-b',
+        destinatarioGrupo: 'US_SEGURIDAD',
+        estado: 'PENDIENTE_ADMIN',
+      });
+      // Etapa 0: ADMIN heredado pre-vinculado vía /auth_links (sin Aviso v4 aún)
+      await db.doc('cuentas/admin-legacy-boot').set({
+        uid: 'admin-legacy-boot',
+        rol: 'ADMIN',
+        activo: true,
+        nombre: 'Admin Heredado Transición',
+      });
+      await db.doc('auth_links/fb-admin-legacy-boot').set({
+        firebaseUid: 'fb-admin-legacy-boot',
+        cuentaUid: 'admin-legacy-boot',
+      });
+    });
+
+    // 1. Patrón real de origin/main (request.auth == null): estrictamente DENEGADO
+    const mainAnonDb = testEnv.unauthenticatedContext().firestore();
+    await assertFails(mainAnonDb.collection('personas').get());
+    await assertFails(mainAnonDb.collection('cuentas').get());
+    await assertFails(mainAnonDb.doc('cuadrantes/cuad-hist-ug-legacy').get());
+    await assertFails(mainAnonDb.doc('cuadrantes/cuad-hist-us-config').get());
+    await assertFails(mainAnonDb.doc('patrullas/pat-ug-88').get());
+    await assertFails(mainAnonDb.doc('ausencias_us/aus-us-99').get());
+    await assertFails(mainAnonDb.doc('matriculas_autorizadas/1234BCD').get());
+    await assertFails(mainAnonDb.doc('auth_links/fb-admin-legacy-boot').get());
+
+    // 2. Documentos históricos sin tipoServicio: aislamiento bilateral U.G. <-> U.S. intacto
+    await assertSucceeds(legacyLinkedDb.doc('cuadrantes/cuad-hist-us-config').get());
+    await assertFails(legacyUgDb.doc('cuadrantes/cuad-hist-us-config').get());
+    await assertSucceeds(legacyUgDb.doc('cuadrantes/cuad-hist-ug-legacy').get());
+    await assertFails(legacyLinkedDb.doc('cuadrantes/cuad-hist-ug-legacy').get());
+    await assertSucceeds(legacyLinkedDb.doc('solicitudes_cambio/sol-hist-us-dest').get());
+    await assertFails(legacyUgDb.doc('solicitudes_cambio/sol-hist-us-dest').get());
+
+    // 3. Bootstrap ADMIN heredado vía /auth_links (Etapa 0 -> Etapa 2): sin deadlock
+    const adminLegacyBootDb = testEnv.authenticatedContext('fb-admin-legacy-boot').firestore();
+    await assertSucceeds(adminLegacyBootDb.doc('auth_links/fb-admin-legacy-boot').get());
+    await assertSucceeds(adminLegacyBootDb.doc('cuentas/admin-legacy-boot').get());
+    // Antes de aceptar Aviso v4, no puede escribir colecciones operativas ni respaldos
+    await assertFails(adminLegacyBootDb.doc('directorio_operativo/pers-boot-1').set({
+      id: 'pers-boot-1',
+      tipoServicio: 'US',
+      activo: true,
+    }));
+    // Acepta Aviso v4
+    await assertSucceeds(
+      adminLegacyBootDb.doc('aceptaciones_proteccion_datos/admin-legacy-boot').set({
+        uid: 'admin-legacy-boot',
+        version: CURRENT_PD_VERSION,
+        textoId: CURRENT_PD_TEXT_ID,
+        textoSha256: CURRENT_PD_SHA256,
+        estado: 'ACEPTADO',
+        fechaHoraAceptacion: '2026-11-28T00:00:00.000Z',
+      })
+    );
+    await assertSucceeds(
+      adminLegacyBootDb
+        .doc(`aceptaciones_proteccion_datos/admin-legacy-boot/historial/${CURRENT_PD_VERSION}`)
+        .set({
+          uid: 'admin-legacy-boot',
+          version: CURRENT_PD_VERSION,
+          textoId: CURRENT_PD_TEXT_ID,
+          textoSha256: CURRENT_PD_SHA256,
+          estado: 'ACEPTADO',
+          fechaHoraAceptacion: '2026-11-28T00:00:00.000Z',
+        })
+    );
+    // Tras Aviso v4, el ADMIN heredado puede normalizar documentos y gestionar respaldos/índices
+    await assertSucceeds(
+      adminLegacyBootDb.doc('directorio_operativo/pers-boot-1').set({
+        id: 'pers-boot-1',
+        tipoServicio: 'US',
+        activo: true,
+      })
+    );
+    await assertSucceeds(
+      adminLegacyBootDb.doc('respaldos_sistema/bkp-transition-01').set({
+        id: 'bkp-transition-01',
+        tipoServicio: 'US',
+        tipo: 'MANUAL',
+        fechaCreacion: '2026-11-28T00:01:00.000Z',
+      })
+    );
+    await assertSucceeds(
+      adminLegacyBootDb.doc('respaldos_sistema/bkp-transition-01/fragmentos/chunk-0').set({
+        backupId: 'bkp-transition-01',
+        indice: 0,
+        totalFragmentos: 1,
+        contenido: '{"ok":true}',
+        bytes: 11,
+        chunkSha256: 'b'.repeat(64),
+      })
+    );
+
+    // 4. Usuarios ordinarios U.G. y U.S. siguen bloqueados en todas las escrituras ADMIN
+    await assertFails(
+      legacyUgDb.doc('auth_links/fb-escalate').set({
+        firebaseUid: 'fb-escalate',
+        cuentaUid: 'admin-legacy-boot',
+      })
+    );
+    await assertFails(
+      legacyLinkedDb.doc('respaldos_sistema/bkp-forged-us').set({
+        id: 'bkp-forged-us',
+        tipoServicio: 'US',
+        tipo: 'MANUAL',
+        fechaCreacion: '2026-11-28T00:01:00.000Z',
+      })
+    );
+    await assertFails(
+      legacyUgDb.doc('directorio_operativo/pers-forged').set({
+        id: 'pers-forged',
+        tipoServicio: 'GUARDIA',
+        activo: true,
+      })
+    );
+
     console.log(`[PASS] Suite oficial Firebase Firestore Rules Emulator completada sin errores (${checkIndex} aserciones verificadas).`);
   } finally {
     await testEnv.cleanup();
