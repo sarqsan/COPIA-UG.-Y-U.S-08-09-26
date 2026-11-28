@@ -1,6 +1,5 @@
 import crypto from 'crypto';
-import fs from 'fs';
-import path from 'path';
+import { resolveFirebaseWebClientConfig } from './firebaseWebClientConfig';
 
 /**
  * Verificador criptográfico Zero-IAM de Firebase ID Tokens (JWT RS256).
@@ -77,25 +76,13 @@ let cachedProjectId: string | null = null;
 export function getConfiguredFirebaseProjectId(): string {
   const fromEnv =
     process.env.FIREBASE_PROJECT_ID?.trim() ||
+    process.env.VITE_FIREBASE_PROJECT_ID?.trim() ||
     process.env.GOOGLE_CLOUD_PROJECT?.trim() ||
     process.env.GCLOUD_PROJECT?.trim();
   if (fromEnv) return fromEnv;
   if (cachedProjectId) return cachedProjectId;
 
-  try {
-    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    if (fs.existsSync(cfgPath)) {
-      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-      if (typeof parsed?.projectId === 'string' && parsed.projectId.trim()) {
-        cachedProjectId = parsed.projectId.trim();
-        return cachedProjectId;
-      }
-    }
-  } catch {
-    // Continuar al valor canónico conocido del proyecto
-  }
-
-  cachedProjectId = 'startup-sanctuary-sln7n';
+  cachedProjectId = resolveFirebaseWebClientConfig().projectId;
   return cachedProjectId;
 }
 
@@ -105,19 +92,7 @@ export function getConfiguredFirebaseWebApiKey(): string {
     process.env.VITE_FIREBASE_API_KEY?.trim();
   if (fromEnv) return fromEnv;
 
-  try {
-    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    if (fs.existsSync(cfgPath)) {
-      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-      if (typeof parsed?.apiKey === 'string' && parsed.apiKey.trim()) {
-        return parsed.apiKey.trim();
-      }
-    }
-  } catch {
-    // Ignorar error de lectura
-  }
-
-  return '';
+  return resolveFirebaseWebClientConfig().apiKey;
 }
 
 interface CertCacheEntry {

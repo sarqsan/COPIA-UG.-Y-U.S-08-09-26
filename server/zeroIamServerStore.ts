@@ -564,15 +564,24 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
       const ctx = requireAuthCtx();
       const targetUid = ctx.cuentaUid || ctx.firebaseUid;
       const safeId = hashKeyShort(jti);
-      await rest.setDocument(
-        `cuentas/${targetUid}/sesiones_revocadas/${safeId}`,
-        {
-          jti: safeId,
-          exp: expUnix,
-          revokedAt: new Date().toISOString(),
-        },
-        ctx.firebaseIdToken
-      );
+      try {
+        await rest.createDocument(
+          `cuentas/${targetUid}/sesiones_revocadas/${safeId}`,
+          {
+            tokenHash: safeId,
+            jti: safeId,
+            exp: Math.trunc(expUnix),
+            revokedAt: new Date().toISOString(),
+          },
+          ctx.firebaseIdToken
+        );
+      } catch (err: any) {
+        // Revocación idempotente: si el token ya estaba revocado (409 ALREADY_EXISTS), continuar
+        if (err instanceof FirestoreRestError && (err.status === 409 || err.firestoreCode === 'ALREADY_EXISTS')) {
+          return;
+        }
+        throw err;
+      }
     },
 
     async isSessionJtiRevoked(jti: string) {
@@ -1376,6 +1385,7 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
                 type: opType,
                 docPath,
                 data: {
+                  bucketKey: docId,
                   bucket,
                   count: nextCount,
                   resetAtMs: nextResetAtMs,

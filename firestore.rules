@@ -233,6 +233,420 @@ service cloud.firestore {
         exists(p) && canCuentaAccessUS(get(p).data);
     }
 
+    function canCuentaAccessUG(cta) {
+      return cuentaIsActive(cta) && (cuentaIsAdmin(cta) || cuentaUnit(cta) == 'GUARDIA');
+    }
+
+    function canAccessAdminOrUG() {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isSignedIn() && isDpAcceptedForUid(uid) &&
+        exists(p) && canCuentaAccessUG(get(p).data);
+    }
+
+    function canCuentaUpdateAccount(callerUid, targetUid, cta) {
+      return cuentaIsActive(cta) && (
+        (callerUid == targetUid &&
+          (hasOnlyAllowedUserSelfProfileChanges() || hasOnlyAllowedUserSessionLifecycleChanges())) ||
+        (cuentaIsAdmin(cta) && isDpAcceptedForUid(callerUid) && !('password' in request.resource.data))
+      );
+    }
+
+    function canUpdateCuenta(targetUid) {
+      let callerUid = resolvedAccountUid();
+      let p = cuentaPathFor(callerUid);
+      return isSignedIn() && exists(p) && canCuentaUpdateAccount(callerUid, targetUid, get(p).data);
+    }
+
+    function canCuentaGetSolicitud(cta, resData) {
+      let pid = cuentaPersonaId(cta);
+      return cuentaIsActive(cta) && (
+        cuentaIsAdmin(cta) ||
+        (pid != null && 'solicitantePersonaId' in resData && resData.solicitantePersonaId == pid) ||
+        (pid != null && 'destinatarioPersonaId' in resData && resData.destinatarioPersonaId == pid) ||
+        (cuentaUnit(cta) == 'US' ? isDataUS(resData) : (isDataUG(resData) || !isDataUS(resData)))
+      );
+    }
+
+    function canGetSolicitudCambio(resData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isSignedIn() && isDpAcceptedForUid(uid) &&
+        exists(p) && canCuentaGetSolicitud(get(p).data, resData);
+    }
+
+    function canCuentaListSolicitud(cta, resData) {
+      let pid = cuentaPersonaId(cta);
+      return cuentaIsActive(cta) && (
+        cuentaIsAdmin(cta) ||
+        (pid != null && 'solicitantePersonaId' in resData && resData.solicitantePersonaId == pid) ||
+        (pid != null && 'destinatarioPersonaId' in resData && resData.destinatarioPersonaId == pid) ||
+        (cuentaUnit(cta) == 'US' ? isDataUS(resData) : isDataUG(resData))
+      );
+    }
+
+    function canListSolicitudCambio(resData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isSignedIn() && isDpAcceptedForUid(uid) &&
+        exists(p) && canCuentaListSolicitud(get(p).data, resData);
+    }
+
+    function canCuentaCreateSolicitud(cta, reqData) {
+      let pid = cuentaPersonaId(cta);
+      return cuentaIsActive(cta) && (
+        cuentaIsAdmin(cta) || (
+          pid != null &&
+          'solicitantePersonaId' in reqData &&
+          'destinatarioPersonaId' in reqData &&
+          'estado' in reqData &&
+          reqData.solicitantePersonaId == pid &&
+          reqData.solicitantePersonaId != reqData.destinatarioPersonaId &&
+          reqData.estado == 'PENDIENTE_COMPAÑERO' &&
+          !reqData.keys().hasAny([
+            'autorizacionAdmin',
+            'aprobadoPorAdminUid',
+            'fechaResolucionAdmin',
+            'documentoFirmadoId'
+          ])
+        )
+      );
+    }
+
+    function canCreateSolicitudCambio(reqData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isSignedIn() && isDpAcceptedForUid(uid) &&
+        exists(p) && canCuentaCreateSolicitud(get(p).data, reqData);
+    }
+
+    function canCuentaUpdateSolicitud(cta, resData, reqData) {
+      let pid = cuentaPersonaId(cta);
+      return cuentaIsActive(cta) && (
+        cuentaIsAdmin(cta) || (
+          pid != null &&
+          'estado' in resData &&
+          'estado' in reqData && (
+            (
+              'destinatarioPersonaId' in resData &&
+              resData.destinatarioPersonaId == pid &&
+              resData.estado == 'PENDIENTE_COMPAÑERO' &&
+              reqData.estado in ['ACEPTADA_COMPAÑERO', 'CONTRAOFERTA_COMPAÑERO', 'RECHAZADA_COMPAÑERO', 'PENDIENTE_ADMIN'] &&
+              reqData.diff(resData).affectedKeys().hasOnly([
+                'estado',
+                'fechaRespuestaCompanero',
+                'firmaDestinatario',
+                'fechaFirmaDestinatario',
+                'esContraoferta',
+                'servicioDevolucionId',
+                'servicioDevolucionFecha',
+                'servicioDevolucionSlot',
+                'historialContraofertas',
+                'motivoRechazoCompanero'
+              ])
+            ) || (
+              'solicitantePersonaId' in resData &&
+              resData.solicitantePersonaId == pid &&
+              resData.estado in ['PENDIENTE_COMPAÑERO', 'CONTRAOFERTA_COMPAÑERO'] &&
+              reqData.estado in ['CANCELADA', 'PENDIENTE_ADMIN', 'ACEPTADA_COMPAÑERO'] &&
+              reqData.diff(resData).affectedKeys().hasOnly([
+                'estado',
+                'firmaSolicitante',
+                'fechaFirmaSolicitante',
+                'motivoCancelacion',
+                'fechaRespuestaCompanero'
+              ])
+            )
+          )
+        )
+      );
+    }
+
+    function canUpdateSolicitudCambio(resData, reqData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isSignedIn() && isDpAcceptedForUid(uid) &&
+        exists(p) && canCuentaUpdateSolicitud(get(p).data, resData, reqData);
+    }
+
+    function canCuentaReadSignedDoc(cta, data) {
+      let pid = cuentaPersonaId(cta);
+      return cuentaIsActive(cta) && (
+        cuentaIsAdmin(cta) || (
+          pid != null && (
+            ('personaA' in data && data.personaA != null && 'id' in data.personaA && data.personaA.id == pid) ||
+            ('personaB' in data && data.personaB != null && 'id' in data.personaB && data.personaB.id == pid)
+          )
+        )
+      );
+    }
+
+    function canReadSignedDoc(data) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isSignedIn() && isDpAcceptedForUid(uid) &&
+        exists(p) && canCuentaReadSignedDoc(get(p).data, data);
+    }
+
+    function canCuentaCreateIncidenciaUG(cta, reqData) {
+      let pid = cuentaPersonaId(cta);
+      return cuentaIsActive(cta) && (
+        cuentaIsAdmin(cta) || (
+          cuentaUnit(cta) == 'GUARDIA' &&
+          pid != null &&
+          'titularPersonaId' in reqData &&
+          'tipoAusencia' in reqData &&
+          'estado' in reqData &&
+          reqData.titularPersonaId == pid &&
+          reqData.tipoAusencia == 'AUSENCIA_SOBREVENIDA' &&
+          reqData.estado == 'COMUNICADA_PENDIENTE_COBERTURA' &&
+          hasNoMedicalFields(reqData)
+        )
+      );
+    }
+
+    function canCreateIncidenciaUG(reqData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isSignedIn() && isDpAcceptedForUid(uid) &&
+        exists(p) && canCuentaCreateIncidenciaUG(get(p).data, reqData);
+    }
+
+    function canCuentaUpdateIncidenciaUG(cta, resData, reqData) {
+      let pid = cuentaPersonaId(cta);
+      return cuentaIsActive(cta) && (
+        cuentaIsAdmin(cta) || (
+          cuentaUnit(cta) == 'GUARDIA' &&
+          pid != null &&
+          'tipoAusencia' in reqData &&
+          'estado' in reqData &&
+          reqData.tipoAusencia == 'AUSENCIA_SOBREVENIDA' &&
+          hasNoMedicalFields(reqData) &&
+          reqData.estado in [
+            'IMAGINARIA_ACTIVADA_COBERTURA',
+            'COBERTURA_ACEPTADA_PENDIENTE_ADMIN',
+            'CANCELADA'
+          ] &&
+          reqData.diff(resData).affectedKeys().hasOnly([
+            'confirmacionImaginaria',
+            'imaginariaAceptantePersonaId',
+            'imaginariaAceptanteNombre',
+            'imaginariaAceptanteEmpleo',
+            'fechaAceptacionImaginaria',
+            'estado'
+          ]) &&
+          (
+            ('titularPersonaId' in resData && resData.titularPersonaId == pid) ||
+            ('imaginariaNotificadaPersonaId' in resData && resData.imaginariaNotificadaPersonaId == pid) ||
+            ('imaginariaRol1PersonaId' in resData && resData.imaginariaRol1PersonaId == pid) ||
+            ('imaginariaRol2PersonaId' in resData && resData.imaginariaRol2PersonaId == pid) ||
+            ('confirmacionImaginaria' in resData &&
+             resData.confirmacionImaginaria != null &&
+             'personaId' in resData.confirmacionImaginaria &&
+             resData.confirmacionImaginaria.personaId == pid)
+          )
+        )
+      );
+    }
+
+    function canUpdateIncidenciaUG(resData, reqData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isSignedIn() && isDpAcceptedForUid(uid) &&
+        exists(p) && canCuentaUpdateIncidenciaUG(get(p).data, resData, reqData);
+    }
+
+    function canCuentaReadAusenciaUS(cta, resData) {
+      let pid = cuentaPersonaId(cta);
+      return cuentaIsActive(cta) && (
+        cuentaIsAdmin(cta) || (
+          cuentaUnit(cta) == 'US' &&
+          pid != null &&
+          'personaId' in resData &&
+          resData.personaId == pid
+        )
+      );
+    }
+
+    function canReadAusenciaUS(resData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isSignedIn() && isDpAcceptedForUid(uid) &&
+        exists(p) && canCuentaReadAusenciaUS(get(p).data, resData);
+    }
+
+    function canCuentaCreateAusenciaUS(cta, reqData) {
+      let pid = cuentaPersonaId(cta);
+      return cuentaIsActive(cta) && (
+        cuentaIsAdmin(cta) || (
+          cuentaUnit(cta) == 'US' &&
+          pid != null &&
+          'personaId' in reqData &&
+          'estado' in reqData &&
+          reqData.personaId == pid &&
+          reqData.estado in ['PENDIENTE_ADMIN', 'PENDIENTE'] &&
+          !reqData.keys().hasAny(['adminResolucionNombre', 'fechaResolucion'])
+        )
+      );
+    }
+
+    function canCreateAusenciaUS(reqData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isSignedIn() && isDpAcceptedForUid(uid) &&
+        exists(p) && canCuentaCreateAusenciaUS(get(p).data, reqData);
+    }
+
+    function canCuentaGetNotificacion(uid, cta, resData) {
+      let pid = cuentaPersonaId(cta);
+      return cuentaIsActive(cta) && (
+        cuentaIsAdmin(cta) ||
+        (pid != null && 'destinatarioPersonaId' in resData && resData.destinatarioPersonaId == pid) ||
+        ('destinatarioUid' in resData && resData.destinatarioUid == uid) ||
+        ('esParaTodos' in resData && resData.esParaTodos == true &&
+          (!('tipoServicio' in resData) ||
+            (cuentaUnit(cta) == 'US' ? isDataUS(resData) : (isDataUG(resData) || !isDataUS(resData)))))
+      );
+    }
+
+    function canGetNotificacion(resData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isSignedIn() && isDpAcceptedForUid(uid) &&
+        exists(p) && canCuentaGetNotificacion(uid, get(p).data, resData);
+    }
+
+    function canCuentaListNotificacion(uid, cta, resData) {
+      let pid = cuentaPersonaId(cta);
+      return cuentaIsActive(cta) && (
+        cuentaIsAdmin(cta) ||
+        (pid != null && 'destinatarioPersonaId' in resData && resData.destinatarioPersonaId == pid) ||
+        ('destinatarioUid' in resData && resData.destinatarioUid == uid) ||
+        ('esParaTodos' in resData && resData.esParaTodos == true &&
+          (cuentaUnit(cta) == 'US' ? isDataUS(resData) : isDataUG(resData)))
+      );
+    }
+
+    function canListNotificacion(resData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isSignedIn() && isDpAcceptedForUid(uid) &&
+        exists(p) && canCuentaListNotificacion(uid, get(p).data, resData);
+    }
+
+    function canCuentaCreateNotificacion(cta, reqData) {
+      return cuentaIsActive(cta) && (
+        cuentaIsAdmin(cta) || (
+          (!('esParaTodos' in reqData) || reqData.esParaTodos != true) &&
+          (!('tipoServicio' in reqData) ||
+            (cuentaUnit(cta) == 'US' ? isDataUS(reqData) : (isDataUG(reqData) || !isDataUS(reqData))))
+        )
+      ) &&
+      (!('tipo' in reqData) || !(reqData.tipo in ['MENSAJE_ADMINISTRATIVO', 'MENSAJE_CHAT'])) &&
+      (!('linkTab' in reqData) || reqData.linkTab != 'chat');
+    }
+
+    function canCreateNotificacion(reqData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isSignedIn() && isDpAcceptedForUid(uid) &&
+        exists(p) && canCuentaCreateNotificacion(get(p).data, reqData);
+    }
+
+    function canCuentaUpdateNotificacion(uid, cta, resData, reqData) {
+      let pid = cuentaPersonaId(cta);
+      return cuentaIsActive(cta) && (
+        cuentaIsAdmin(cta) || (
+          (
+            (
+              (pid != null && 'destinatarioPersonaId' in resData && resData.destinatarioPersonaId == pid) ||
+              ('destinatarioUid' in resData && resData.destinatarioUid == uid)
+            ) &&
+            reqData.diff(resData).affectedKeys().hasOnly(['leida', 'leidoPor', 'fechaLeida'])
+          ) || (
+            'esParaTodos' in resData &&
+            resData.esParaTodos == true &&
+            (!('tipoServicio' in resData) ||
+              (cuentaUnit(cta) == 'US' ? isDataUS(resData) : (isDataUG(resData) || !isDataUS(resData)))) &&
+            reqData.diff(resData).affectedKeys().hasOnly(['leidoPor'])
+          )
+        )
+      );
+    }
+
+    function canUpdateNotificacion(resData, reqData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isSignedIn() && isDpAcceptedForUid(uid) &&
+        exists(p) && canCuentaUpdateNotificacion(uid, get(p).data, resData, reqData);
+    }
+
+    function canCuentaGetPushBuzon(callerUid, targetUid, cta, resData) {
+      return cuentaIsActive(cta) && (
+        callerUid == targetUid ||
+        cuentaIsAdmin(cta) ||
+        ('rol' in resData && resData.rol == 'ADMIN') ||
+        ('tipoServicio' in resData && resData.tipoServicio == cuentaUnit(cta))
+      );
+    }
+
+    function canGetPushBuzon(targetUid, resData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isSignedIn() && isDpAcceptedForUid(uid) &&
+        exists(p) && canCuentaGetPushBuzon(uid, targetUid, get(p).data, resData);
+    }
+
+    function canCuentaListPushBuzon(cta, resData) {
+      return cuentaIsActive(cta) && (
+        cuentaIsAdmin(cta) ||
+        ('rol' in resData && resData.rol == 'ADMIN') ||
+        ('tipoServicio' in resData && resData.tipoServicio == cuentaUnit(cta))
+      );
+    }
+
+    function canListPushBuzon(resData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isSignedIn() && isDpAcceptedForUid(uid) &&
+        exists(p) && canCuentaListPushBuzon(get(p).data, resData);
+    }
+
+    function canCuentaWritePushBuzon(callerUid, targetUid, cta) {
+      return cuentaIsActive(cta) && (
+        cuentaIsAdmin(cta) ||
+        (callerUid == targetUid && hasValidPushMailboxWithCuenta(targetUid, cta))
+      );
+    }
+
+    function canWritePushBuzon(targetUid) {
+      let callerUid = resolvedAccountUid();
+      let p = cuentaPathFor(callerUid);
+      return isSignedIn() && isDpAcceptedForUid(callerUid) &&
+        exists(p) && canCuentaWritePushBuzon(callerUid, targetUid, get(p).data);
+    }
+
+    function canCreateAuditLog(reqData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isSignedIn() && isDpAcceptedForUid(uid) &&
+        exists(p) && cuentaIsActive(get(p).data) &&
+        'adminUid' in reqData &&
+        (reqData.adminUid == uid || reqData.adminUid == request.auth.uid) &&
+        'accion' in reqData && reqData.accion is string &&
+        'detalles' in reqData && reqData.detalles is string;
+    }
+
+    function canCreatePatrullaAudit(reqData) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isSignedIn() && isDpAcceptedForUid(uid) &&
+        exists(p) && cuentaIsActive(get(p).data) && (
+          ('usuarioUid' in reqData && (reqData.usuarioUid == uid || reqData.usuarioUid == request.auth.uid)) ||
+          ('adminUid' in reqData && (reqData.adminUid == uid || reqData.adminUid == request.auth.uid))
+        );
+    }
+
     // Compatibilidad histórica con valor persistido 'US_SEGURIDAD' hasta migración controlada
     // + predicado positivo isDataUG con guardas de existencia para evitar errores CEL por propiedades ausentes
     function isDataUS(data) {
@@ -334,11 +748,13 @@ service cloud.firestore {
         !('revisadoPorUid' in d && d.revisadoPorUid != null);
     }
 
-    // Validación estricta de nueva propuesta de alias (siempre PENDIENTE_REVISION, sin campos admin)
+    // Validación estricta de nueva propuesta de alias (siempre PENDIENTE_REVISION, sin campos admin).
+    // Se permite durante el consentimiento de acceso (cuenta propia activa) sin requerir Aviso previo
+    // para evitar deadlock en AvisoProteccionDatosModal.tsx; las colecciones operativas siguen exigiendo Aviso v4.
     function hasValidUserAliasProposalPayload() {
       let uid = resolvedAccountUid();
       let d = request.resource.data;
-      return isActiveAccountByUid(uid) &&
+      return isSignedIn() && isCuentaActiveByUid(uid) &&
         'uid' in d && d.uid == uid &&
         'estado' in d && d.estado == 'PENDIENTE_REVISION' &&
         'aliasPropuesto' in d && d.aliasPropuesto is string &&
@@ -373,6 +789,7 @@ service cloud.firestore {
     }
 
     // Validación de fragmento inmutable de respaldo >1 MiB (creación exclusiva ADMIN)
+    // Alineada con el esquema canónico de firebaseAdminStore.ts y zeroIamServerStore.ts (`chunkSha256`)
     function hasValidBackupChunkPayload(backupId) {
       let d = request.resource.data;
       return 'backupId' in d && d.backupId == backupId &&
@@ -380,11 +797,11 @@ service cloud.firestore {
         'totalFragmentos' in d && d.totalFragmentos is int && d.totalFragmentos > 0 &&
         'contenido' in d && d.contenido is string &&
         'bytes' in d && d.bytes is int && d.bytes > 0 &&
-        'sha256' in d && d.sha256 is string && d.sha256.size() == 64 &&
-        'tipoServicio' in d && d.tipoServicio in ['GUARDIA', 'US'];
+        'chunkSha256' in d && d.chunkSha256 is string && d.chunkSha256.size() == 64;
     }
 
     // Validación de buzón cifrado Web Push VAPID propio (sin suplantar rol/unidad/personaId)
+    // Alineada con el campo canónico `subscriptionsMap` escrito por zeroIamServerStore.ts
     function hasValidPushMailboxWithCuenta(uid, cta) {
       let d = request.resource.data;
       return cuentaIsActive(cta) &&
@@ -393,7 +810,7 @@ service cloud.firestore {
         'tipoServicio' in d && d.tipoServicio == cuentaUnit(cta) &&
         'activo' in d && d.activo == true &&
         'personaId' in d && d.personaId == cuentaPersonaId(cta) &&
-        'encryptedSubscriptions' in d && d.encryptedSubscriptions is map;
+        'subscriptionsMap' in d && d.subscriptionsMap is map;
     }
 
     function hasValidPushMailboxSelfWrite(uid) {
@@ -419,12 +836,17 @@ service cloud.firestore {
 
     // ------------------------------------------------------------------------
     // 0. CONSTANCIAS DE ACEPTACIÓN DEL AVISO OBLIGATORIO DE PROTECCIÓN DE DATOS
-    //    Inmutable (create único verificado contra SHA-256 v4; update/delete siempre false).
+    //    Inmutable para la versión vigente (v4) y en todo /historial/{versionId}.
+    //    Permite actualizar el puntero raíz ÚNICAMENTE si existía una versión anterior (< v4)
+    //    para actualizarlo a v4 con SHA-256 exacto; delete siempre prohibido.
     // ------------------------------------------------------------------------
     match /aceptaciones_proteccion_datos/{uid} {
       allow read: if (isSignedIn() && isSelfAccount(uid)) || isAdmin();
       allow create: if isSignedIn() && isSelfAccount(uid) && hasValidDataProtectionAcceptancePayload(uid);
-      allow update, delete: if false;
+      allow update: if isSignedIn() && isSelfAccount(uid) &&
+        resource.data.get('version', '') != currentDataProtectionVersion() &&
+        hasValidDataProtectionAcceptancePayload(uid);
+      allow delete: if false;
 
       match /historial/{versionId} {
         allow read: if (isSignedIn() && isSelfAccount(uid)) || isAdmin();
@@ -438,17 +860,17 @@ service cloud.firestore {
     // ------------------------------------------------------------------------
     // 0B. REGISTRO INDEPENDIENTE DE DECISIONES SOBRE ALIAS LIBRE
     //     Colección separada de /aceptaciones_proteccion_datos.
-    //     Usuario ordinario solo puede confirmar ACEPTAR su alias actual;
-    //     cualquier cambio o aprobación de alias nuevo sigue reservado exclusivamente a ADMIN.
+    //     Usuario ordinario con cuenta activa puede confirmar MANTENER o enviar propuesta
+    //     durante el consentimiento de acceso o desde su perfil; aprobación exclusiva ADMIN.
     // ------------------------------------------------------------------------
     match /decisiones_alias/{uid} {
       allow read: if (isSignedIn() && isSelfAccount(uid)) || isAdmin();
-      allow create, update: if (isSelfAccount(uid) && isActiveAccountByUid(uid) && hasValidUserAliasAcceptDecision(uid)) || isAdmin();
+      allow create, update: if (isSelfAccount(uid) && isCuentaActiveByUid(uid) && hasValidUserAliasAcceptDecision(uid)) || isAdmin();
       allow delete: if false;
 
       match /historial/{eventId} {
         allow read: if (isSignedIn() && isSelfAccount(uid)) || isAdmin();
-        allow create: if (isSelfAccount(uid) && isActiveAccountByUid(uid) && hasValidUserAliasAcceptDecision(uid)) || isAdmin();
+        allow create: if (isSelfAccount(uid) && isCuentaActiveByUid(uid) && hasValidUserAliasAcceptDecision(uid)) || isAdmin();
         allow update, delete: if false;
       }
     }
@@ -494,12 +916,11 @@ service cloud.firestore {
       // Creación y cambios sensibles reservados a ADMIN (nunca plaintext password)
       allow create: if isAdmin() && !('password' in request.resource.data);
 
-      // El usuario autenticado con aviso aceptado SOLO puede actualizar ultimoAcceso
+      // El usuario autenticado con cuenta activa SOLO puede actualizar ultimoAcceso
       // o avanzar su ciclo de vida de credenciales (tokenValidAfter monotónico / requiereCambioCredenciales=false);
       // cualquier campo personal o privilegiado (rol, activo, personaId, alias, nombre, etc.) queda bloqueado.
-      allow update: if (isSelfAccount(uid) && isActiveAccountByUid(uid) &&
-          (hasOnlyAllowedUserSelfProfileChanges() || hasOnlyAllowedUserSessionLifecycleChanges())) ||
-        (isAdmin() && !('password' in request.resource.data));
+      // Evaluado en una sola pasada (<=7 llamadas incluso para cuentas heredadas vía /auth_links).
+      allow update: if canUpdateCuenta(uid);
 
       // Preservación histórica: borrado lógico (activo=false), nunca delete desde cliente
       allow delete: if false;
@@ -580,77 +1001,13 @@ service cloud.firestore {
 
     // ------------------------------------------------------------------------
     // 6. SOLICITUDES DE CAMBIO / PERMUTAS (CONTROL DE ACTORES, TRANSICIONES Y CAMPOS — I-05)
+    //    Evaluación en una sola pasada (<=7 llamadas incluso para cuentas heredadas U.G./U.S.)
     // ------------------------------------------------------------------------
     match /solicitudes_cambio/{solicitudId} {
-      allow get: if isAdmin() || (
-        isActiveUser() && (
-          (currentPersonaId() != null && 'solicitantePersonaId' in resource.data && resource.data.solicitantePersonaId == currentPersonaId()) ||
-          (currentPersonaId() != null && 'destinatarioPersonaId' in resource.data && resource.data.destinatarioPersonaId == currentPersonaId()) ||
-          docMatchesUserUnitForGet(resource.data)
-        )
-      );
-
-      allow list: if isAdmin() || (
-        isActiveUser() && (
-          (currentPersonaId() != null && 'solicitantePersonaId' in resource.data && resource.data.solicitantePersonaId == currentPersonaId()) ||
-          (currentPersonaId() != null && 'destinatarioPersonaId' in resource.data && resource.data.destinatarioPersonaId == currentPersonaId()) ||
-          docMatchesUserUnitForList(resource.data)
-        )
-      );
-
-      allow create: if isAdmin() || (
-        isActiveUser() &&
-        'solicitantePersonaId' in request.resource.data &&
-        'destinatarioPersonaId' in request.resource.data &&
-        'estado' in request.resource.data &&
-        request.resource.data.solicitantePersonaId == currentPersonaId() &&
-        request.resource.data.solicitantePersonaId != request.resource.data.destinatarioPersonaId &&
-        request.resource.data.estado == 'PENDIENTE_COMPAÑERO' &&
-        !request.resource.data.keys().hasAny([
-          'autorizacionAdmin',
-          'aprobadoPorAdminUid',
-          'fechaResolucionAdmin',
-          'documentoFirmadoId'
-        ])
-      );
-
-      allow update: if isAdmin() || (
-        isActiveUser() &&
-        'estado' in resource.data &&
-        'estado' in request.resource.data && (
-          (
-            'destinatarioPersonaId' in resource.data &&
-            resource.data.destinatarioPersonaId == currentPersonaId() &&
-            resource.data.estado == 'PENDIENTE_COMPAÑERO' &&
-            request.resource.data.estado in ['ACEPTADA_COMPAÑERO', 'CONTRAOFERTA_COMPAÑERO', 'RECHAZADA_COMPAÑERO', 'PENDIENTE_ADMIN'] &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-              'estado',
-              'fechaRespuestaCompanero',
-              'firmaDestinatario',
-              'fechaFirmaDestinatario',
-              'esContraoferta',
-              'servicioDevolucionId',
-              'servicioDevolucionFecha',
-              'servicioDevolucionSlot',
-              'historialContraofertas',
-              'motivoRechazoCompanero'
-            ])
-          ) || (
-            'solicitantePersonaId' in resource.data &&
-            resource.data.solicitantePersonaId == currentPersonaId() &&
-            resource.data.estado in ['PENDIENTE_COMPAÑERO', 'CONTRAOFERTA_COMPAÑERO'] &&
-            request.resource.data.estado in ['CANCELADA', 'PENDIENTE_ADMIN', 'ACEPTADA_COMPAÑERO'] &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-              'estado',
-              'firmaSolicitante',
-              'fechaFirmaSolicitante',
-              'motivoCancelacion',
-              'fechaRespuestaCompanero'
-            ])
-          )
-        )
-      );
-
+      allow get: if canGetSolicitudCambio(resource.data);
+      allow list: if canListSolicitudCambio(resource.data);
+      allow create: if canCreateSolicitudCambio(request.resource.data);
+      allow update: if canUpdateSolicitudCambio(resource.data, request.resource.data);
       allow delete: if false;
     }
 
@@ -658,7 +1015,7 @@ service cloud.firestore {
     // 7. DOCUMENTOS DE CAMBIO FIRMADOS — COLECCIÓN CANÓNICA ESTRICTAMENTE INMUTABLE
     // ------------------------------------------------------------------------
     match /documentos_cambios_firmados/{docId} {
-      allow read: if isAdmin() || (isActiveUser() && isInvolvedInSignedDoc(resource.data));
+      allow read: if canReadSignedDoc(resource.data);
       allow create: if isAdmin() &&
         'codigoVerificacion' in request.resource.data &&
         request.resource.data.codigoVerificacion is string &&
@@ -670,61 +1027,18 @@ service cloud.firestore {
 
     // 7b. COLECCIÓN HISTÓRICA LEGADA SINGULAR (SOLO LECTURA PARA PRESERVAR HISTÓRICOS v1)
     match /documentos_cambio_firmados/{docId} {
-      allow read: if isAdmin() || (isActiveUser() && isInvolvedInSignedDoc(resource.data));
+      allow read: if canReadSignedDoc(resource.data);
       allow create, update, delete: if false;
     }
 
     // ------------------------------------------------------------------------
     // 8. INCIDENCIAS DE AUSENCIA (U.G.) Y AUSENCIAS / COMPENSACIONES (U.S.)
-    //    NC-04 + C-02 + C-03 + C-04 + I-05
+    //    NC-04 + C-02 + C-03 + C-04 + I-05 (single-pass <=7 llamadas para U.G. y U.S.)
     // ------------------------------------------------------------------------
     match /incidencias_ausencia/{incidenciaId} {
-      allow read: if isAdmin() || (isActiveUser() && currentUnit() == 'GUARDIA');
-
-      allow create: if isAdmin() || (
-        isActiveUser() &&
-        currentUnit() == 'GUARDIA' &&
-        'titularPersonaId' in request.resource.data &&
-        'tipoAusencia' in request.resource.data &&
-        'estado' in request.resource.data &&
-        request.resource.data.titularPersonaId == currentPersonaId() &&
-        request.resource.data.tipoAusencia == 'AUSENCIA_SOBREVENIDA' &&
-        request.resource.data.estado == 'COMUNICADA_PENDIENTE_COBERTURA' &&
-        hasNoMedicalFields(request.resource.data)
-      );
-
-      allow update: if isAdmin() || (
-        isActiveUser() &&
-        currentUnit() == 'GUARDIA' &&
-        'tipoAusencia' in request.resource.data &&
-        'estado' in request.resource.data &&
-        request.resource.data.tipoAusencia == 'AUSENCIA_SOBREVENIDA' &&
-        hasNoMedicalFields(request.resource.data) &&
-        request.resource.data.estado in [
-          'IMAGINARIA_ACTIVADA_COBERTURA',
-          'COBERTURA_ACEPTADA_PENDIENTE_ADMIN',
-          'CANCELADA'
-        ] &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'confirmacionImaginaria',
-          'imaginariaAceptantePersonaId',
-          'imaginariaAceptanteNombre',
-          'imaginariaAceptanteEmpleo',
-          'fechaAceptacionImaginaria',
-          'estado'
-        ]) &&
-        (
-          ('titularPersonaId' in resource.data && resource.data.titularPersonaId == currentPersonaId()) ||
-          ('imaginariaNotificadaPersonaId' in resource.data && resource.data.imaginariaNotificadaPersonaId == currentPersonaId()) ||
-          ('imaginariaRol1PersonaId' in resource.data && resource.data.imaginariaRol1PersonaId == currentPersonaId()) ||
-          ('imaginariaRol2PersonaId' in resource.data && resource.data.imaginariaRol2PersonaId == currentPersonaId()) ||
-          ('confirmacionImaginaria' in resource.data &&
-           resource.data.confirmacionImaginaria != null &&
-           'personaId' in resource.data.confirmacionImaginaria &&
-           resource.data.confirmacionImaginaria.personaId == currentPersonaId())
-        )
-      );
-
+      allow read: if canAccessAdminOrUG();
+      allow create: if canCreateIncidenciaUG(request.resource.data);
+      allow update: if canUpdateIncidenciaUG(resource.data, request.resource.data);
       allow delete: if false;
     }
 
@@ -732,35 +1046,22 @@ service cloud.firestore {
     // (el cupo compartido se consulta proyectado vía GET /api/ausencias-us/resumen-operativo).
     // Creación alineada con 'PENDIENTE_ADMIN' (y compatible con 'PENDIENTE'), impidiendo auto-aprobación.
     match /ausencias_us/{ausenciaId} {
-      allow read: if isAdmin() || (
-        isActiveUser() && currentUnit() == 'US' &&
-        'personaId' in resource.data &&
-        resource.data.personaId == currentPersonaId()
-      );
-
-      allow create: if isAdmin() || (
-        isActiveUser() && currentUnit() == 'US' &&
-        'personaId' in request.resource.data &&
-        'estado' in request.resource.data &&
-        request.resource.data.personaId == currentPersonaId() &&
-        request.resource.data.estado in ['PENDIENTE_ADMIN', 'PENDIENTE'] &&
-        !request.resource.data.keys().hasAny(['adminResolucionNombre', 'fechaResolucion'])
-      );
-
+      allow read: if canReadAusenciaUS(resource.data);
+      allow create: if canCreateAusenciaUS(request.resource.data);
       allow update: if isAdmin();
       allow delete: if false;
     }
 
     // C-04: Colección activa utilizada por compensacionImaginariasUSService.ts
     match /imaginarias_activadas_us/{compId} {
-      allow read: if isAdmin() || (isActiveUser() && currentUnit() == 'US');
+      allow read: if canAccessAdminOrUS();
       allow create, update: if isAdmin();
       allow delete: if false;
     }
 
     // Compatibilidad preservada con colección histórica/complementaria
     match /compensacion_imaginarias_us/{compId} {
-      allow read: if isAdmin() || (isActiveUser() && currentUnit() == 'US');
+      allow read: if canAccessAdminOrUS();
       allow create, update: if isAdmin();
       allow delete: if false;
     }
@@ -782,56 +1083,10 @@ service cloud.firestore {
     //     Bloquea la creación cliente de notificaciones heredadas exclusivas del chat.
     // ------------------------------------------------------------------------
     match /notificaciones/{notifId} {
-      allow get: if isAdmin() || (
-        isActiveUser() && (
-          (currentPersonaId() != null && 'destinatarioPersonaId' in resource.data && resource.data.destinatarioPersonaId == currentPersonaId()) ||
-          ('destinatarioUid' in resource.data && isSelfAccount(resource.data.destinatarioUid)) ||
-          ('esParaTodos' in resource.data && resource.data.esParaTodos == true &&
-            (!('tipoServicio' in resource.data) || docMatchesUserUnitForGet(resource.data)))
-        )
-      );
-
-      allow list: if isAdmin() || (
-        isActiveUser() && (
-          (currentPersonaId() != null && 'destinatarioPersonaId' in resource.data && resource.data.destinatarioPersonaId == currentPersonaId()) ||
-          ('destinatarioUid' in resource.data && isSelfAccount(resource.data.destinatarioUid)) ||
-          ('esParaTodos' in resource.data && resource.data.esParaTodos == true &&
-            docMatchesUserUnitForList(resource.data))
-        )
-      );
-
-      // NC-04: Las notificaciones globales (esParaTodos) quedan restringidas exclusivamente a ADMIN;
-      // usuarios ordinarios solo pueden generar avisos operativos dentro de su propia unidad.
-      // Refuerzo retirada chat: impide crear notificaciones heredadas exclusivas del chat interno.
-      allow create: if (
-        isAdmin() || (
-          isActiveUser() &&
-          (!('esParaTodos' in request.resource.data) || request.resource.data.esParaTodos != true) &&
-          (!('tipoServicio' in request.resource.data) || docMatchesUserUnitForGet(request.resource.data))
-        )
-      ) &&
-      (!('tipo' in request.resource.data) || !(request.resource.data.tipo in ['MENSAJE_ADMINISTRATIVO', 'MENSAJE_CHAT'])) &&
-      (!('linkTab' in request.resource.data) || request.resource.data.linkTab != 'chat');
-
-      // Un usuario solo puede marcar lectura en sus propias notificaciones (campo canónico fechaLeida)
-      // o añadirse a leidoPor en globales de su unidad; nunca alterar titulo ni mensaje.
-      allow update: if isAdmin() || (
-        isActiveUser() && (
-          (
-            (
-              (currentPersonaId() != null && 'destinatarioPersonaId' in resource.data && resource.data.destinatarioPersonaId == currentPersonaId()) ||
-              ('destinatarioUid' in resource.data && isSelfAccount(resource.data.destinatarioUid))
-            ) &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['leida', 'leidoPor', 'fechaLeida'])
-          ) || (
-            'esParaTodos' in resource.data &&
-            resource.data.esParaTodos == true &&
-            (!('tipoServicio' in resource.data) || docMatchesUserUnitForGet(resource.data)) &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['leidoPor'])
-          )
-        )
-      );
-
+      allow get: if canGetNotificacion(resource.data);
+      allow list: if canListNotificacion(resource.data);
+      allow create: if canCreateNotificacion(request.resource.data);
+      allow update: if canUpdateNotificacion(resource.data, request.resource.data);
       allow delete: if false;
     }
 
@@ -848,13 +1103,13 @@ service cloud.firestore {
     // 11. PATRULLAS (SOLO U.G.) Y CONTROL DE MATRÍCULAS (SOLO U.S. / ADMIN)
     // ------------------------------------------------------------------------
     match /patrullas/{patrullaId} {
-      allow read: if isAdmin() || (isActiveUser() && currentUnit() == 'GUARDIA');
+      allow read: if canAccessAdminOrUG();
       allow create, update: if isAdmin();
       allow delete: if false;
     }
 
     match /patrullas_config/{configId} {
-      allow read: if isAdmin() || (isActiveUser() && currentUnit() == 'GUARDIA');
+      allow read: if canAccessAdminOrUG();
       allow write: if isAdmin();
     }
 
@@ -926,21 +1181,11 @@ service cloud.firestore {
     }
 
     // Buzones Web Push VAPID cifrados en servidor con AES-256-GCM (aislados por unidad y rol)
+    // Evaluación en una sola pasada (<=7 llamadas incluso para cuentas heredadas vía /auth_links)
     match /push_buzones/{uid} {
-      allow get: if (isSelfAccount(uid) && isActiveAccountByUid(uid)) ||
-        isAdmin() || (
-          isActiveUser() && (
-            ('rol' in resource.data && resource.data.rol == 'ADMIN') ||
-            ('tipoServicio' in resource.data && resource.data.tipoServicio == currentUnit())
-          )
-        );
-      allow list: if isAdmin() || (
-        isActiveUser() && (
-          ('rol' in resource.data && resource.data.rol == 'ADMIN') ||
-          ('tipoServicio' in resource.data && resource.data.tipoServicio == currentUnit())
-        )
-      );
-      allow create, update: if (isSelfAccount(uid) && hasValidPushMailboxSelfWrite(uid)) || isAdmin();
+      allow get: if canGetPushBuzon(uid, resource.data);
+      allow list: if canListPushBuzon(resource.data);
+      allow create, update: if canWritePushBuzon(uid);
       allow delete: if false;
     }
 
@@ -949,23 +1194,14 @@ service cloud.firestore {
     // ------------------------------------------------------------------------
     match /auditLogs/{logId} {
       allow read: if isAdmin();
-      allow create: if isActiveUser() &&
-        'adminUid' in request.resource.data &&
-        isSelfAccount(request.resource.data.adminUid) &&
-        'accion' in request.resource.data &&
-        request.resource.data.accion is string &&
-        'detalles' in request.resource.data &&
-        request.resource.data.detalles is string;
+      allow create: if canCreateAuditLog(request.resource.data);
       allow update, delete: if false;
     }
 
     // NC-04: patrullaService.ts escribe usuarioUid (compatible también con adminUid y auth_links)
     match /patrullas_audit/{logId} {
       allow read: if isAdmin();
-      allow create: if isActiveUser() && (
-        ('usuarioUid' in request.resource.data && (request.resource.data.usuarioUid == request.auth.uid || isSelfAccount(request.resource.data.usuarioUid))) ||
-        ('adminUid' in request.resource.data && (request.resource.data.adminUid == request.auth.uid || isSelfAccount(request.resource.data.adminUid)))
-      );
+      allow create: if canCreatePatrullaAudit(request.resource.data);
       allow update, delete: if false;
     }
 

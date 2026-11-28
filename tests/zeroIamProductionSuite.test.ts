@@ -15,7 +15,9 @@
 
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import * as webpushModule from 'web-push';
 import { createServerApp } from '../server';
 import {
@@ -24,9 +26,18 @@ import {
 } from '../server/firebaseAdminStore';
 import { createZeroIamServerStore } from '../server/zeroIamServerStore';
 import {
+  getConfiguredFirebaseProjectId,
+  getConfiguredFirebaseWebApiKey,
+} from '../server/firebaseIdTokenVerifier';
+import {
+  FIREBASE_WEB_CLIENT_FALLBACK_CONFIG,
+  resolveFirebaseWebClientConfig,
+} from '../server/firebaseWebClientConfig';
+import {
   encodeFirestoreFields as jsObjectToFirestoreFields,
   decodeFirestoreFields as firestoreFieldsToJsObject,
   decodeFirestoreValue as firestoreValueToJs,
+  readConfiguredFirestoreDatabaseId,
 } from '../server/firestoreRestClient';
 import { signSessionToken as issueSessionToken } from '../server/securityConfig';
 import {
@@ -1255,7 +1266,7 @@ async function runSuite() {
             rol: 'USUARIO',
             tipoServicio: 'GUARDIA',
             activo: true,
-            encryptedSubscriptions: {},
+            subscriptionsMap: {},
           });
           const rCrossUnit = await fetch(`${apiBase}/api/push/send`, {
             method: 'POST',
@@ -1289,6 +1300,338 @@ async function runSuite() {
         srv.closeAllConnections?.();
         await new Promise<void>((resolve) => srv.close(() => resolve()));
       }
+    }
+  );
+
+  await test(
+    'Z-09 Producción Vercel con ÚNICAMENTE las 4 variables confirmadas (sin FIREBASE_WEB_API_KEY ni IAM) + CORS producción + U.G. y U.S. end-to-end',
+    async () => {
+      const appletCfg = JSON.parse(
+        fs.readFileSync(path.resolve(process.cwd(), 'firebase-applet-config.json'), 'utf8')
+      );
+      const vercelCfg = JSON.parse(
+        fs.readFileSync(path.resolve(process.cwd(), 'vercel.json'), 'utf8')
+      );
+      assert.equal(
+        vercelCfg.functions?.['api/**/*.ts']?.includeFiles,
+        'firebase-applet-config.json',
+        'vercel.json debe incluir firebase-applet-config.json en api/**/*.ts'
+      );
+      assert.equal(FIREBASE_WEB_CLIENT_FALLBACK_CONFIG.apiKey, appletCfg.apiKey);
+      assert.equal(FIREBASE_WEB_CLIENT_FALLBACK_CONFIG.projectId, appletCfg.projectId);
+      assert.equal(
+        FIREBASE_WEB_CLIENT_FALLBACK_CONFIG.firestoreDatabaseId,
+        appletCfg.firestoreDatabaseId
+      );
+
+      await withEnv(
+        {
+          NODE_ENV: 'production',
+          VERCEL: '1',
+          VERCEL_ENV: 'production',
+          AUTH_SESSION_SECRET: 'prod-vercel-auth-secret-72419-only-4-vars-valid-len-64',
+          CSV_HMAC_SECRET: 'prod-vercel-csv-secret-72419-only-4-vars-valid-len-64',
+          FIRESTORE_DATABASE_ID: appletCfg.firestoreDatabaseId,
+          CORS_ALLOWED_ORIGINS: 'https://copia-ug-y-us.vercel.app',
+          FIREBASE_WEB_API_KEY: undefined,
+          VITE_FIREBASE_API_KEY: undefined,
+          FIREBASE_PROJECT_ID: undefined,
+          VITE_FIREBASE_PROJECT_ID: undefined,
+          GOOGLE_CLOUD_PROJECT: undefined,
+          GCLOUD_PROJECT: undefined,
+          FIREBASE_SERVICE_ACCOUNT_JSON: undefined,
+          GOOGLE_APPLICATION_CREDENTIALS: undefined,
+          FIRESTORE_EMULATOR_HOST: undefined,
+        },
+        async () => {
+          assert.equal(getConfiguredFirebaseWebApiKey(), appletCfg.apiKey);
+          assert.equal(getConfiguredFirebaseProjectId(), appletCfg.projectId);
+          assert.equal(readConfiguredFirestoreDatabaseId(), appletCfg.firestoreDatabaseId);
+          assert.equal(resolveFirebaseWebClientConfig().apiKey, appletCfg.apiKey);
+
+          // Preparar usuario U.G. Rol 1 (pendiente de Aviso v4) y U.G. Rol 2 (con Aviso v4)
+          mockFs.docs.set('cuentas/user-ug-rol1', {
+            id: 'user-ug-rol1',
+            uid: 'user-ug-rol1',
+            username: 'ugrol1',
+            email: 'ugrol1@grupo.local',
+            nombre: 'Responsable U.G. Rol 1',
+            alias: 'AguilaUG',
+            rol: 'USUARIO',
+            tipoServicio: 'GUARDIA',
+            personaId: 'pers-ug-rol1',
+            activo: true,
+          });
+          mockFs.docs.set('personas/pers-ug-rol1', {
+            id: 'pers-ug-rol1',
+            nombre: 'Responsable U.G. Rol 1',
+            alias: 'AguilaUG',
+            empleo: 'ROL 1',
+            grupo: 'U.G.',
+            tipoServicio: 'GUARDIA',
+            activo: true,
+            telefono: '600999888',
+          });
+          mockFs.docs.set('directorio_operativo/pers-ug-rol1', {
+            id: 'pers-ug-rol1',
+            alias: 'AguilaUG',
+            aliasVisible: 'AguilaUG',
+            nombre: 'AguilaUG',
+            empleo: 'ROL 1',
+            grupo: 'U.G.',
+            tipoServicio: 'GUARDIA',
+            activo: true,
+          });
+          mockFs.docs.set('cuentas/user-ug-rol2', {
+            id: 'user-ug-rol2',
+            uid: 'user-ug-rol2',
+            username: 'ugrol2',
+            email: 'ugrol2@grupo.local',
+            nombre: 'Componente U.G. Rol 2',
+            alias: 'HalconUG',
+            rol: 'USUARIO',
+            tipoServicio: 'GUARDIA',
+            personaId: 'pers-ug-rol2',
+            activo: true,
+          });
+          mockFs.docs.set('directorio_operativo/pers-ug-rol2', {
+            id: 'pers-ug-rol2',
+            alias: 'HalconUG',
+            aliasVisible: 'HalconUG',
+            nombre: 'HalconUG',
+            empleo: 'ROL 2',
+            grupo: 'U.G.',
+            tipoServicio: 'GUARDIA',
+            activo: true,
+          });
+          mockFs.docs.set('aceptaciones_proteccion_datos/user-ug-rol2', {
+            uid: 'user-ug-rol2',
+            version: PROTECCION_DATOS_AVISO_VERSION,
+            textoId: PROTECCION_DATOS_TEXTO_ID,
+            estado: 'ACEPTADO',
+            fechaHoraAceptacion: new Date().toISOString(),
+          });
+
+          const ugRol1Token = signTestFirebaseIdToken({ sub: 'user-ug-rol1', email: 'ugrol1@grupo.local' });
+          const ugRol2Token = signTestFirebaseIdToken({ sub: 'user-ug-rol2', email: 'ugrol2@grupo.local' });
+          const usUserToken = signTestFirebaseIdToken({ sub: 'fb-auth-uid-legacy-999', email: 'us_legacy_01@grupo.local' });
+          const adminToken = signTestFirebaseIdToken({ sub: 'admin-us-1', email: 'admin_us@grupo.local' });
+          const z09VerifyOpts = {
+            projectId: TEST_PROJECT_ID,
+            publicKeysOverride: { [TEST_KID]: rsaPublicPem },
+          };
+
+          const store = createZeroIamServerStore({
+            projectId: TEST_PROJECT_ID,
+            databaseId: TEST_DB_ID,
+            emulatorHost: new URL(mockFs.baseUrl).host,
+            idTokenVerifyOptions: z09VerifyOpts,
+          });
+          const { app } = await createServerApp({
+            store,
+            enableFrontendMiddleware: false,
+            disableRateLimit: false,
+            zeroIamVerifyOptions: z09VerifyOpts,
+          });
+          const srv = http.createServer(app);
+          await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+          const apiBase = `http://127.0.0.1:${(srv.address() as any).port}`;
+
+          try {
+            // 1. CORS producción: origen oficial permitido (200), origen no autorizado bloqueado (403)
+            const rCorsOk = await fetch(`${apiBase}/api/health`, {
+              headers: { Origin: 'https://copia-ug-y-us.vercel.app' },
+            });
+            assert.equal(rCorsOk.status, 200);
+            assert.equal(
+              rCorsOk.headers.get('access-control-allow-origin'),
+              'https://copia-ug-y-us.vercel.app'
+            );
+
+            const rCorsDenied = await fetch(`${apiBase}/api/health`, {
+              headers: { Origin: 'https://atacante.example.com' },
+            });
+            assert.equal(rCorsDenied.status, 403);
+
+            // 2. Onboarding U.G. Rol 1 (antes de aceptar Aviso v4): /api/auth/me, /api/perfil y /api/perfil/alias/decision funcionan
+            const rMePreDp = await fetch(`${apiBase}/api/auth/me`, {
+              headers: { Authorization: `Bearer ${ugRol1Token}` },
+            });
+            assert.equal(rMePreDp.status, 200);
+            const mePreBody = await rMePreDp.json();
+            assert.equal(mePreBody.proteccionDatos.aceptadoVigente, false);
+
+            const rPerfilPreDp = await fetch(`${apiBase}/api/perfil`, {
+              headers: { Authorization: `Bearer ${ugRol1Token}` },
+            });
+            assert.equal(rPerfilPreDp.status, 200);
+
+            const rAliasDecisionPreDp = await fetch(`${apiBase}/api/perfil/alias/decision`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${ugRol1Token}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ decision: 'MANTENER', origen: 'CONSENTIMIENTO_ACCESO' }),
+            });
+            assert.equal(rAliasDecisionPreDp.status, 201);
+
+            const rAcceptDpUg = await fetch(`${apiBase}/api/proteccion-datos/aceptar`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${ugRol1Token}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                aceptado: true,
+                version: PROTECCION_DATOS_AVISO_VERSION,
+                textoId: PROTECCION_DATOS_TEXTO_ID,
+              }),
+            });
+            assert.equal(rAcceptDpUg.status, 201);
+
+            // 3. Aislamiento estricto U.G. vs U.S. en directorio operativo, ausencias U.S. y matrículas
+            const rDirUg = await fetch(`${apiBase}/api/personas/directorio-operativo`, {
+              headers: { Authorization: `Bearer ${ugRol2Token}` },
+            });
+            assert.equal(rDirUg.status, 200);
+            const dirUgBody = await rDirUg.json();
+            assert.ok(dirUgBody.personas.length >= 2);
+            assert.ok(dirUgBody.personas.every((p: any) => p.tipoServicio === 'GUARDIA'));
+            assert.ok(dirUgBody.personas.every((p: any) => !p.telefono));
+
+            // U.G. bloqueado en endpoints exclusivos U.S. (matrículas y resumen ausencias U.S.)
+            const rUgMat = await fetch(`${apiBase}/api/matriculas/comprobar`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${ugRol2Token}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ matriculaNormalizada: '1234BCD' }),
+            });
+            assert.equal(rUgMat.status, 403);
+
+            const rUgAusUs = await fetch(`${apiBase}/api/ausencias-us/resumen-operativo`, {
+              headers: { Authorization: `Bearer ${ugRol2Token}` },
+            });
+            assert.equal(rUgAusUs.status, 403);
+
+            // U.S. accede a su directorio, resumen operativo y matrículas (sin ver U.G.)
+            const rDirUs = await fetch(`${apiBase}/api/personas/directorio-operativo`, {
+              headers: { Authorization: `Bearer ${usUserToken}` },
+            });
+            assert.equal(rDirUs.status, 200);
+            const dirUsBody = await rDirUs.json();
+            assert.ok(dirUsBody.personas.every((p: any) => p.tipoServicio === 'US'));
+
+            // 4. Usuarios ordinarios U.G. y U.S. bloqueados 403 en rutas ADMIN críticas
+            for (const [label, tok] of [
+              ['UG-Rol1', ugRol1Token],
+              ['UG-Rol2', ugRol2Token],
+              ['US-User', usUserToken],
+            ] as const) {
+              const rAdminSync = await fetch(`${apiBase}/api/admin/indices/sincronizar`, {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${tok}` },
+              });
+              assert.equal(rAdminSync.status, 403, `${label} debe recibir 403 en /api/admin/indices/sincronizar`);
+
+              const rAdminRestore = await fetch(`${apiBase}/api/admin/respaldos/restaurar`, {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${tok}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ backupId: 'bkp-any' }),
+              });
+              assert.equal(rAdminRestore.status, 403, `${label} debe recibir 403 en restaurar`);
+
+              const rAdminLink = await fetch(`${apiBase}/api/admin/cuentas/vincular-firebase-auth`, {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${tok}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ firebaseUid: 'fb-x', cuentaUid: 'user-ug-rol2' }),
+              });
+              assert.equal(rAdminLink.status, 403, `${label} debe recibir 403 en vincular-firebase-auth`);
+            }
+
+            // 5. Esquema exacto de rate_limits (`bucketKey`) al verificar CSV y sesiones_revocadas (`tokenHash`) al hacer logout
+            const rVerifCsv = await fetch(`${apiBase}/api/documentos/verificar/CSV-INEXISTENTE-72419`, {
+              headers: { Authorization: `Bearer ${ugRol2Token}` },
+            });
+            assert.equal(rVerifCsv.status, 404);
+            const rlEntries = Array.from(mockFs.docs.entries()).filter(([k]) =>
+              k.startsWith('cuentas/user-ug-rol2/rate_limits/')
+            );
+            assert.ok(rlEntries.length >= 1, 'Debe persistirse rate_limit en /cuentas/user-ug-rol2/rate_limits');
+            const [rlPath, rlDoc] = rlEntries[0];
+            const rlDocId = rlPath.split('/').pop();
+            assert.equal(rlDoc.bucketKey, rlDocId, 'rate_limits debe incluir bucketKey igual al docId');
+
+            const rLogoutUg = await fetch(`${apiBase}/api/auth/logout`, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${ugRol1Token}` },
+            });
+            assert.equal(rLogoutUg.status, 200);
+            const revEntries = Array.from(mockFs.docs.entries()).filter(([k]) =>
+              k.startsWith('cuentas/user-ug-rol1/sesiones_revocadas/')
+            );
+            assert.ok(revEntries.length >= 1, 'Logout debe persistir revocación en sesiones_revocadas');
+            const [revPath, revDoc] = revEntries[0];
+            const revDocId = revPath.split('/').pop();
+            assert.equal(revDoc.tokenHash, revDocId, 'sesiones_revocadas debe incluir tokenHash igual al docId');
+
+            // 6. Restauración administrativa U.G. en Zero-IAM (patrullas + incidencias + cuadrantes sin tocar U.S.)
+            const ugBackupDatos = {
+              tipoServicio: 'GUARDIA',
+              cuadrantes: [{ id: 'cuad-ug-2026-12', nombre: 'Diciembre U.G.', tipoServicio: 'GUARDIA', grupo: 'U.G.' }],
+              serviciosPorCuadrante: {
+                'cuad-ug-2026-12': [{ id: 'srv-ug-dec-01', fecha: '2026-12-01', rol1_1: 'pers-ug-rol1' }],
+              },
+              personas: [mockFs.docs.get('personas/pers-ug-rol1')],
+              patrullas: [{ id: 'pat-ug-dec-01', numeroSecuencial: 1, fecha: '2026-12-01', personaId: 'pers-ug-rol1' }],
+              ausenciasIncidencias: [
+                {
+                  id: 'inc-ug-dec-01',
+                  titularPersonaId: 'pers-ug-rol1',
+                  tipoAusencia: 'AUSENCIA_SOBREVENIDA',
+                  estado: 'COMUNICADA_PENDIENTE_COBERTURA',
+                },
+              ],
+              solicitudesCambio: [],
+            };
+            mockFs.docs.set('respaldos_sistema/bkp-ug-72419', {
+              id: 'bkp-ug-72419',
+              tipoServicio: 'GUARDIA',
+              tipo: 'MANUAL',
+              almacenamiento: 'INLINE',
+              checksumSha256: computeBackupPayloadSha256(ugBackupDatos),
+              datos: ugBackupDatos,
+            });
+            const rRestoreUg = await fetch(`${apiBase}/api/admin/respaldos/restaurar`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${adminToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ backupId: 'bkp-ug-72419' }),
+            });
+            assert.equal(rRestoreUg.status, 200);
+            const restoreUgBody = await rRestoreUg.json();
+            assert.equal(restoreUgBody.success, true);
+            assert.equal(restoreUgBody.tipoServicio, 'GUARDIA');
+            assert.equal(restoreUgBody.patrullasRestauradas, 1);
+            assert.equal(restoreUgBody.ausenciasIncidenciasRestauradas, 1);
+            assert.ok(mockFs.docs.has('patrullas/pat-ug-dec-01'));
+            assert.ok(mockFs.docs.has('incidencias_ausencia/inc-ug-dec-01'));
+          } finally {
+            srv.closeAllConnections?.();
+            await new Promise<void>((resolve) => srv.close(() => resolve()));
+          }
+        }
+      );
     }
   );
 

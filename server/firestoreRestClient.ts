@@ -1,6 +1,5 @@
-import fs from 'fs';
-import path from 'path';
 import { getConfiguredFirebaseProjectId } from './firebaseIdTokenVerifier';
+import { resolveFirebaseWebClientConfig } from './firebaseWebClientConfig';
 
 /**
  * Cliente HTTP REST de Cloud Firestore v1 para arquitectura Zero-IAM.
@@ -32,20 +31,11 @@ export interface FirestoreRestConfig {
 }
 
 export function readConfiguredFirestoreDatabaseId(): string {
-  const envDbId = process.env.FIRESTORE_DATABASE_ID?.trim();
+  const envDbId =
+    process.env.FIRESTORE_DATABASE_ID?.trim() ||
+    process.env.VITE_FIRESTORE_DATABASE_ID?.trim();
   if (envDbId) return envDbId;
-  try {
-    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    if (fs.existsSync(cfgPath)) {
-      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-      if (parsed?.firestoreDatabaseId) {
-        return String(parsed.firestoreDatabaseId).trim();
-      }
-    }
-  } catch {
-    // Fallback a base por defecto
-  }
-  return '(default)';
+  return resolveFirebaseWebClientConfig().firestoreDatabaseId || '(default)';
 }
 
 export function buildFirestoreRestBase(config?: Partial<FirestoreRestConfig>): {

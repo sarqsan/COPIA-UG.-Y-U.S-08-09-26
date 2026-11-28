@@ -1049,7 +1049,9 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       pdVersion: proteccionDatos.aceptadoVigente ? PROTECCION_DATOS_AVISO_VERSION : null,
     });
 
-    const persona = account.personaId ? await store.getPersonaById(account.personaId) : null;
+    const persona = account.personaId
+      ? await store.getPersonaById(account.personaId).catch(() => null)
+      : null;
     const ultimaDecisionAlias = await store.getLatestAliasDecision(account.uid);
     const propuestaPendiente = await store.getPendingAliasProposalForUser(account.uid);
     const aliasActual = resolveCurrentAlias(account, persona);
@@ -1739,7 +1741,9 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       return res.status(404).json({ success: false, error: 'Cuenta no encontrada o inactiva.' });
     }
     const tipoServicio: TipoServicio = account.tipoServicio === 'US' ? 'US' : 'GUARDIA';
-    const persona = account.personaId ? await store.getPersonaById(account.personaId) : null;
+    const persona = account.personaId
+      ? await store.getPersonaById(account.personaId).catch(() => null)
+      : null;
     const ultimaDecisionAlias = await store.getLatestAliasDecision(account.uid);
     const propuestasPropias = await store.listAliasProposals({ uid: account.uid });
     const propuestaPendiente =
@@ -1909,7 +1913,9 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         }
 
         const tipoServicio: TipoServicio = account.tipoServicio === 'US' ? 'US' : 'GUARDIA';
-        const persona = account.personaId ? await store.getPersonaById(account.personaId) : null;
+        const persona = account.personaId
+          ? await store.getPersonaById(account.personaId).catch(() => null)
+          : null;
         const aliasAnterior = resolveCurrentAlias(account, persona);
 
         const rawDecision = String(body.decision || '').trim().toUpperCase() as AliasDecisionType;

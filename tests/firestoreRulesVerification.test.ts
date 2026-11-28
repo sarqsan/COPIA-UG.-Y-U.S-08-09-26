@@ -124,18 +124,22 @@ test('FR-03B Sin reglas solapadas que re-concedan acceso a mensajes_chat y fireb
   assert.equal(fbJson.emulators?.firestore?.port, 8080, 'Debe preservarse la configuración existente de emulators');
 });
 
-test('FR-04 NC-03: patrullas_audit usa usuarioUid (no autorUid) y bloquea update/delete', () => {
+test('FR-04 NC-03: patrullas_audit usa usuarioUid (no autorUid) y bloquea update/delete (single-pass)', () => {
   const block = extractMatchBlock(rules, 'match /patrullas_audit/{logId}');
-  assert.ok(block.includes('request.resource.data.usuarioUid == request.auth.uid'));
-  assert.ok(!block.includes('autorUid'));
+  const helper = extractMatchBlock(rules, 'function canCreatePatrullaAudit(reqData)');
+  assert.ok(block.includes('canCreatePatrullaAudit(request.resource.data)'));
+  assert.ok(helper.includes('reqData.usuarioUid == request.auth.uid'));
+  assert.ok(!block.includes('autorUid') && !helper.includes('autorUid'));
   assert.ok(block.includes('allow update, delete: if false;'));
 });
 
-test('FR-05 NC-03: incidencias_ausencia usa imaginariaNotificadaPersonaId y confirmacionImaginaria.personaId', () => {
+test('FR-05 NC-03: incidencias_ausencia usa imaginariaNotificadaPersonaId y confirmacionImaginaria.personaId (single-pass)', () => {
   const block = extractMatchBlock(rules, 'match /incidencias_ausencia/{incidenciaId}');
-  assert.ok(block.includes('imaginariaNotificadaPersonaId'));
-  assert.ok(block.includes('confirmacionImaginaria.personaId'));
-  assert.ok(!block.includes('imaginariaPersonaId'));
+  const helper = extractMatchBlock(rules, 'function canCuentaUpdateIncidenciaUG(cta, resData, reqData)');
+  assert.ok(block.includes('canUpdateIncidenciaUG(resource.data, request.resource.data)'));
+  assert.ok(helper.includes('imaginariaNotificadaPersonaId'));
+  assert.ok(helper.includes('confirmacionImaginaria.personaId'));
+  assert.ok(!block.includes('imaginariaPersonaId') && !helper.includes('imaginariaPersonaId'));
 });
 
 test('FR-06 NC-03: subcolección cuentas/{uid}/fcmTokens/{tokenId} autorizada al propietario (incl. auth_links) y ADMIN', () => {
@@ -146,15 +150,20 @@ test('FR-06 NC-03: subcolección cuentas/{uid}/fcmTokens/{tokenId} autorizada al
   assert.ok(block.includes('allow delete:'));
 });
 
-test('FR-07 NC-04: notificaciones restringe esParaTodos a ADMIN, aísla por unidad y bloquea tipos/linkTab heredados del chat', () => {
+test('FR-07 NC-04: notificaciones restringe esParaTodos a ADMIN, aísla por unidad y bloquea tipos/linkTab heredados del chat (single-pass)', () => {
   const block = extractMatchBlock(rules, 'match /notificaciones/{notifId}');
-  assert.ok(block.includes('docMatchesUserUnitForGet(resource.data)'));
-  assert.ok(block.includes('docMatchesUserUnitForList(resource.data)'));
-  assert.ok(block.includes('request.resource.data.esParaTodos != true'));
-  assert.ok(block.includes('destinatarioPersonaId'));
-  assert.ok(block.includes("'MENSAJE_ADMINISTRATIVO'"));
-  assert.ok(block.includes("'MENSAJE_CHAT'"));
-  assert.ok(block.includes("request.resource.data.linkTab != 'chat'"));
+  const getHelper = extractMatchBlock(rules, 'function canCuentaGetNotificacion(uid, cta, resData)');
+  const listHelper = extractMatchBlock(rules, 'function canCuentaListNotificacion(uid, cta, resData)');
+  const createHelper = extractMatchBlock(rules, 'function canCuentaCreateNotificacion(cta, reqData)');
+  assert.ok(block.includes('canGetNotificacion(resource.data)'));
+  assert.ok(block.includes('canListNotificacion(resource.data)'));
+  assert.ok(block.includes('canCreateNotificacion(request.resource.data)'));
+  assert.ok(getHelper.includes('destinatarioPersonaId'));
+  assert.ok(listHelper.includes('isDataUG(resData)') && listHelper.includes('isDataUS(resData)'));
+  assert.ok(createHelper.includes('reqData.esParaTodos != true'));
+  assert.ok(createHelper.includes("'MENSAJE_ADMINISTRATIVO'"));
+  assert.ok(createHelper.includes("'MENSAJE_CHAT'"));
+  assert.ok(createHelper.includes("reqData.linkTab != 'chat'"));
 });
 
 test('FR-08 Bloque 4: hasAcceptedCurrentDataProtection() + /aceptaciones_proteccion_datos/{uid} + colecciones servidor', () => {
@@ -192,7 +201,10 @@ test('FR-10 Orden Complementaria + Ampliación Alias (Zero-IAM): /cuentas/{uid},
     'La lista negra anterior debe estar sustituida por la lista blanca estricta'
   );
   const cuentasBlock = extractMatchBlock(rules, 'match /cuentas/{uid}');
-  assert.ok(cuentasBlock.includes('hasOnlyAllowedUserSelfProfileChanges()'));
+  const updateAccountHelper = extractMatchBlock(rules, 'function canCuentaUpdateAccount(callerUid, targetUid, cta)');
+  assert.ok(cuentasBlock.includes('canUpdateCuenta(uid)'));
+  assert.ok(updateAccountHelper.includes('hasOnlyAllowedUserSelfProfileChanges()'));
+  assert.ok(updateAccountHelper.includes('hasOnlyAllowedUserSessionLifecycleChanges()'));
 
   const personasBlock = extractMatchBlock(rules, 'match /personas/{personaId}');
   const personasBlockNorm = personasBlock.replace(/\s+/g, ' ');
@@ -274,8 +286,10 @@ test('FR-11 C-02: docMatchesUserUnitForList usa predicados positivos isDataUG/is
   assert.ok(dmGetBlock.includes('isDataUG(data)'), 'docMatchesUserUnitForGet debe soportar isDataUG(data) y compatibilidad histórica U.G.');
 
   const ausBlock = extractMatchBlock(rules, 'match /ausencias_us/{ausenciaId}');
+  const ausReadHelper = extractMatchBlock(rules, 'function canCuentaReadAusenciaUS(cta, resData)');
+  assert.ok(ausBlock.includes('canReadAusenciaUS(resource.data)'));
   assert.ok(
-    ausBlock.includes('resource.data.personaId == currentPersonaId()'),
+    ausReadHelper.includes('resData.personaId == pid'),
     'ausencias_us debe limitar lectura directa de usuario ordinario a sus propias solicitudes'
   );
   assert.ok(
@@ -286,36 +300,40 @@ test('FR-11 C-02: docMatchesUserUnitForList usa predicados positivos isDataUG/is
 
 test('FR-12 C-03: ausencias_us permite creación con PENDIENTE_ADMIN (y retrocompat PENDIENTE) bloqueando auto-aprobación', () => {
   const ausBlock = extractMatchBlock(rules, 'match /ausencias_us/{ausenciaId}');
-  assert.ok(ausBlock.includes("'PENDIENTE_ADMIN'"), 'ausencias_us debe permitir estado PENDIENTE_ADMIN en create');
-  assert.ok(ausBlock.includes("'PENDIENTE'"), 'ausencias_us debe conservar retrocompatibilidad con PENDIENTE');
-  assert.ok(ausBlock.includes('adminResolucionNombre'), 'ausencias_us debe bloquear inyección de campos de resolución admin');
+  const ausCreateHelper = extractMatchBlock(rules, 'function canCuentaCreateAusenciaUS(cta, reqData)');
+  assert.ok(ausBlock.includes('canCreateAusenciaUS(request.resource.data)'));
+  assert.ok(ausCreateHelper.includes("'PENDIENTE_ADMIN'"), 'ausencias_us debe permitir estado PENDIENTE_ADMIN en create');
+  assert.ok(ausCreateHelper.includes("'PENDIENTE'"), 'ausencias_us debe conservar retrocompatibilidad con PENDIENTE');
+  assert.ok(ausCreateHelper.includes('adminResolucionNombre'), 'ausencias_us debe bloquear inyección de campos de resolución admin');
   assert.ok(ausBlock.includes('allow update: if isAdmin();'), 'ausencias_us debe impedir auto-aprobación en update');
   assert.ok(ausBlock.includes('allow delete: if false;'), 'ausencias_us debe preservar historial (delete: false)');
 });
 
-test('FR-13 C-04: imaginarias_activadas_us explícitamente gobernada en firestore.rules junto a compensacion_imaginarias_us', () => {
+test('FR-13 C-04: imaginarias_activadas_us explícitamente gobernada en firestore.rules junto a compensacion_imaginarias_us (single-pass)', () => {
   const actBlock = extractMatchBlock(rules, 'match /imaginarias_activadas_us/{compId}');
-  assert.ok(actBlock.includes("allow read: if isAdmin() || (isActiveUser() && currentUnit() == 'US');"));
+  assert.ok(actBlock.includes('allow read: if canAccessAdminOrUS();'));
   assert.ok(actBlock.includes('allow create, update: if isAdmin();'));
   assert.ok(actBlock.includes('allow delete: if false;'));
 
   const legBlock = extractMatchBlock(rules, 'match /compensacion_imaginarias_us/{compId}');
-  assert.ok(legBlock.includes("allow read: if isAdmin() || (isActiveUser() && currentUnit() == 'US');"));
+  assert.ok(legBlock.includes('allow read: if canAccessAdminOrUS();'));
   assert.ok(legBlock.includes('allow delete: if false;'));
 });
 
-test('FR-14 I-05: incidencias_ausencia bloquea campos médicos y solicitudes_cambio restringe affectedKeys por actor', () => {
+test('FR-14 I-05: incidencias_ausencia bloquea campos médicos y solicitudes_cambio restringe affectedKeys por actor (single-pass)', () => {
   assert.ok(rules.includes('function hasNoMedicalFields(data)'));
-  const incBlock = extractMatchBlock(rules, 'match /incidencias_ausencia/{incidenciaId}');
-  assert.ok(incBlock.includes("request.resource.data.tipoAusencia == 'AUSENCIA_SOBREVENIDA'"));
-  assert.ok(incBlock.includes('hasNoMedicalFields(request.resource.data)'));
-  assert.ok(incBlock.includes('affectedKeys().hasOnly'));
+  const incCreateHelper = extractMatchBlock(rules, 'function canCuentaCreateIncidenciaUG(cta, reqData)');
+  const incUpdateHelper = extractMatchBlock(rules, 'function canCuentaUpdateIncidenciaUG(cta, resData, reqData)');
+  assert.ok(incCreateHelper.includes("reqData.tipoAusencia == 'AUSENCIA_SOBREVENIDA'"));
+  assert.ok(incCreateHelper.includes('hasNoMedicalFields(reqData)'));
+  assert.ok(incUpdateHelper.includes('affectedKeys().hasOnly'));
 
-  const solBlock = extractMatchBlock(rules, 'match /solicitudes_cambio/{solicitudId}');
-  assert.ok(solBlock.includes('autorizacionAdmin'));
-  assert.ok(solBlock.includes('affectedKeys().hasOnly'));
-  assert.ok(solBlock.includes('firmaDestinatario'));
-  assert.ok(solBlock.includes('firmaSolicitante'));
+  const solCreateHelper = extractMatchBlock(rules, 'function canCuentaCreateSolicitud(cta, reqData)');
+  const solUpdateHelper = extractMatchBlock(rules, 'function canCuentaUpdateSolicitud(cta, resData, reqData)');
+  assert.ok(solCreateHelper.includes('autorizacionAdmin'));
+  assert.ok(solUpdateHelper.includes('affectedKeys().hasOnly'));
+  assert.ok(solUpdateHelper.includes('firmaDestinatario'));
+  assert.ok(solUpdateHelper.includes('firmaSolicitante'));
 });
 
 test('FR-15 3.A + 3.B + 3.G: guardas de existencia CEL, campo canónico fechaLeida y bloqueo rate_limits_servidor', () => {
@@ -328,15 +346,16 @@ test('FR-15 3.A + 3.B + 3.G: guardas de existencia CEL, campo canónico fechaLei
   assert.ok(isUgBlock.includes("'tipoServicio' in data"), 'isDataUG debe comprobar existencia de tipoServicio');
   assert.ok(isUgBlock.includes("'grupo' in data"), 'isDataUG debe comprobar existencia de grupo');
 
-  const signedBlock = extractMatchBlock(rules, 'function isInvolvedInSignedDoc(data)');
-  assert.ok(signedBlock.includes("'personaA' in data"), 'isInvolvedInSignedDoc debe comprobar existencia de personaA');
-  assert.ok(signedBlock.includes("'personaB' in data"), 'isInvolvedInSignedDoc debe comprobar existencia de personaB');
+  const signedBlock = extractMatchBlock(rules, 'function canCuentaReadSignedDoc(cta, data)');
+  assert.ok(signedBlock.includes("'personaA' in data"), 'canCuentaReadSignedDoc debe comprobar existencia de personaA');
+  assert.ok(signedBlock.includes("'personaB' in data"), 'canCuentaReadSignedDoc debe comprobar existencia de personaB');
 
-  const notifBlock = extractMatchBlock(rules, 'match /notificaciones/{notifId}');
-  assert.ok(notifBlock.includes("'destinatarioPersonaId' in resource.data"), 'notificaciones debe comprobar existencia de destinatarioPersonaId');
-  assert.ok(notifBlock.includes("'esParaTodos' in resource.data"), 'notificaciones debe comprobar existencia de esParaTodos');
-  assert.ok(notifBlock.includes("'fechaLeida'"), 'notificaciones debe usar el campo canónico fechaLeida');
-  assert.ok(!notifBlock.includes("'fechaLectura'"), 'notificaciones no debe mantener el campo divergente fechaLectura');
+  const notifGetHelper = extractMatchBlock(rules, 'function canCuentaGetNotificacion(uid, cta, resData)');
+  const notifUpdHelper = extractMatchBlock(rules, 'function canCuentaUpdateNotificacion(uid, cta, resData, reqData)');
+  assert.ok(notifGetHelper.includes("'destinatarioPersonaId' in resData"), 'notificaciones debe comprobar existencia de destinatarioPersonaId');
+  assert.ok(notifGetHelper.includes("'esParaTodos' in resData"), 'notificaciones debe comprobar existencia de esParaTodos');
+  assert.ok(notifUpdHelper.includes("'fechaLeida'"), 'notificaciones debe usar el campo canónico fechaLeida');
+  assert.ok(!notifUpdHelper.includes("'fechaLectura'"), 'notificaciones no debe mantener el campo divergente fechaLectura');
 
   const rlBlock = extractMatchBlock(rules, 'match /rate_limits_servidor/{limitKey}');
   assert.ok(rlBlock.includes('allow read, write: if false;'), 'rate_limits_servidor debe estar bloqueada desde cliente');
@@ -370,8 +389,16 @@ test('FR-16 Zero-IAM: auth_links, proyecciones mínimas, rate_limits monotónico
   assert.ok(cuposBlock.includes('allow delete: if false;'));
 
   const pushBlock = extractMatchBlock(rules, 'match /push_buzones/{uid}');
-  assert.ok(pushBlock.includes('hasValidPushMailboxSelfWrite(uid)'));
+  const pushHelper = extractMatchBlock(rules, 'function hasValidPushMailboxWithCuenta(uid, cta)');
+  assert.ok(pushBlock.includes('canWritePushBuzon(uid)'));
+  assert.ok(pushHelper.includes("'subscriptionsMap' in d && d.subscriptionsMap is map"));
   assert.ok(pushBlock.includes('allow delete: if false;'));
+
+  const chunkHelper = extractMatchBlock(rules, 'function hasValidBackupChunkPayload(backupId)');
+  assert.ok(chunkHelper.includes("'chunkSha256' in d && d.chunkSha256 is string && d.chunkSha256.size() == 64"));
+
+  const patBlock = extractMatchBlock(rules, 'match /patrullas/{patrullaId}');
+  assert.ok(patBlock.includes('allow read: if canAccessAdminOrUG();'));
 
   const rlUserBlock = extractMatchBlock(rules, 'match /rate_limits/{bucketKey}');
   assert.ok(rlUserBlock.includes('hasValidInitialRateLimit(bucketKey)'));

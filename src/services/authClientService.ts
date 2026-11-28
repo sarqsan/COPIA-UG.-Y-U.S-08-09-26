@@ -309,6 +309,25 @@ export async function changePasswordViaServer(params: {
   if (data.sessionToken) {
     setAuthSessionToken(data.sessionToken);
   }
+  // En modo Zero-IAM, resincronizar el cliente Firebase Auth nativo con la nueva contraseña
+  // para que el refresh token y las lecturas Firestore del navegador no queden revocados.
+  if (data.firebaseIdToken && !data.firebaseCustomToken && data.cuenta) {
+    try {
+      const [{ signInWithEmailAndPassword }, { auth }] = await Promise.all([
+        import('firebase/auth'),
+        import('../firebase/config'),
+      ]);
+      const rawEmail = String(data.cuenta.email || '').trim().toLowerCase();
+      const rawUser = String(data.cuenta.username || data.cuenta.uid || '').trim().toLowerCase();
+      const candidateEmail = rawEmail.includes('@') ? rawEmail : `${rawUser}@grupo.local`;
+      await signInWithEmailAndPassword(auth, candidateEmail, params.newPassword);
+    } catch (clientAuthErr: any) {
+      console.warn(
+        '[authClientService] Resincronización Firebase Auth cliente tras cambio de contraseña diferida:',
+        clientAuthErr?.message || clientAuthErr
+      );
+    }
+  }
   return {
     success: true,
     message: data.message,

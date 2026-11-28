@@ -847,7 +847,7 @@ async function main() {
         rol: 'USUARIO',
         tipoServicio: 'GUARDIA',
         activo: true,
-        encryptedSubscriptions: {},
+        subscriptionsMap: {},
       });
     });
 
@@ -957,7 +957,7 @@ async function main() {
     );
     await assertFails(ugDb.doc('cuentas/ug-1/rate_limits/doc_verif').delete());
 
-    // 13.5 Fragmentos de respaldo >1 MiB: solo ADMIN con esquema completo + SHA-256 (64 hex); update/delete prohibidos
+    // 13.5 Fragmentos de respaldo >1 MiB: solo ADMIN con esquema canónico (`chunkSha256` 64 hex); update/delete prohibidos
     await assertSucceeds(
       adminDb.doc('respaldos_sistema/bkp-1/fragmentos/chunk-valid-0000').set({
         backupId: 'bkp-1',
@@ -965,8 +965,7 @@ async function main() {
         totalFragmentos: 2,
         contenido: '{"ok":true}',
         bytes: 11,
-        sha256: 'a'.repeat(64),
-        tipoServicio: 'GUARDIA',
+        chunkSha256: 'a'.repeat(64),
       })
     );
     await assertFails(
@@ -996,7 +995,7 @@ async function main() {
         rol: 'USUARIO',
         tipoServicio: 'US',
         activo: true,
-        encryptedSubscriptions: { s1: 'enc-v1' },
+        subscriptionsMap: { s1: 'enc-v1' },
       })
     );
     // Intento de falsificar rol ADMIN o escribir buzón ajeno o leer buzón de otra unidad -> DENEGADO
@@ -1007,11 +1006,289 @@ async function main() {
         rol: 'ADMIN',
         tipoServicio: 'US',
         activo: true,
-        encryptedSubscriptions: {},
+        subscriptionsMap: {},
       })
     );
     await assertFails(usDb.doc('push_buzones/ug-1').get());
     await assertFails(usDb.doc('push_buzones/us-1').delete());
+
+    // 13.7 VERIFICACIÓN INTEGRAL AMBAS UNIDADES (U.G. + U.S.) CON CUENTAS HEREDADAS (/auth_links)
+    //      Verifica <= 10 llamadas Firestore en TODAS las colecciones operativas de U.G. y U.S.,
+    //      onboarding pre-Aviso v4 (cambio credenciales + decisión/propuesta alias + upgrade v3->v4)
+    //      y aislamiento estricto bilateral U.G. <-> U.S.
+    section('13.7 ug-us-full-legacy-and-onboarding');
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc('cuadrantes/cuad-ug/servicios/srv-ug-1').set({
+        id: 'srv-ug-1',
+        fecha: '2026-12-01',
+        rol1_1: 'pers-ug-legacy-88',
+      });
+      await db.doc('cuadrantes/cuad-us/servicios/srv-us-1').set({
+        id: 'srv-us-1',
+        fecha: '2026-12-01',
+        rol2_1: 'pers-us-legacy-99',
+      });
+      await db.doc('cuentas/legacy-ug-88').set({
+        uid: 'legacy-ug-88',
+        personaId: 'pers-ug-legacy-88',
+        rol: 'USUARIO',
+        tipoServicio: 'GUARDIA',
+        activo: true,
+        requiereCambioCredenciales: true,
+        tokenValidAfter: 100,
+      });
+      await db.doc('personas/pers-ug-legacy-88').set({
+        id: 'pers-ug-legacy-88',
+        nombre: 'Integrante Heredado UG Rol1',
+        empleo: 'ROL 1',
+        grupo: 'U.G.',
+        tipoServicio: 'GUARDIA',
+        activo: true,
+      });
+      await db.doc('auth_links/fb-uid-legacy-ug-88').set({
+        firebaseUid: 'fb-uid-legacy-ug-88',
+        cuentaUid: 'legacy-ug-88',
+        personaId: 'pers-ug-legacy-88',
+      });
+      // Simular aceptación histórica v3 previa que debe poder actualizarse a v4
+      await db.doc('aceptaciones_proteccion_datos/legacy-ug-88').set({
+        uid: 'legacy-ug-88',
+        version: '2026-09-01-v3',
+        textoId: 'aviso-v3',
+        textoSha256: 'b'.repeat(64),
+        estado: 'ACEPTADO',
+        fechaHoraAceptacion: '2026-09-01T08:00:00.000Z',
+      });
+      await db.doc('patrullas/pat-ug-88').set({
+        id: 'pat-ug-88',
+        numeroSecuencial: 10,
+        fecha: '2026-12-02',
+        personaId: 'pers-ug-legacy-88',
+      });
+      await db.doc('patrullas_config/contador').set({ ultimoSecuencial: 10 });
+      await db.doc('incidencias_ausencia/inc-ug-88').set({
+        id: 'inc-ug-88',
+        titularPersonaId: 'pers-ug-1',
+        imaginariaRol1PersonaId: 'pers-ug-legacy-88',
+        tipoAusencia: 'AUSENCIA_SOBREVENIDA',
+        estado: 'COMUNICADA_PENDIENTE_COBERTURA',
+      });
+      await db.doc('solicitudes_cambio/sol-ug-88').set({
+        id: 'sol-ug-88',
+        tipoServicio: 'GUARDIA',
+        solicitanteGrupo: 'U.G.',
+        solicitantePersonaId: 'pers-ug-1',
+        destinatarioPersonaId: 'pers-ug-legacy-88',
+        estado: 'PENDIENTE_COMPAÑERO',
+      });
+      await db.doc('solicitudes_cambio/sol-us-99').set({
+        id: 'sol-us-99',
+        tipoServicio: 'US',
+        solicitanteGrupo: 'US_SEGURIDAD',
+        solicitantePersonaId: 'pers-us-1',
+        destinatarioPersonaId: 'pers-us-legacy-99',
+        estado: 'PENDIENTE_COMPAÑERO',
+      });
+      await db.doc('notificaciones/notif-ug-88').set({
+        id: 'notif-ug-88',
+        destinatarioUid: 'legacy-ug-88',
+        destinatarioPersonaId: 'pers-ug-legacy-88',
+        tipoServicio: 'GUARDIA',
+        titulo: 'Guardia U.G.',
+        mensaje: 'Notificación operativa U.G.',
+        leida: false,
+      });
+      await db.doc('notificaciones/notif-us-99').set({
+        id: 'notif-us-99',
+        destinatarioUid: 'legacy-us-99',
+        destinatarioPersonaId: 'pers-us-legacy-99',
+        tipoServicio: 'US',
+        titulo: 'Servicio U.S.',
+        mensaje: 'Notificación operativa U.S.',
+        leida: false,
+      });
+      await db.doc('imaginarias_activadas_us/imag-us-99').set({
+        id: 'imag-us-99',
+        personaId: 'pers-us-legacy-99',
+        compensada: false,
+      });
+      await db.doc('compensacion_imaginarias_us/comp-us-99').set({
+        id: 'comp-us-99',
+        personaId: 'pers-us-legacy-99',
+      });
+      await db.doc('ausencias_us/aus-us-99').set({
+        id: 'aus-us-99',
+        personaId: 'pers-us-legacy-99',
+        estado: 'APROBADA',
+        tipoAusencia: 'VACACIONES',
+      });
+    });
+
+    const legacyUgDb = testEnv.authenticatedContext('fb-uid-legacy-ug-88').firestore();
+
+    // Onboarding pre-Aviso v4 (cuenta heredada U.G. con versión histórica v3):
+    // 1) Bloqueo operativo antes de aceptar v4
+    await assertFails(legacyUgDb.doc('cuadrantes/cuad-ug').get());
+    await assertFails(legacyUgDb.doc('patrullas/pat-ug-88').get());
+    // 2) Cambio obligatorio de contraseña (primer acceso pre-Aviso v4) permitido sin tocar campos personales
+    await assertSucceeds(
+      legacyUgDb.doc('cuentas/legacy-ug-88').update({
+        requiereCambioCredenciales: false,
+        tokenValidAfter: 200,
+      })
+    );
+    await assertFails(legacyUgDb.doc('cuentas/legacy-ug-88').update({ rol: 'ADMIN' }));
+    // 3) Decisión y propuesta de alias durante AvisoProteccionDatosModal (antes de aceptar v4)
+    await assertSucceeds(
+      legacyUgDb.doc('propuestas_alias/prop-ug-legacy-88').set({
+        id: 'prop-ug-legacy-88',
+        uid: 'legacy-ug-88',
+        estado: 'PENDIENTE_REVISION',
+        aliasPropuesto: 'Centinela88',
+        fechaSolicitud: '2026-11-28T12:00:00.000Z',
+      })
+    );
+    await assertSucceeds(
+      legacyUgDb.doc('decisiones_alias/legacy-ug-88').set({
+        uid: 'legacy-ug-88',
+        decision: 'PROPUESTA_ENVIADA',
+        aliasElegido: 'Centinela88',
+        fechaHora: '2026-11-28T12:00:00.000Z',
+      })
+    );
+    // 4) Actualización de puntero Aviso v3 -> v4 con SHA-256 exacto (y bloqueo posterior una vez en v4)
+    await assertSucceeds(
+      legacyUgDb.doc('aceptaciones_proteccion_datos/legacy-ug-88').set({
+        uid: 'legacy-ug-88',
+        version: CURRENT_DP_VERSION,
+        textoId: 'aviso-proteccion-datos-ug-us-2026-11-27-v4',
+        textoSha256: V4_SHA256,
+        estado: 'ACEPTADO',
+        fechaHoraAceptacion: '2026-11-28T12:01:00.000Z',
+      })
+    );
+    await assertFails(
+      legacyUgDb.doc('aceptaciones_proteccion_datos/legacy-ug-88').update({ estado: 'REVOCADO' })
+    );
+
+    // Operativa completa U.G. con cuenta heredada (/auth_links) <= 10 llamadas:
+    await assertSucceeds(legacyUgDb.doc('personas/pers-ug-legacy-88').get());
+    await assertSucceeds(legacyUgDb.doc('cuadrantes/cuad-ug').get());
+    await assertSucceeds(legacyUgDb.doc('cuadrantes/cuad-ug/servicios/srv-ug-1').get());
+    await assertSucceeds(legacyUgDb.doc('patrullas/pat-ug-88').get());
+    await assertSucceeds(legacyUgDb.doc('patrullas_config/contador').get());
+    await assertSucceeds(legacyUgDb.doc('incidencias_ausencia/inc-ug-88').get());
+    await assertSucceeds(
+      legacyUgDb.doc('incidencias_ausencia/inc-ug-88').update({
+        estado: 'COBERTURA_ACEPTADA_PENDIENTE_ADMIN',
+        imaginariaAceptantePersonaId: 'pers-ug-legacy-88',
+      })
+    );
+    await assertFails(
+      legacyUgDb.doc('incidencias_ausencia/inc-ug-med-forbidden').set({
+        titularPersonaId: 'pers-ug-legacy-88',
+        tipoAusencia: 'AUSENCIA_SOBREVENIDA',
+        estado: 'COMUNICADA_PENDIENTE_COBERTURA',
+        diagnostico: 'prohibido',
+      })
+    );
+    await assertSucceeds(legacyUgDb.doc('solicitudes_cambio/sol-ug-88').get());
+    await assertSucceeds(
+      legacyUgDb.collection('solicitudes_cambio').where('tipoServicio', '==', 'GUARDIA').get()
+    );
+    await assertSucceeds(
+      legacyUgDb.doc('solicitudes_cambio/sol-ug-88').update({
+        estado: 'ACEPTADA_COMPAÑERO',
+        fechaRespuestaCompanero: '2026-11-28T12:05:00.000Z',
+      })
+    );
+    await assertSucceeds(legacyUgDb.doc('notificaciones/notif-ug-88').get());
+    await assertSucceeds(
+      legacyUgDb.doc('notificaciones/notif-ug-88').update({
+        leida: true,
+        fechaLeida: '2026-11-28T12:06:00.000Z',
+      })
+    );
+    await assertSucceeds(
+      legacyUgDb.collection('directorio_operativo').where('tipoServicio', '==', 'GUARDIA').get()
+    );
+    await assertSucceeds(
+      legacyUgDb.doc('push_buzones/legacy-ug-88').set({
+        uid: 'legacy-ug-88',
+        personaId: 'pers-ug-legacy-88',
+        rol: 'USUARIO',
+        tipoServicio: 'GUARDIA',
+        activo: true,
+        subscriptionsMap: { dev1: 'enc-ug-1' },
+      })
+    );
+    await assertSucceeds(
+      legacyUgDb.doc('auditLogs/aud-ug-legacy-88').set({
+        adminUid: 'legacy-ug-88',
+        accion: 'TEST_UG_LEGACY',
+        detalles: 'Operativa U.G. heredada OK',
+      })
+    );
+    await assertSucceeds(
+      legacyUgDb.doc('patrullas_audit/paud-ug-legacy-88').set({
+        usuarioUid: 'legacy-ug-88',
+        patrullaId: 'pat-ug-88',
+        accion: 'CONSULTA',
+      })
+    );
+
+    // Aislamiento estricto U.G. heredada -> bloqueo total de recursos U.S. y ADMIN:
+    await assertFails(legacyUgDb.doc('cuadrantes/cuad-us').get());
+    await assertFails(legacyUgDb.doc('ausencias_us/aus-us-99').get());
+    await assertFails(legacyUgDb.doc('ausencias_us_cupos/aus-us-cupo-1').get());
+    await assertFails(legacyUgDb.doc('imaginarias_activadas_us/imag-us-99').get());
+    await assertFails(legacyUgDb.doc('compensacion_imaginarias_us/comp-us-99').get());
+    await assertFails(legacyUgDb.doc('matriculas_indice_verificacion/hash-mat-01').get());
+    await assertFails(legacyUgDb.doc('matriculas_autorizadas/1234BCD').get());
+    await assertFails(legacyUgDb.doc('solicitudes_cambio/sol-us-99').get());
+    await assertFails(legacyUgDb.doc('notificaciones/notif-us-99').get());
+    await assertFails(legacyUgDb.doc('push_buzones/us-1').get());
+
+    // Operativa completa U.S. con cuenta heredada (/auth_links) <= 10 llamadas:
+    await assertSucceeds(legacyLinkedDb.doc('cuadrantes/cuad-us/servicios/srv-us-1').get());
+    await assertSucceeds(legacyLinkedDb.doc('ausencias_us/aus-us-99').get());
+    await assertSucceeds(
+      legacyLinkedDb.doc('ausencias_us/aus-us-99-new').set({
+        personaId: 'pers-us-legacy-99',
+        estado: 'PENDIENTE_ADMIN',
+        tipoAusencia: 'ASUNTOS_PROPIOS',
+      })
+    );
+    await assertSucceeds(legacyLinkedDb.doc('ausencias_us_cupos/aus-us-cupo-1').get());
+    await assertSucceeds(legacyLinkedDb.doc('imaginarias_activadas_us/imag-us-99').get());
+    await assertSucceeds(legacyLinkedDb.doc('compensacion_imaginarias_us/comp-us-99').get());
+    await assertSucceeds(legacyLinkedDb.doc('solicitudes_cambio/sol-us-99').get());
+    await assertSucceeds(
+      legacyLinkedDb.collection('solicitudes_cambio').where('tipoServicio', '==', 'US').get()
+    );
+    await assertSucceeds(legacyLinkedDb.doc('notificaciones/notif-us-99').get());
+    await assertSucceeds(legacyLinkedDb.doc('matriculas_indice_verificacion/hash-mat-01').get());
+    await assertFails(legacyLinkedDb.collection('matriculas_indice_verificacion').get());
+    await assertSucceeds(
+      legacyLinkedDb.doc('push_buzones/legacy-us-99').set({
+        uid: 'legacy-us-99',
+        personaId: 'pers-us-legacy-99',
+        rol: 'USUARIO',
+        tipoServicio: 'US',
+        activo: true,
+        subscriptionsMap: { dev1: 'enc-us-1' },
+      })
+    );
+
+    // Aislamiento estricto U.S. heredada -> bloqueo total de recursos U.G. y ADMIN:
+    await assertFails(legacyLinkedDb.doc('patrullas/pat-ug-88').get());
+    await assertFails(legacyLinkedDb.doc('patrullas_config/contador').get());
+    await assertFails(legacyLinkedDb.doc('incidencias_ausencia/inc-ug-88').get());
+    await assertFails(legacyLinkedDb.doc('solicitudes_cambio/sol-ug-88').get());
+    await assertFails(legacyLinkedDb.doc('notificaciones/notif-ug-88').get());
+    await assertFails(legacyLinkedDb.doc('matriculas_autorizadas/1234BCD').get());
+    await assertFails(legacyLinkedDb.doc('push_buzones/ug-1').get());
 
     console.log(`[PASS] Suite oficial Firebase Firestore Rules Emulator completada sin errores (${checkIndex} aserciones verificadas).`);
   } finally {
