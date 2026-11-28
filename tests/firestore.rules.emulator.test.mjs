@@ -49,7 +49,8 @@ async function main() {
     try {
       return await rawAssertSucceeds(promise);
     } catch (err) {
-      throw new Error(`[CHECK #${idx} assertSucceeds FAILED in "${currentSection}"] ${err?.message || err}`);
+      const detail = String(err?.message || err).replace(/\s+/g, ' ').slice(0, 320);
+      throw new Error(`[CHECK #${idx} assertSucceeds FAILED in "${currentSection}"] ${detail}`);
     }
   };
   const assertFails = async (promise) => {
@@ -57,7 +58,8 @@ async function main() {
     try {
       return await rawAssertFails(promise);
     } catch (err) {
-      throw new Error(`[CHECK #${idx} assertFails FAILED in "${currentSection}"] ${err?.message || err}`);
+      const detail = String(err?.message || err).replace(/\s+/g, ' ').slice(0, 320);
+      throw new Error(`[CHECK #${idx} assertFails FAILED in "${currentSection}"] ${detail}`);
     }
   };
 

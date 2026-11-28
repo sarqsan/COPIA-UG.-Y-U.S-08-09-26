@@ -197,7 +197,8 @@ test('FR-10 Orden Complementaria + Ampliación Alias (Zero-IAM): /cuentas/{uid},
   const personasBlock = extractMatchBlock(rules, 'match /personas/{personaId}');
   const personasBlockNorm = personasBlock.replace(/\s+/g, ' ');
   assert.ok(
-    personasBlockNorm.includes('allow read: if isAdmin() || ( isActiveUser() && currentPersonaId() == personaId );') ||
+    personasBlockNorm.includes('allow read: if canReadOwnPersonaOrAdmin(personaId);') ||
+      personasBlockNorm.includes('allow read: if isAdmin() || ( isActiveUser() && currentPersonaId() == personaId );') ||
       personasBlockNorm.includes('allow read: if isAdmin() || (isActiveUser() && currentPersonaId() == personaId);'),
     '/personas/{personaId} debe limitar la lectura directa al propio perfil o a ADMIN'
   );
@@ -354,7 +355,7 @@ test('FR-16 Zero-IAM: auth_links, proyecciones mínimas, rate_limits monotónico
   assert.ok(authLinksBlock.includes('allow delete: if false;'));
 
   const matIdxBlock = extractMatchBlock(rules, 'match /matriculas_indice_verificacion/{plateHash}');
-  assert.ok(matIdxBlock.includes("currentUnit() == 'US'"));
+  assert.ok(matIdxBlock.includes('canAccessAdminOrUS()') || matIdxBlock.includes("currentUnit() == 'US'"));
   assert.ok(matIdxBlock.includes('allow list: if false;'), 'matriculas_indice_verificacion jamás debe permitir list');
   assert.ok(matIdxBlock.includes('allow create, update: if isAdmin();'));
   assert.ok(matIdxBlock.includes('allow delete: if false;'));
@@ -364,7 +365,7 @@ test('FR-16 Zero-IAM: auth_links, proyecciones mínimas, rate_limits monotónico
   assert.ok(dirBlock.includes('allow delete: if false;'));
 
   const cuposBlock = extractMatchBlock(rules, 'match /ausencias_us_cupos/{ausenciaId}');
-  assert.ok(cuposBlock.includes("currentUnit() == 'US'"));
+  assert.ok(cuposBlock.includes('canAccessAdminOrUS()') || cuposBlock.includes("currentUnit() == 'US'"));
   assert.ok(cuposBlock.includes('allow create, update: if isAdmin();'));
   assert.ok(cuposBlock.includes('allow delete: if false;'));
 

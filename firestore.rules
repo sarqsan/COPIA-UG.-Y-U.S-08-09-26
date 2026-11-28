@@ -30,100 +30,207 @@ service cloud.firestore {
 
     // Zero-IAM: vinculación controlada de cuentas heredadas (/auth_links/{firebaseUid} -> cuentaUid)
     // preservando 100 % el uid y personaId históricos sin migración destructiva.
+    // Optimizado con `let` para mantener todas las reglas muy por debajo del límite de 10 get()/exists().
     function authLinkPath() {
       return /databases/$(database)/documents/auth_links/$(request.auth.uid);
     }
 
-    function resolvedAccountUid() {
-      return isSignedIn()
-        ? (
-            exists(/databases/$(database)/documents/cuentas/$(request.auth.uid))
-              ? request.auth.uid
-              : (
-                  exists(authLinkPath()) &&
-                  'cuentaUid' in get(authLinkPath()).data &&
-                  get(authLinkPath()).data.cuentaUid is string
-                    ? get(authLinkPath()).data.cuentaUid
-                    : request.auth.uid
-                )
-          )
-        : '';
+    function readLinkedCuentaUid() {
+      let d = get(authLinkPath()).data;
+      return ('cuentaUid' in d && d.cuentaUid is string) ? d.cuentaUid : request.auth.uid;
     }
 
+    function resolvedAccountUid() {
+      return !isSignedIn()
+        ? ''
+        : (exists(/databases/$(database)/documents/cuentas/$(request.auth.uid))
+            ? request.auth.uid
+            : (exists(authLinkPath())
+                ? readLinkedCuentaUid()
+                : request.auth.uid));
+    }
+
+    // 0 llamadas si la cuenta es directa; solo 2 llamadas (exists + get auth_links) si es heredada.
     function isSelfAccount(uid) {
-      return isSignedIn() && (request.auth.uid == uid || resolvedAccountUid() == uid);
+      return isSignedIn() && (
+        request.auth.uid == uid ||
+        (exists(authLinkPath()) && readLinkedCuentaUid() == uid)
+      );
+    }
+
+    function cuentaPathFor(uid) {
+      return /databases/$(database)/documents/cuentas/$(uid);
+    }
+
+    function aceptacionPdPathFor(uid) {
+      return /databases/$(database)/documents/aceptaciones_proteccion_datos/$(uid);
     }
 
     function cuentaActualPath() {
-      return /databases/$(database)/documents/cuentas/$(resolvedAccountUid());
+      return cuentaPathFor(resolvedAccountUid());
     }
 
     function aceptacionPdPath() {
-      return /databases/$(database)/documents/aceptaciones_proteccion_datos/$(resolvedAccountUid());
+      return aceptacionPdPathFor(resolvedAccountUid());
     }
 
     function currentDataProtectionTextHash() {
       return 'd8e02236cd0a4c1fc1ddfb7f8ffaccc412976bd618a40a093c5143f8c4859ab6';
     }
 
-    function currentCuentaRol() {
+    function isDpDocAccepted(d) {
+      return d.get('version', '') == currentDataProtectionVersion() &&
+        d.get('estado', '') == 'ACEPTADO';
+    }
+
+    function isDpAcceptedForUid(uid) {
+      let p = aceptacionPdPathFor(uid);
+      return ('pdVersion' in request.auth.token && request.auth.token.pdVersion == currentDataProtectionVersion()) ||
+        (exists(p) && isDpDocAccepted(get(p).data));
+    }
+
+    function isCuentaActiveByUid(uid) {
+      let p = cuentaPathFor(uid);
+      return exists(p) && get(p).data.get('activo', false) == true;
+    }
+
+    function isActiveAccountByUid(uid) {
+      return isSignedIn() &&
+        isDpAcceptedForUid(uid) &&
+        (('activo' in request.auth.token && request.auth.token.activo == true) || isCuentaActiveByUid(uid));
+    }
+
+    function cuentaIsActive(cta) {
+      return ('activo' in request.auth.token && request.auth.token.activo == true) ||
+        cta.get('activo', false) == true;
+    }
+
+    function cuentaIsAdmin(cta) {
       return ('rol' in request.auth.token && request.auth.token.rol == 'ADMIN') ||
-        (exists(cuentaActualPath()) &&
-          'rol' in get(cuentaActualPath()).data &&
-          get(cuentaActualPath()).data.rol == 'ADMIN')
+        cta.get('rol', 'USUARIO') == 'ADMIN';
+    }
+
+    function cuentaUnit(cta) {
+      return ('tipoServicio' in request.auth.token && request.auth.token.tipoServicio != null)
+        ? request.auth.token.tipoServicio
+        : cta.get('tipoServicio', 'GUARDIA');
+    }
+
+    function cuentaPersonaId(cta) {
+      return ('personaId' in request.auth.token && request.auth.token.personaId != null)
+        ? request.auth.token.personaId
+        : cta.get('personaId', null);
+    }
+
+    function currentCuentaRol() {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return ('rol' in request.auth.token && request.auth.token.rol == 'ADMIN') ||
+        (exists(p) && cuentaIsAdmin(get(p).data))
         ? 'ADMIN'
         : 'USUARIO';
     }
 
     function tieneCuentaActivaEnDb() {
-      return exists(cuentaActualPath()) &&
-        'activo' in get(cuentaActualPath()).data &&
-        get(cuentaActualPath()).data.activo == true;
+      let uid = resolvedAccountUid();
+      return isCuentaActiveByUid(uid);
     }
 
     function hasAcceptedCurrentDataProtection() {
-      return isSignedIn() && (
-        ('pdVersion' in request.auth.token && request.auth.token.pdVersion == currentDataProtectionVersion()) ||
-        (
-          exists(aceptacionPdPath()) &&
-          'version' in get(aceptacionPdPath()).data &&
-          'estado' in get(aceptacionPdPath()).data &&
-          get(aceptacionPdPath()).data.version == currentDataProtectionVersion() &&
-          get(aceptacionPdPath()).data.estado == 'ACEPTADO'
-        )
-      );
+      let uid = resolvedAccountUid();
+      return isSignedIn() && isDpAcceptedForUid(uid);
     }
 
     // Todo acceso operativo requiere sesión autenticada, cuenta activa y aceptación vigente del aviso
     function isActiveUser() {
+      let uid = resolvedAccountUid();
       return isSignedIn() &&
         hasAcceptedCurrentDataProtection() &&
-        (('activo' in request.auth.token && request.auth.token.activo == true) || tieneCuentaActivaEnDb());
+        (('activo' in request.auth.token && request.auth.token.activo == true) || isCuentaActiveByUid(uid));
+    }
+
+    function isCuentaActiveAdmin(cta) {
+      return cuentaIsActive(cta) && cuentaIsAdmin(cta);
     }
 
     function isAdmin() {
-      return isActiveUser() && (
-        ('rol' in request.auth.token && request.auth.token.rol == 'ADMIN') ||
-        (exists(cuentaActualPath()) &&
-          'rol' in get(cuentaActualPath()).data &&
-          get(cuentaActualPath()).data.rol == 'ADMIN')
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isSignedIn() && isDpAcceptedForUid(uid) && (
+        ('rol' in request.auth.token && request.auth.token.rol == 'ADMIN' &&
+          (('activo' in request.auth.token && request.auth.token.activo == true) || isCuentaActiveByUid(uid))) ||
+        (exists(p) && isCuentaActiveAdmin(get(p).data))
       );
     }
 
     function currentPersonaId() {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
       return ('personaId' in request.auth.token && request.auth.token.personaId != null)
         ? request.auth.token.personaId
-        : (exists(cuentaActualPath()) && 'personaId' in get(cuentaActualPath()).data
-            ? get(cuentaActualPath()).data.personaId
-            : null);
+        : (exists(p) ? cuentaPersonaId(get(p).data) : null);
     }
 
     function currentUnit() {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
       return ('tipoServicio' in request.auth.token && request.auth.token.tipoServicio != null)
         ? request.auth.token.tipoServicio
-        : (exists(cuentaActualPath()) && 'tipoServicio' in get(cuentaActualPath()).data
-            ? get(cuentaActualPath()).data.tipoServicio
-            : 'GUARDIA');
+        : (exists(p) ? cuentaUnit(get(p).data) : 'GUARDIA');
+    }
+
+    // Helpers de evaluación en una sola pasada (máx. 7 llamadas incluso para cuentas heredadas vía /auth_links)
+    function canCuentaReadPersona(cta, personaId) {
+      return cuentaIsActive(cta) && (
+        cuentaIsAdmin(cta) ||
+        (cuentaPersonaId(cta) != null && cuentaPersonaId(cta) == personaId)
+      );
+    }
+
+    function canReadOwnPersonaOrAdmin(personaId) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isSignedIn() && isDpAcceptedForUid(uid) &&
+        exists(p) && canCuentaReadPersona(get(p).data, personaId);
+    }
+
+    function canCuentaAccessUnitGet(cta, data) {
+      return cuentaIsActive(cta) && (
+        cuentaIsAdmin(cta) ||
+        (cuentaUnit(cta) == 'US' ? isDataUS(data) : (isDataUG(data) || !isDataUS(data)))
+      );
+    }
+
+    function canAccessAdminOrUnitGet(data) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isSignedIn() && isDpAcceptedForUid(uid) &&
+        exists(p) && canCuentaAccessUnitGet(get(p).data, data);
+    }
+
+    function canCuentaAccessUnitList(cta, data) {
+      return cuentaIsActive(cta) && (
+        cuentaIsAdmin(cta) ||
+        (cuentaUnit(cta) == 'US' ? isDataUS(data) : isDataUG(data))
+      );
+    }
+
+    function canAccessAdminOrUnitList(data) {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isSignedIn() && isDpAcceptedForUid(uid) &&
+        exists(p) && canCuentaAccessUnitList(get(p).data, data);
+    }
+
+    function canCuentaAccessUS(cta) {
+      return cuentaIsActive(cta) && (cuentaIsAdmin(cta) || cuentaUnit(cta) == 'US');
+    }
+
+    function canAccessAdminOrUS() {
+      let uid = resolvedAccountUid();
+      let p = cuentaPathFor(uid);
+      return isSignedIn() && isDpAcceptedForUid(uid) &&
+        exists(p) && canCuentaAccessUS(get(p).data);
     }
 
     // Compatibilidad histórica con valor persistido 'US_SEGURIDAD' hasta migración controlada
@@ -206,10 +313,11 @@ service cloud.firestore {
     }
 
     // Validación estricta de constancia de aceptación del Aviso v4 (Zero-IAM, alineada con server.ts)
+    // Llamada siempre junto a isSelfAccount(uid): solo 2 llamadas (exists + get cuentas/uid) -> 4 total.
     function hasValidDataProtectionAcceptancePayload(uid) {
       let d = request.resource.data;
-      return tieneCuentaActivaEnDb() &&
-        'uid' in d && d.uid == resolvedAccountUid() && d.uid == uid &&
+      return isCuentaActiveByUid(uid) &&
+        'uid' in d && d.uid == uid &&
         'version' in d && d.version == currentDataProtectionVersion() &&
         'textoId' in d && d.textoId == 'aviso-proteccion-datos-ug-us-2026-11-27-v4' &&
         'textoSha256' in d && d.textoSha256 == currentDataProtectionTextHash() &&
@@ -220,7 +328,7 @@ service cloud.firestore {
     // Validación estricta de decisión propia sobre alias (solo MANTENER o PROPUESTA_ENVIADA; nunca MODIFICAR/APROBACION_ADMIN)
     function hasValidUserAliasAcceptDecision(uid) {
       let d = request.resource.data;
-      return 'uid' in d && d.uid == resolvedAccountUid() && d.uid == uid &&
+      return 'uid' in d && d.uid == uid &&
         'decision' in d && d.decision in ['MANTENER', 'PROPUESTA_ENVIADA'] &&
         'fechaHora' in d && d.fechaHora is string &&
         !('revisadoPorUid' in d && d.revisadoPorUid != null);
@@ -228,8 +336,10 @@ service cloud.firestore {
 
     // Validación estricta de nueva propuesta de alias (siempre PENDIENTE_REVISION, sin campos admin)
     function hasValidUserAliasProposalPayload() {
+      let uid = resolvedAccountUid();
       let d = request.resource.data;
-      return 'uid' in d && d.uid == resolvedAccountUid() &&
+      return isActiveAccountByUid(uid) &&
+        'uid' in d && d.uid == uid &&
         'estado' in d && d.estado == 'PENDIENTE_REVISION' &&
         'aliasPropuesto' in d && d.aliasPropuesto is string &&
         d.aliasPropuesto.size() >= 2 && d.aliasPropuesto.size() <= 40 &&
@@ -275,14 +385,20 @@ service cloud.firestore {
     }
 
     // Validación de buzón cifrado Web Push VAPID propio (sin suplantar rol/unidad/personaId)
-    function hasValidPushMailboxSelfWrite(uid) {
+    function hasValidPushMailboxWithCuenta(uid, cta) {
       let d = request.resource.data;
-      return 'uid' in d && d.uid == resolvedAccountUid() && d.uid == uid &&
-        'rol' in d && d.rol == currentCuentaRol() &&
-        'tipoServicio' in d && d.tipoServicio == currentUnit() &&
+      return cuentaIsActive(cta) &&
+        'uid' in d && d.uid == uid &&
+        'rol' in d && d.rol == cta.get('rol', 'USUARIO') &&
+        'tipoServicio' in d && d.tipoServicio == cuentaUnit(cta) &&
         'activo' in d && d.activo == true &&
-        'personaId' in d && d.personaId == currentPersonaId() &&
+        'personaId' in d && d.personaId == cuentaPersonaId(cta) &&
         'encryptedSubscriptions' in d && d.encryptedSubscriptions is map;
+    }
+
+    function hasValidPushMailboxSelfWrite(uid) {
+      let p = cuentaPathFor(uid);
+      return isActiveAccountByUid(uid) && exists(p) && hasValidPushMailboxWithCuenta(uid, get(p).data);
     }
 
     // ------------------------------------------------------------------------
@@ -291,7 +407,7 @@ service cloud.firestore {
     //     Solo ADMIN puede crear o actualizar vínculos; el propio usuario solo lee el suyo.
     // ------------------------------------------------------------------------
     match /auth_links/{firebaseUid} {
-      allow get: if isAdmin() || (isSignedIn() && request.auth.uid == firebaseUid);
+      allow get: if (isSignedIn() && request.auth.uid == firebaseUid) || isAdmin();
       allow list: if isAdmin();
       allow create, update: if isAdmin() &&
         'firebaseUid' in request.resource.data &&
@@ -306,12 +422,12 @@ service cloud.firestore {
     //    Inmutable (create único verificado contra SHA-256 v4; update/delete siempre false).
     // ------------------------------------------------------------------------
     match /aceptaciones_proteccion_datos/{uid} {
-      allow read: if isAdmin() || (isSignedIn() && isSelfAccount(uid));
+      allow read: if (isSignedIn() && isSelfAccount(uid)) || isAdmin();
       allow create: if isSignedIn() && isSelfAccount(uid) && hasValidDataProtectionAcceptancePayload(uid);
       allow update, delete: if false;
 
       match /historial/{versionId} {
-        allow read: if isAdmin() || (isSignedIn() && isSelfAccount(uid));
+        allow read: if (isSignedIn() && isSelfAccount(uid)) || isAdmin();
         allow create: if isSignedIn() && isSelfAccount(uid) &&
           versionId == currentDataProtectionVersion() &&
           hasValidDataProtectionAcceptancePayload(uid);
@@ -326,13 +442,13 @@ service cloud.firestore {
     //     cualquier cambio o aprobación de alias nuevo sigue reservado exclusivamente a ADMIN.
     // ------------------------------------------------------------------------
     match /decisiones_alias/{uid} {
-      allow read: if isAdmin() || (isSignedIn() && isSelfAccount(uid));
-      allow create, update: if isAdmin() || (isActiveUser() && isSelfAccount(uid) && hasValidUserAliasAcceptDecision(uid));
+      allow read: if (isSignedIn() && isSelfAccount(uid)) || isAdmin();
+      allow create, update: if (isSelfAccount(uid) && isActiveAccountByUid(uid) && hasValidUserAliasAcceptDecision(uid)) || isAdmin();
       allow delete: if false;
 
       match /historial/{eventId} {
-        allow read: if isAdmin() || (isSignedIn() && isSelfAccount(uid));
-        allow create: if isAdmin() || (isActiveUser() && isSelfAccount(uid) && hasValidUserAliasAcceptDecision(uid));
+        allow read: if (isSignedIn() && isSelfAccount(uid)) || isAdmin();
+        allow create: if (isSelfAccount(uid) && isActiveAccountByUid(uid) && hasValidUserAliasAcceptDecision(uid)) || isAdmin();
         allow update, delete: if false;
       }
     }
@@ -344,8 +460,8 @@ service cloud.firestore {
     //     - Bloquea auto-aprobación, manipulación de estado y borrado.
     // ------------------------------------------------------------------------
     match /propuestas_alias/{propuestaId} {
-      allow read: if isAdmin() || (isSignedIn() && 'uid' in resource.data && (resource.data.uid == request.auth.uid || isSelfAccount(resource.data.uid)));
-      allow create: if isActiveUser() && hasValidUserAliasProposalPayload();
+      allow read: if (isSignedIn() && 'uid' in resource.data && (resource.data.uid == request.auth.uid || isSelfAccount(resource.data.uid))) || isAdmin();
+      allow create: if hasValidUserAliasProposalPayload();
       allow update: if isAdmin();
       allow delete: if false;
     }
@@ -373,7 +489,7 @@ service cloud.firestore {
     // ------------------------------------------------------------------------
     match /cuentas/{uid} {
       // El propio usuario puede leer su cuenta para comprobar estado/aviso; ADMIN puede leer todas
-      allow read: if isAdmin() || (isSignedIn() && isSelfAccount(uid));
+      allow read: if (isSignedIn() && isSelfAccount(uid)) || isAdmin();
 
       // Creación y cambios sensibles reservados a ADMIN (nunca plaintext password)
       allow create: if isAdmin() && !('password' in request.resource.data);
@@ -381,26 +497,26 @@ service cloud.firestore {
       // El usuario autenticado con aviso aceptado SOLO puede actualizar ultimoAcceso
       // o avanzar su ciclo de vida de credenciales (tokenValidAfter monotónico / requiereCambioCredenciales=false);
       // cualquier campo personal o privilegiado (rol, activo, personaId, alias, nombre, etc.) queda bloqueado.
-      allow update: if (isAdmin() && !('password' in request.resource.data)) ||
-        (isActiveUser() && isSelfAccount(uid) &&
-          (hasOnlyAllowedUserSelfProfileChanges() || hasOnlyAllowedUserSessionLifecycleChanges()));
+      allow update: if (isSelfAccount(uid) && isActiveAccountByUid(uid) &&
+          (hasOnlyAllowedUserSelfProfileChanges() || hasOnlyAllowedUserSessionLifecycleChanges())) ||
+        (isAdmin() && !('password' in request.resource.data));
 
       // Preservación histórica: borrado lógico (activo=false), nunca delete desde cliente
       allow delete: if false;
 
       // NC-04: Subcolección real utilizada por fcmTokenService.ts (cuentas/{uid}/fcmTokens/{tokenId})
       match /fcmTokens/{tokenId} {
-        allow read: if isAdmin() || (isSignedIn() && isSelfAccount(uid));
+        allow read: if (isSignedIn() && isSelfAccount(uid)) || isAdmin();
         allow create, update: if isSignedIn() &&
           isSelfAccount(uid) &&
           'uid' in request.resource.data &&
-          (request.resource.data.uid == request.auth.uid || request.resource.data.uid == resolvedAccountUid());
-        allow delete: if isAdmin() || (isSignedIn() && isSelfAccount(uid));
+          request.resource.data.uid == uid;
+        allow delete: if (isSignedIn() && isSelfAccount(uid)) || isAdmin();
       }
 
       // Zero-IAM: revocación persistente e inmutable de Firebase ID Tokens por usuario (append-only)
       match /sesiones_revocadas/{tokenHash} {
-        allow read: if isAdmin() || (isSignedIn() && isSelfAccount(uid));
+        allow read: if (isSignedIn() && isSelfAccount(uid)) || isAdmin();
         allow create: if isSignedIn() && isSelfAccount(uid) &&
           'tokenHash' in request.resource.data &&
           request.resource.data.tokenHash == tokenHash &&
@@ -411,7 +527,7 @@ service cloud.firestore {
 
       // Zero-IAM: contadores distribuidos de rate-limit monotónicos por cuenta
       match /rate_limits/{bucketKey} {
-        allow read: if isAdmin() || (isSignedIn() && isSelfAccount(uid));
+        allow read: if (isSignedIn() && isSelfAccount(uid)) || isAdmin();
         allow create: if isSignedIn() && isSelfAccount(uid) && hasValidInitialRateLimit(bucketKey);
         allow update: if isSignedIn() && isSelfAccount(uid) && hasValidRateLimitAdvance(bucketKey);
         allow delete: if false;
@@ -432,9 +548,7 @@ service cloud.firestore {
     //    (teléfono, notas o nombre histórico) directamente desde Firestore.
     // ------------------------------------------------------------------------
     match /personas/{personaId} {
-      allow read: if isAdmin() || (
-        isActiveUser() && currentPersonaId() == personaId
-      );
+      allow read: if canReadOwnPersonaOrAdmin(personaId);
       allow create, update: if isAdmin();
       allow delete: if false; // Borrado lógico mediante activo=false
     }
@@ -452,16 +566,13 @@ service cloud.firestore {
     // 5. CUADRANTES Y SUBCOLECCIÓN SERVICIOS (AISLAMIENTO POR UNIDAD)
     // ------------------------------------------------------------------------
     match /cuadrantes/{cuadranteId} {
-      allow get: if isAdmin() || (isActiveUser() && docMatchesUserUnitForGet(resource.data));
-      allow list: if isAdmin() || (isActiveUser() && docMatchesUserUnitForList(resource.data));
+      allow get: if canAccessAdminOrUnitGet(resource.data);
+      allow list: if canAccessAdminOrUnitList(resource.data);
       allow create, update: if isAdmin();
       allow delete: if false; // Preservación histórica: archivar en cliente o restaurar vía Admin SDK
 
       match /servicios/{servicioId} {
-        allow read: if isAdmin() || (
-          isActiveUser() &&
-          docMatchesUserUnitForGet(get(/databases/$(database)/documents/cuadrantes/$(cuadranteId)).data)
-        );
+        allow read: if canAccessAdminOrUnitGet(get(/databases/$(database)/documents/cuadrantes/$(cuadranteId)).data);
         allow create, update: if isAdmin();
         allow delete: if false;
       }
@@ -794,14 +905,14 @@ service cloud.firestore {
 
     // Directorio operativo mínimo por unidad (sin teléfonos, correos ni datos personales sensibles)
     match /directorio_operativo/{personaId} {
-      allow read: if isAdmin() || (isActiveUser() && docMatchesUserUnitForList(resource.data));
+      allow read: if canAccessAdminOrUnitList(resource.data);
       allow create, update: if isAdmin();
       allow delete: if false;
     }
 
     // Índice de comprobación puntual de matrículas por hash (SOLO get; list prohibido; sin datos de titular)
     match /matriculas_indice_verificacion/{plateHash} {
-      allow get: if isAdmin() || (isActiveUser() && currentUnit() == 'US');
+      allow get: if canAccessAdminOrUS();
       allow list: if false;
       allow create, update: if isAdmin();
       allow delete: if false;
@@ -809,28 +920,27 @@ service cloud.firestore {
 
     // Cupos agregados de ausencias U.S. (solo fechas y estado para cálculo de cupo; sin personaId ni motivo)
     match /ausencias_us_cupos/{ausenciaId} {
-      allow read: if isAdmin() || (isActiveUser() && currentUnit() == 'US');
+      allow read: if canAccessAdminOrUS();
       allow create, update: if isAdmin();
       allow delete: if false;
     }
 
     // Buzones Web Push VAPID cifrados en servidor con AES-256-GCM (aislados por unidad y rol)
     match /push_buzones/{uid} {
-      allow get: if isAdmin() || (
-        isActiveUser() && (
-          isSelfAccount(uid) ||
-          ('rol' in resource.data && resource.data.rol == 'ADMIN') ||
-          ('tipoServicio' in resource.data && resource.data.tipoServicio == currentUnit())
-        )
-      );
+      allow get: if (isSelfAccount(uid) && isActiveAccountByUid(uid)) ||
+        isAdmin() || (
+          isActiveUser() && (
+            ('rol' in resource.data && resource.data.rol == 'ADMIN') ||
+            ('tipoServicio' in resource.data && resource.data.tipoServicio == currentUnit())
+          )
+        );
       allow list: if isAdmin() || (
         isActiveUser() && (
           ('rol' in resource.data && resource.data.rol == 'ADMIN') ||
           ('tipoServicio' in resource.data && resource.data.tipoServicio == currentUnit())
         )
       );
-      allow create, update: if isAdmin() ||
-        (isActiveUser() && isSelfAccount(uid) && hasValidPushMailboxSelfWrite(uid));
+      allow create, update: if (isSelfAccount(uid) && hasValidPushMailboxSelfWrite(uid)) || isAdmin();
       allow delete: if false;
     }
 
