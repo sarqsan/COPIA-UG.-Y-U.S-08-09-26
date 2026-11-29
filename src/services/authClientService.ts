@@ -45,6 +45,31 @@ export interface FirebaseClientAuthAdapter {
   fetchImpl?: typeof fetch;
 }
 
+export interface FirebaseClientGoogleAuthAdapter {
+  signInWithGooglePopup: () => Promise<{
+    getIdToken: (forceRefresh?: boolean) => Promise<string>;
+  }>;
+  signOut: () => Promise<void>;
+  fetchImpl?: typeof fetch;
+}
+
+export interface ServerLoginResult {
+  success: boolean;
+  code?: string;
+  authMode?: 'firebase-id-token' | 'session-token';
+  passwordChangeRequired?: boolean;
+  sessionToken?: string;
+  firebaseIdToken?: string | null;
+  firebaseRefreshToken?: string | null;
+  firebaseCustomToken?: string | null;
+  cuenta?: Cuenta;
+  proteccionDatos?: DataProtectionStatus;
+  mfaRequired?: boolean;
+  hashUpgraded?: boolean;
+  error?: string;
+  networkUnavailable?: boolean;
+}
+
 export interface FirebaseClientPasswordChangeAdapter {
   getCurrentUserIdentifier: () => string | null;
   reauthenticate?: (currentPassword: string) => Promise<void>;
@@ -227,6 +252,35 @@ export function mapFirebaseClientAuthError(
     };
   }
 
+  if (
+    lowerCode === 'auth/popup-closed-by-user' ||
+    lowerCode === 'auth/cancelled-popup-request' ||
+    upperCode === 'POPUP_CLOSED'
+  ) {
+    return {
+      code: 'POPUP_CLOSED',
+      message: 'Se cerró la ventana de acceso con Google antes de completar el inicio de sesión.',
+    };
+  }
+
+  if (lowerCode === 'auth/popup-blocked' || upperCode === 'POPUP_BLOCKED') {
+    return {
+      code: 'POPUP_BLOCKED',
+      message:
+        'El navegador bloqueó la ventana emergente de Google. Permite ventanas emergentes e inténtalo de nuevo.',
+    };
+  }
+
+  if (
+    lowerCode === 'auth/account-exists-with-different-credential' ||
+    upperCode === 'AUTH_CONFLICT'
+  ) {
+    return {
+      code: 'AUTH_CONFLICT',
+      message: 'Esta identidad ya está registrada con otro método de acceso.',
+    };
+  }
+
   if (lowerCode === 'auth/network-request-failed' || upperCode === 'NETWORK_UNAVAILABLE') {
     return {
       code: 'NETWORK_UNAVAILABLE',
@@ -286,27 +340,92 @@ export function buildAuthenticatedHeaders(extra?: Record<string, string>): Recor
   return headers;
 }
 
+async function exchangeFirebaseIdTokenForSession(params: {
+  firebaseIdToken: string;
+  totpCode?: string;
+  signOut: () => Promise<void>;
+  fetchImpl?: typeof fetch;
+}): Promise<ServerLoginResult> {
+  const fetchFn = params.fetchImpl || fetch;
+  const payload: Record<string, string> = { firebaseIdToken: params.firebaseIdToken };
+  if (params.totpCode && String(params.totpCode).trim()) {
+    payload.totpCode = String(params.totpCode).trim();
+  }
+
+  let res: Response;
+  let data: any;
+  try {
+    res = await fetchFn('/api/auth/login', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${params.firebaseIdToken}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    data = await res.json().catch(() => ({}));
+  } catch {
+    setAuthSessionToken(null);
+    await params.signOut().catch(() => {});
+    return {
+      success: false,
+      code: 'NETWORK_UNAVAILABLE',
+      networkUnavailable: true,
+      error: 'Servidor de autenticación no accesible en este entorno.',
+    };
+  }
+
+  if (!res.ok || !data?.success) {
+    if (data?.mfaRequired) {
+      setAuthSessionToken(null);
+      return {
+        success: false,
+        code: data?.code || 'MFA_REQUIRED',
+        mfaRequired: true,
+        firebaseIdToken: params.firebaseIdToken,
+        error: data?.error || 'Introduce el código de verificación en dos pasos (TOTP).',
+      };
+    }
+
+    setAuthSessionToken(null);
+    await params.signOut().catch(() => {});
+    const mapped = mapFirebaseClientAuthError(
+      { code: data?.code },
+      { fallbackMessage: data?.error || `Error de autenticación (${res.status})` }
+    );
+    return {
+      success: false,
+      code: mapped.code,
+      mfaRequired: false,
+      error: data?.error || mapped.message,
+    };
+  }
+
+  const effectiveToken = data.sessionToken || params.firebaseIdToken;
+  setAuthSessionToken(effectiveToken);
+
+  return {
+    success: true,
+    authMode: data.authMode || 'firebase-id-token',
+    passwordChangeRequired: Boolean(
+      data.passwordChangeRequired || data.cuenta?.requiereCambioCredenciales
+    ),
+    sessionToken: effectiveToken,
+    firebaseIdToken: data.firebaseIdToken ?? params.firebaseIdToken,
+    firebaseRefreshToken: null,
+    firebaseCustomToken: null,
+    cuenta: data.cuenta,
+    proteccionDatos: data.proteccionDatos,
+    hashUpgraded: false,
+  };
+}
+
 export async function loginViaServer(params: {
   identifier: string;
   password: string;
   totpCode?: string;
   clientAuthAdapter?: FirebaseClientAuthAdapter;
-}): Promise<{
-  success: boolean;
-  code?: string;
-  authMode?: 'firebase-id-token' | 'session-token';
-  passwordChangeRequired?: boolean;
-  sessionToken?: string;
-  firebaseIdToken?: string | null;
-  firebaseRefreshToken?: string | null;
-  firebaseCustomToken?: string | null;
-  cuenta?: Cuenta;
-  proteccionDatos?: DataProtectionStatus;
-  mfaRequired?: boolean;
-  hashUpgraded?: boolean;
-  error?: string;
-  networkUnavailable?: boolean;
-}> {
+}): Promise<ServerLoginResult> {
   const normalized = resolveTechnicalAuthIdentifier(params.identifier);
   const rawPassword = String(params.password || '');
 
@@ -367,76 +486,84 @@ export async function loginViaServer(params: {
 
     // 2) Enviar únicamente el Firebase ID Token al servidor para verificación RS256
     //    y resolución de cuenta vía /cuentas o /auth_links bajo firestore.rules.
-    const fetchFn = activeAdapter.fetchImpl || fetch;
-    const payload: Record<string, string> = { firebaseIdToken };
-    if (params.totpCode && String(params.totpCode).trim()) {
-      payload.totpCode = String(params.totpCode).trim();
-    }
+    return await exchangeFirebaseIdTokenForSession({
+      firebaseIdToken,
+      totpCode: params.totpCode,
+      signOut: activeAdapter.signOut,
+      fetchImpl: activeAdapter.fetchImpl,
+    });
+  } finally {
+    clientLoginInProgress = false;
+  }
+}
 
-    let res: Response;
-    let data: any;
-    try {
-      res = await fetchFn('/api/auth/login', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${firebaseIdToken}`,
+/**
+ * Autenticación mediante identidad Google ya existente en Firebase Authentication:
+ * - No crea cuentas, vínculos ni privilegios automáticamente.
+ * - No vincula ni modifica credenciales, correos ni contraseñas.
+ * - Envía únicamente el Firebase ID Token a POST /api/auth/login para que el servidor
+ *   verifique RS256 y resuelva el UID vía /cuentas o /auth_links.
+ * - Si el servidor deniega el acceso (p. ej. ACCOUNT_NOT_LINKED), cierra inmediatamente
+ *   la sesión del navegador en Firebase Client SDK.
+ */
+export async function loginWithGoogleViaServer(params?: {
+  totpCode?: string;
+  existingIdToken?: string;
+  clientGoogleAuthAdapter?: FirebaseClientGoogleAuthAdapter;
+}): Promise<ServerLoginResult> {
+  clientLoginInProgress = true;
+  let activeAdapter: FirebaseClientGoogleAuthAdapter | null =
+    params?.clientGoogleAuthAdapter || null;
+
+  try {
+    if (!activeAdapter) {
+      const [{ GoogleAuthProvider, signInWithPopup, signOut }, { auth }] = await Promise.all([
+        import('firebase/auth'),
+        import('../firebase/config'),
+      ]);
+      activeAdapter = {
+        signInWithGooglePopup: async () => {
+          const provider = new GoogleAuthProvider();
+          provider.setCustomParameters({ prompt: 'select_account' });
+          const credential = await signInWithPopup(auth, provider);
+          return credential.user;
         },
-        body: JSON.stringify(payload),
-      });
-      data = await res.json().catch(() => ({}));
-    } catch {
-      setAuthSessionToken(null);
-      await activeAdapter.signOut().catch(() => {});
-      return {
-        success: false,
-        code: 'NETWORK_UNAVAILABLE',
-        networkUnavailable: true,
-        error: 'Servidor de autenticación no accesible en este entorno.',
+        signOut: async () => {
+          await signOut(auth);
+        },
       };
     }
 
-    if (!res.ok || !data?.success) {
-      if (data?.mfaRequired) {
+    let firebaseIdToken = String(params?.existingIdToken || '').trim();
+    if (!firebaseIdToken) {
+      try {
+        const firebaseUser = await activeAdapter.signInWithGooglePopup();
+        firebaseIdToken = await firebaseUser.getIdToken(true);
+        if (!firebaseIdToken) {
+          await activeAdapter.signOut().catch(() => {});
+          return {
+            success: false,
+            code: 'TOKEN_INVALID',
+            error: 'No se pudo obtener una sesión válida del sistema de autenticación.',
+          };
+        }
+      } catch (clientAuthErr: any) {
+        const mapped = mapFirebaseClientAuthError(clientAuthErr);
         return {
           success: false,
-          code: data?.code || 'MFA_REQUIRED',
-          mfaRequired: true,
-          error: data?.error || 'Introduce el código de verificación en dos pasos (TOTP).',
+          code: mapped.code,
+          networkUnavailable: mapped.networkUnavailable,
+          error: mapped.message,
         };
       }
-
-      setAuthSessionToken(null);
-      await activeAdapter.signOut().catch(() => {});
-      const mapped = mapFirebaseClientAuthError(
-        { code: data?.code },
-        { fallbackMessage: data?.error || `Error de autenticación (${res.status})` }
-      );
-      return {
-        success: false,
-        code: mapped.code,
-        mfaRequired: false,
-        error: data?.error || mapped.message,
-      };
     }
 
-    const effectiveToken = data.sessionToken || firebaseIdToken;
-    setAuthSessionToken(effectiveToken);
-
-    return {
-      success: true,
-      authMode: data.authMode || 'firebase-id-token',
-      passwordChangeRequired: Boolean(
-        data.passwordChangeRequired || data.cuenta?.requiereCambioCredenciales
-      ),
-      sessionToken: effectiveToken,
-      firebaseIdToken: data.firebaseIdToken ?? firebaseIdToken,
-      firebaseRefreshToken: null,
-      firebaseCustomToken: null,
-      cuenta: data.cuenta,
-      proteccionDatos: data.proteccionDatos,
-      hashUpgraded: false,
-    };
+    return await exchangeFirebaseIdTokenForSession({
+      firebaseIdToken,
+      totpCode: params?.totpCode,
+      signOut: activeAdapter.signOut,
+      fetchImpl: activeAdapter.fetchImpl,
+    });
   } finally {
     clientLoginInProgress = false;
   }
