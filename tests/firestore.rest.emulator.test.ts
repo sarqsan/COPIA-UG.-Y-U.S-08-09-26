@@ -324,6 +324,10 @@ async function main() {
     const { app } = await createServerApp({
       store,
       enableFrontendMiddleware: false,
+      zeroIamVerifyOptions: {
+        projectId: PROJECT_ID,
+        publicKeysOverride: { [TEST_KID]: PUBLIC_CERT_PEM },
+      },
     });
 
     server = await new Promise<http.Server>((resolve) => {
