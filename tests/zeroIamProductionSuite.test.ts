@@ -860,13 +860,27 @@ async function runSuite() {
           assert.equal(linkBody.cuentaUidPreservado, 'user-legacy-us-001');
           assert.equal(linkBody.personaIdPreservado, 'pers-us-legacy-001');
 
-          // Login real vía /api/auth/login (Identity Toolkit REST) resuelve exactamente la cuenta heredada
-          const rLogin = await fetch(`${apiBase}/api/auth/login`, {
+          // Rechazo explícito de envío legacy con contraseña sin Firebase ID Token
+          const rLegacyPasswordOnly = await fetch(`${apiBase}/api/auth/login`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               identifier: 'us_legacy_01',
               password: 'ClaveRobustaLegacy#2026',
+            }),
+          });
+          assert.equal(rLegacyPasswordOnly.status, 400);
+          assert.equal((await rLegacyPasswordOnly.json()).code, 'CLIENT_ID_TOKEN_REQUIRED');
+
+          // Login Zero-IAM con Firebase ID Token obtenido en navegador -> RS256 -> /auth_links -> cuenta heredada
+          const rLogin = await fetch(`${apiBase}/api/auth/login`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${legacyFbToken}`,
+            },
+            body: JSON.stringify({
+              firebaseIdToken: legacyFbToken,
             }),
           });
           assert.equal(rLogin.status, 200);

@@ -9,7 +9,8 @@ import {
   GoogleAuthProvider,
   signInWithPopup,
 } from 'firebase/auth';
-import { auth } from './config';
+import { doc, getDoc } from 'firebase/firestore';
+import { auth, db } from './config';
 import { Cuenta, Persona, RolUsuario } from '../types';
 import { getCuentaByUid, getCuentas, registrarAccesoCuenta } from '../services/cuentasService';
 import { getPersonas } from '../services/personasService';
@@ -19,6 +20,7 @@ import {
   acceptDataProtectionNoticeViaServer,
   fetchCurrentSessionBundleViaServer,
   fetchDataProtectionStatusViaServer,
+  isClientLoginInProgress,
   logoutViaServer,
   setAuthSessionToken,
   submitAliasDecisionViaServer,
@@ -171,7 +173,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const resolveAccountByUid = async (uid: string, fallbackEmail?: string | null) => {
     try {
-      const cuenta = await getCuentaByUid(uid);
+      let cuenta = await getCuentaByUid(uid).catch(() => null);
+
+      if (!cuenta) {
+        try {
+          const linkSnap = await getDoc(doc(db, 'auth_links', uid));
+          if (linkSnap.exists()) {
+            const linkData = linkSnap.data() as Record<string, any>;
+            const linkedUid = String(
+              linkData.cuentaUid || linkData.accountUid || linkData.targetUid || ''
+            ).trim();
+            if (linkedUid && linkData.activo !== false) {
+              cuenta = await getCuentaByUid(linkedUid).catch(() => null);
+            }
+          }
+        } catch {
+          // Si auth_links no existe o no es accesible, continuar con el fallback seguro
+        }
+      }
+
       if (cuenta) {
         if (!cuenta.activo) {
           setAuthError('Tu cuenta se encuentra desactivada. Contacta con los administradores.');
@@ -186,12 +206,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setAuthError(null);
         if (dpStatus.aceptadoVigente) {
           await loadPersonasForSession(cuenta);
-          registrarAccesoCuenta(uid).catch(() => {});
+          registrarAccesoCuenta(cuenta.uid).catch(() => {});
         }
         return;
       }
 
-      const cuentas = await getCuentas();
+      const cuentas = await getCuentas().catch(() => [] as Cuenta[]);
       const matched = cuentas.find(
         (c) =>
           c.uid === uid ||
@@ -215,7 +235,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
 
-      setAuthError('Tu cuenta no está registrada o autorizada en el sistema.');
+      setAuthError(
+        'Tu usuario de Firebase Authentication no está vinculado a ninguna cuenta operativa. Contacta con los administradores.'
+      );
       setCurrentCuenta(null);
       setCurrentPersona(null);
       setDataProtectionStatus(null);
@@ -289,6 +311,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       unsubAuth = onAuthStateChanged(auth, async (user) => {
         if (!active) return;
         setFirebaseUser(user);
+        // Evitar condición de carrera mientras loginViaServer ejecuta
+        // signInWithEmailAndPassword + POST /api/auth/login.
+        if (isClientLoginInProgress()) {
+          return;
+        }
         if (user) {
           try {
             const freshToken = await user.getIdToken();

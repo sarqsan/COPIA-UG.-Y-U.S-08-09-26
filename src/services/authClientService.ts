@@ -31,6 +31,187 @@ export interface PerfilAliasState {
 const SESSION_TOKEN_KEY = 'app_session_token';
 
 let inMemorySessionToken: string | null = null;
+let clientLoginInProgress = false;
+
+export function isClientLoginInProgress(): boolean {
+  return clientLoginInProgress;
+}
+
+export interface FirebaseClientAuthAdapter {
+  signInWithEmailAndPassword: (email: string, password: string) => Promise<{
+    getIdToken: (forceRefresh?: boolean) => Promise<string>;
+  }>;
+  signOut: () => Promise<void>;
+  fetchImpl?: typeof fetch;
+}
+
+export function normalizeLoginIdentifierToEmail(identifier: string): {
+  valid: boolean;
+  email: string;
+  usedLegacyDomain: boolean;
+} {
+  const cleanId = String(identifier || '').trim().toLowerCase();
+  if (!cleanId) {
+    return { valid: false, email: '', usedLegacyDomain: false };
+  }
+  if (cleanId.includes('@')) {
+    const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanId);
+    return { valid: validEmail, email: cleanId, usedLegacyDomain: false };
+  }
+  const validUsername = /^[a-z0-9._-]+$/.test(cleanId);
+  return {
+    valid: validUsername,
+    email: validUsername ? `${cleanId}@grupo.local` : '',
+    usedLegacyDomain: true,
+  };
+}
+
+export function mapFirebaseClientAuthError(
+  rawError: any,
+  options?: { usedLegacyDomain?: boolean; fallbackMessage?: string }
+): { code: string; message: string; networkUnavailable?: boolean } {
+  const rawCode = String(rawError?.code || '').trim();
+  const lowerCode = rawCode.toLowerCase();
+  const upperCode = rawCode.toUpperCase();
+  const rawMsgUpper = String(rawError?.message || '').toUpperCase();
+
+  if (
+    lowerCode === 'auth/operation-not-allowed' ||
+    lowerCode === 'auth/configuration-not-found' ||
+    upperCode === 'AUTH_PROVIDER_DISABLED' ||
+    upperCode === 'OPERATION_NOT_ALLOWED' ||
+    upperCode === 'CONFIGURATION_NOT_FOUND'
+  ) {
+    return {
+      code: 'AUTH_PROVIDER_DISABLED',
+      message:
+        'El proveedor de acceso por correo electrónico y contraseña no está habilitado en Firebase Authentication. Contacta con los administradores.',
+    };
+  }
+
+  if (lowerCode === 'auth/unauthorized-domain' || upperCode === 'UNAUTHORIZED_DOMAIN') {
+    return {
+      code: 'UNAUTHORIZED_DOMAIN',
+      message:
+        'Este dominio no está autorizado en Firebase Authentication (Authorized domains). Contacta con los administradores.',
+    };
+  }
+
+  if (
+    lowerCode === 'auth/invalid-api-key' ||
+    lowerCode.startsWith('auth/api-key-not-valid') ||
+    lowerCode === 'auth/app-not-authorized' ||
+    lowerCode === 'auth/app-deleted' ||
+    lowerCode === 'auth/internal-error' ||
+    upperCode === 'AUTH_CONFIG_ERROR' ||
+    upperCode === 'API_KEY_INVALID' ||
+    upperCode === 'API_KEY_MISSING' ||
+    upperCode === 'API_KEY_HTTP_REFERRER_BLOCKED' ||
+    upperCode === 'API_KEY_SERVICE_BLOCKED' ||
+    upperCode === 'SERVER_CONFIG_INCOMPLETE' ||
+    rawMsgUpper.includes('API_KEY') ||
+    rawMsgUpper.includes('REFERER')
+  ) {
+    return {
+      code: 'AUTH_CONFIG_ERROR',
+      message:
+        'Error de configuración de Firebase Authentication o Web API Key rechazada. Revisa la configuración del proyecto Firebase.',
+    };
+  }
+
+  if (
+    lowerCode === 'auth/invalid-credential' ||
+    lowerCode === 'auth/wrong-password' ||
+    lowerCode === 'auth/user-not-found' ||
+    lowerCode === 'auth/invalid-login-credentials' ||
+    lowerCode === 'auth/invalid-email' ||
+    upperCode === 'INVALID_CREDENTIALS' ||
+    upperCode === 'INVALID_LOGIN_CREDENTIALS' ||
+    upperCode === 'EMAIL_NOT_FOUND' ||
+    upperCode === 'INVALID_PASSWORD' ||
+    upperCode === 'INVALID_EMAIL'
+  ) {
+    return {
+      code: 'INVALID_CREDENTIALS',
+      message: options?.usedLegacyDomain
+        ? 'Correo electrónico o contraseña incorrectos. Si tu cuenta está vinculada en Firebase Authentication con un correo distinto, introduce tu correo electrónico completo.'
+        : 'Correo electrónico o contraseña incorrectos.',
+    };
+  }
+
+  if (
+    lowerCode === 'auth/id-token-expired' ||
+    lowerCode === 'auth/user-token-expired' ||
+    upperCode === 'TOKEN_EXPIRED'
+  ) {
+    return {
+      code: 'TOKEN_EXPIRED',
+      message: 'El token de autenticación ha expirado o la sesión fue revocada. Vuelve a iniciar sesión.',
+    };
+  }
+
+  if (upperCode === 'TOKEN_INVALID' || upperCode === 'INVALID_ID_TOKEN') {
+    return {
+      code: 'TOKEN_INVALID',
+      message:
+        'El token de autenticación no es válido para este proyecto. Vuelve a iniciar sesión.',
+    };
+  }
+
+  if (upperCode === 'ACCOUNT_NOT_LINKED') {
+    return {
+      code: 'ACCOUNT_NOT_LINKED',
+      message:
+        'Tu usuario de Firebase Authentication no está vinculado a ninguna cuenta operativa. Contacta con los administradores.',
+    };
+  }
+
+  if (
+    lowerCode === 'auth/user-disabled' ||
+    upperCode === 'USER_DISABLED' ||
+    upperCode === 'ACCOUNT_DISABLED'
+  ) {
+    return {
+      code: 'ACCOUNT_DISABLED',
+      message: 'Tu cuenta se encuentra desactivada. Contacta con los administradores.',
+    };
+  }
+
+  if (
+    lowerCode === 'auth/too-many-requests' ||
+    upperCode === 'TOO_MANY_ATTEMPTS_TRY_LATER' ||
+    upperCode === 'TOO_MANY_REQUESTS'
+  ) {
+    return {
+      code: 'TOO_MANY_REQUESTS',
+      message: 'Demasiados intentos fallidos. Espera unos minutos antes de reintentar.',
+    };
+  }
+
+  if (upperCode === 'RULES_TRANSITION_PENDING') {
+    return {
+      code: 'RULES_TRANSITION_PENDING',
+      message:
+        options?.fallbackMessage ||
+        'Actualización de reglas de acceso de Firestore en curso. Reintenta en unos segundos.',
+    };
+  }
+
+  if (lowerCode === 'auth/network-request-failed' || upperCode === 'NETWORK_UNAVAILABLE') {
+    return {
+      code: 'NETWORK_UNAVAILABLE',
+      networkUnavailable: true,
+      message: 'No se pudo conectar con Firebase Authentication. Comprueba tu conexión e inténtalo de nuevo.',
+    };
+  }
+
+  return {
+    code: upperCode || 'AUTH_ERROR',
+    message:
+      options?.fallbackMessage ||
+      'No se pudo completar el inicio de sesión con Firebase Authentication.',
+  };
+}
 
 export function getAuthSessionToken(): string | null {
   if (inMemorySessionToken) return inMemorySessionToken;
@@ -79,8 +260,10 @@ export async function loginViaServer(params: {
   identifier: string;
   password: string;
   totpCode?: string;
+  clientAuthAdapter?: FirebaseClientAuthAdapter;
 }): Promise<{
   success: boolean;
+  code?: string;
   authMode?: 'firebase-id-token' | 'session-token';
   sessionToken?: string;
   firebaseIdToken?: string | null;
@@ -93,55 +276,217 @@ export async function loginViaServer(params: {
   error?: string;
   networkUnavailable?: boolean;
 }> {
-  try {
-    const res = await fetch('/api/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
-    });
-    const data = await res.json();
-    if (!res.ok || !data.success) {
-      return {
-        success: false,
-        mfaRequired: Boolean(data?.mfaRequired),
-        error: data?.error || `Error de autenticación (${res.status})`,
-      };
-    }
-    if (data.sessionToken) {
-      setAuthSessionToken(data.sessionToken);
-    }
-    // En modo Zero-IAM (sin Custom Token de Admin SDK), autenticar también el cliente
-    // Firebase Auth nativo para habilitar lecturas Firestore bajo firestore.rules y
-    // renovación automática del ID Token antes de expirar.
-    if (data.authMode === 'firebase-id-token' && !data.firebaseCustomToken) {
-      try {
-        const [{ signInWithEmailAndPassword }, { auth }] = await Promise.all([
-          import('firebase/auth'),
-          import('../firebase/config'),
-        ]);
-        const cleanId = params.identifier.trim().toLowerCase();
-        const candidateEmail = cleanId.includes('@') ? cleanId : `${cleanId}@grupo.local`;
-        await signInWithEmailAndPassword(auth, candidateEmail, params.password);
-      } catch (clientAuthErr: any) {
-        console.warn('[authClientService] Sincronización Firebase Auth cliente diferida:', clientAuthErr?.message || clientAuthErr);
-      }
-    }
-    return {
-      success: true,
-      authMode: data.authMode,
-      sessionToken: data.sessionToken,
-      firebaseIdToken: data.firebaseIdToken ?? null,
-      firebaseRefreshToken: data.firebaseRefreshToken ?? null,
-      firebaseCustomToken: data.firebaseCustomToken ?? null,
-      cuenta: data.cuenta,
-      proteccionDatos: data.proteccionDatos,
-      hashUpgraded: Boolean(data.hashUpgraded),
-    };
-  } catch {
+  const normalized = normalizeLoginIdentifierToEmail(params.identifier);
+  const rawPassword = String(params.password || '');
+
+  if (!normalized.valid || !rawPassword) {
     return {
       success: false,
-      networkUnavailable: true,
-      error: 'Servidor de autenticación no accesible en este entorno.',
+      code: 'INVALID_CREDENTIALS',
+      error: 'Debes introducir un correo electrónico o identificador válido y tu contraseña.',
+    };
+  }
+
+  clientLoginInProgress = true;
+  let activeAdapter: FirebaseClientAuthAdapter | null = params.clientAuthAdapter || null;
+
+  try {
+    if (!activeAdapter) {
+      const [{ signInWithEmailAndPassword, signOut }, { auth }] = await Promise.all([
+        import('firebase/auth'),
+        import('../firebase/config'),
+      ]);
+      activeAdapter = {
+        signInWithEmailAndPassword: async (email: string, password: string) => {
+          const credential = await signInWithEmailAndPassword(auth, email, password);
+          return credential.user;
+        },
+        signOut: async () => {
+          await signOut(auth);
+        },
+      };
+    }
+
+    // 1) Autenticación exclusivamente en el navegador contra Firebase Authentication
+    //    (la contraseña nunca se envía a nuestro servidor backend).
+    let firebaseIdToken: string;
+    try {
+      const firebaseUser = await activeAdapter.signInWithEmailAndPassword(
+        normalized.email,
+        rawPassword
+      );
+      firebaseIdToken = await firebaseUser.getIdToken(true);
+      if (!firebaseIdToken) {
+        await activeAdapter.signOut().catch(() => {});
+        return {
+          success: false,
+          code: 'TOKEN_INVALID',
+          error: 'No se pudo obtener un token válido de Firebase Authentication.',
+        };
+      }
+    } catch (clientAuthErr: any) {
+      const mapped = mapFirebaseClientAuthError(clientAuthErr, {
+        usedLegacyDomain: normalized.usedLegacyDomain,
+      });
+      return {
+        success: false,
+        code: mapped.code,
+        networkUnavailable: mapped.networkUnavailable,
+        error: mapped.message,
+      };
+    }
+
+    // 2) Enviar únicamente el Firebase ID Token al servidor para verificación RS256
+    //    y resolución de cuenta vía /cuentas o /auth_links bajo firestore.rules.
+    const fetchFn = activeAdapter.fetchImpl || fetch;
+    const payload: Record<string, string> = { firebaseIdToken };
+    if (params.totpCode && String(params.totpCode).trim()) {
+      payload.totpCode = String(params.totpCode).trim();
+    }
+
+    let res: Response;
+    let data: any;
+    try {
+      res = await fetchFn('/api/auth/login', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${firebaseIdToken}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      data = await res.json().catch(() => ({}));
+    } catch {
+      setAuthSessionToken(null);
+      await activeAdapter.signOut().catch(() => {});
+      return {
+        success: false,
+        code: 'NETWORK_UNAVAILABLE',
+        networkUnavailable: true,
+        error: 'Servidor de autenticación no accesible en este entorno.',
+      };
+    }
+
+    if (!res.ok || !data?.success) {
+      if (data?.mfaRequired) {
+        return {
+          success: false,
+          code: data?.code || 'MFA_REQUIRED',
+          mfaRequired: true,
+          error: data?.error || 'Introduce el código de verificación en dos pasos (TOTP).',
+        };
+      }
+
+      setAuthSessionToken(null);
+      await activeAdapter.signOut().catch(() => {});
+      const mapped = mapFirebaseClientAuthError(
+        { code: data?.code },
+        { fallbackMessage: data?.error || `Error de autenticación (${res.status})` }
+      );
+      return {
+        success: false,
+        code: mapped.code,
+        mfaRequired: false,
+        error: data?.error || mapped.message,
+      };
+    }
+
+    const effectiveToken = data.sessionToken || firebaseIdToken;
+    setAuthSessionToken(effectiveToken);
+
+    return {
+      success: true,
+      authMode: data.authMode || 'firebase-id-token',
+      sessionToken: effectiveToken,
+      firebaseIdToken: data.firebaseIdToken ?? firebaseIdToken,
+      firebaseRefreshToken: null,
+      firebaseCustomToken: null,
+      cuenta: data.cuenta,
+      proteccionDatos: data.proteccionDatos,
+      hashUpgraded: false,
+    };
+  } finally {
+    clientLoginInProgress = false;
+  }
+}
+
+export interface FirebasePasswordResetAdapter {
+  sendPasswordResetEmail: (email: string) => Promise<void>;
+}
+
+/**
+ * Envía el enlace oficial de restablecimiento de contraseña mediante Firebase Client SDK
+ * (Zero-IAM, coste 0 €, sin enviar contraseñas al servidor ni crear/modificar cuentas ni auth_links).
+ */
+export async function requestPasswordResetViaClient(params: {
+  email: string;
+  clientAuthAdapter?: FirebasePasswordResetAdapter;
+}): Promise<{
+  success: boolean;
+  code?: string;
+  message?: string;
+  error?: string;
+  networkUnavailable?: boolean;
+}> {
+  const cleanEmail = String(params.email || '').trim().toLowerCase();
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return {
+      success: false,
+      code: 'INVALID_EMAIL',
+      error: 'Introduce una dirección de correo electrónico válida registrada en Firebase Authentication.',
+    };
+  }
+
+  try {
+    let adapter = params.clientAuthAdapter;
+    if (!adapter) {
+      const [{ sendPasswordResetEmail }, { auth }] = await Promise.all([
+        import('firebase/auth'),
+        import('../firebase/config'),
+      ]);
+      adapter = {
+        sendPasswordResetEmail: async (email: string) => {
+          await sendPasswordResetEmail(auth, email);
+        },
+      };
+    }
+
+    await adapter.sendPasswordResetEmail(cleanEmail);
+    return {
+      success: true,
+      code: 'PASSWORD_RESET_SENT',
+      message:
+        'Si el correo corresponde a una cuenta activa en Firebase Authentication, recibirás un enlace para establecer o restablecer tu contraseña. Revisa también la carpeta de spam y define una contraseña robusta distinta de tu correo.',
+    };
+  } catch (err: any) {
+    const rawCode = String(err?.code || '').trim().toLowerCase();
+    // Evitar enumeración de correos registrados en caso de auth/user-not-found
+    if (rawCode === 'auth/user-not-found') {
+      return {
+        success: true,
+        code: 'PASSWORD_RESET_SENT',
+        message:
+          'Si el correo corresponde a una cuenta activa en Firebase Authentication, recibirás un enlace para establecer o restablecer tu contraseña. Revisa también la carpeta de spam y define una contraseña robusta distinta de tu correo.',
+      };
+    }
+
+    if (rawCode === 'auth/invalid-email') {
+      return {
+        success: false,
+        code: 'INVALID_EMAIL',
+        error: 'El formato del correo electrónico no es válido.',
+      };
+    }
+
+    const mapped = mapFirebaseClientAuthError(err, {
+      fallbackMessage:
+        'No se pudo solicitar el enlace de restablecimiento en Firebase Authentication.',
+    });
+    return {
+      success: false,
+      code: mapped.code,
+      networkUnavailable: mapped.networkUnavailable,
+      error: mapped.message,
     };
   }
 }

@@ -613,22 +613,24 @@ async function run() {
 
         // Simular que las reglas antiguas (origin/main) todavía están desplegadas (403 en auth_links)
         mockFs.simulateLegacyMainRules = true;
+        const adminTokenDuringLegacy = signTestFirebaseIdToken({
+          sub: 'fb-admin-1-uid',
+          email: 'admin1@grupo.local',
+        });
         const rLoginLegacyRules = await fetch(`${apiBase}/api/auth/login`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminTokenDuringLegacy}`,
+          },
           body: JSON.stringify({
-            identifier: 'admin1@grupo.local',
-            password: 'AdminTransition#2026!',
+            firebaseIdToken: adminTokenDuringLegacy,
           }),
         });
         assert.equal(rLoginLegacyRules.status, 503);
         const loginLegacyBody = await rLoginLegacyRules.json();
         assert.equal(loginLegacyBody.code, 'RULES_TRANSITION_PENDING');
 
-        const adminTokenDuringLegacy = signTestFirebaseIdToken({
-          sub: 'fb-admin-1-uid',
-          email: 'admin1@grupo.local',
-        });
         const rMeLegacyRules = await fetch(`${apiBase}/api/auth/me`, {
           headers: { Authorization: `Bearer ${adminTokenDuringLegacy}` },
         });
@@ -644,12 +646,18 @@ async function run() {
       // ---------------------------------------------------------------------
       let adminToken = '';
       await test('T-02: Bootstrap ADMIN heredado (/auth_links) + Aviso v4 + sincronización/normalización no destructiva de cuentas y cuadrantes históricos', async () => {
+        const adminClientToken = signTestFirebaseIdToken({
+          sub: 'fb-admin-1-uid',
+          email: 'admin1@grupo.local',
+        });
         const rAdminLogin = await fetch(`${apiBase}/api/auth/login`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminClientToken}`,
+          },
           body: JSON.stringify({
-            identifier: 'admin1@grupo.local',
-            password: 'AdminTransition#2026!',
+            firebaseIdToken: adminClientToken,
           }),
         });
         assert.equal(rAdminLogin.status, 200);
@@ -759,13 +767,19 @@ async function run() {
         }
 
         // Onboarding completo del usuario U.S. heredado:
-        // 1) Login con contraseña inicial -> requiereCambioCredenciales=true
+        // 1) Login Zero-IAM con Firebase ID Token emitido en cliente -> requiereCambioCredenciales=true
+        const usInitialToken = signTestFirebaseIdToken({
+          sub: 'fb-us-onboard-uid',
+          email: 'martinus@grupo.local',
+        });
         const rUsLogin = await fetch(`${apiBase}/api/auth/login`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${usInitialToken}`,
+          },
           body: JSON.stringify({
-            identifier: 'martinus@grupo.local',
-            password: 'OldPassTransition#2026!',
+            firebaseIdToken: usInitialToken,
           }),
         });
         assert.equal(rUsLogin.status, 200);
@@ -840,14 +854,18 @@ async function run() {
         assert.equal(rAusUs.status, 200);
 
         // 6) Usuarios U.G. Rol 1 y Rol 2 aceptan Aviso v4 y comprueban aislamiento estricto frente a U.S. y ADMIN
-        for (const [email, pass] of [
-          ['lopezrol1@grupo.local', 'UgRol1Pass#2026!'],
-          ['sanchezrol2@grupo.local', 'UgRol2Pass#2026!'],
+        for (const [fbUid, email] of [
+          ['fb-ug-rol1-uid', 'lopezrol1@grupo.local'],
+          ['fb-ug-rol2-uid', 'sanchezrol2@grupo.local'],
         ]) {
+          const ugClientToken = signTestFirebaseIdToken({ sub: fbUid, email });
           const rUgLogin = await fetch(`${apiBase}/api/auth/login`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ identifier: email, password: pass }),
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${ugClientToken}`,
+            },
+            body: JSON.stringify({ firebaseIdToken: ugClientToken }),
           });
           assert.equal(rUgLogin.status, 200);
           const ugToken = (await rUgLogin.json()).firebaseIdToken;
