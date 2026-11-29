@@ -1,9 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAuth } from '../firebase/context';
 import {
   loginViaServer,
   changePasswordViaServer,
-  requestPasswordResetViaClient,
 } from '../services/authClientService';
 import { validateStrongPassword, MIN_PASSWORD_LENGTH } from '../utils/passwordPolicy';
 import { Cuenta } from '../types';
@@ -17,19 +16,23 @@ import {
   Eye,
   EyeOff,
   LogIn,
+  LogOut,
   ShieldCheck,
   FileCheck2,
-  Mail,
 } from 'lucide-react';
 import { ConsultaAvisoPrivacidadModal } from '../components/auth/ConsultaAvisoPrivacidadModal';
 import { PROTECCION_DATOS_AVISO_VERSION } from '../constants/proteccionDatosAviso';
 
 interface LoginPageProps {
   onLoginComplete?: () => void;
+  forcedInitialAccount?: Cuenta | null;
 }
 
-export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
-  const { completeAuthenticatedSession, authError } = useAuth();
+export const LoginPage: React.FC<LoginPageProps> = ({
+  onLoginComplete,
+  forcedInitialAccount = null,
+}) => {
+  const { completeAuthenticatedSession, logout, authError } = useAuth();
 
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -39,22 +42,24 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Restablecimiento / configuración inicial de contraseña vía Firebase Authentication
-  const [resetMode, setResetMode] = useState(false);
-  const [resetEmail, setResetEmail] = useState('');
-  const [resetLoading, setResetLoading] = useState(false);
-  const [resetSuccessMessage, setResetSuccessMessage] = useState<string | null>(null);
-  const [resetError, setResetError] = useState<string | null>(null);
-
   // Flujo obligatorio de actualización de credenciales para primer acceso
-  const [pendingAccount, setPendingAccount] = useState<Cuenta | null>(null);
+  const [pendingAccount, setPendingAccount] = useState<Cuenta | null>(forcedInitialAccount);
   const [pendingCustomToken, setPendingCustomToken] = useState<string | null>(null);
   const [pendingDataProtection, setPendingDataProtection] = useState<any>(null);
   const [isAvisoPrivacidadOpen, setIsAvisoPrivacidadOpen] = useState(false);
-  const [nuevoUsername, setNuevoUsername] = useState('');
+  const [nuevoUsername, setNuevoUsername] = useState(forcedInitialAccount?.username || '');
   const [nuevaPassword, setNuevaPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
+
+  useEffect(() => {
+    if (forcedInitialAccount) {
+      setPendingAccount(forcedInitialAccount);
+      setNuevoUsername(forcedInitialAccount.username || '');
+    }
+  }, [forcedInitialAccount]);
+
+  const activePendingAccount = pendingAccount || forcedInitialAccount;
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -62,7 +67,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
 
     const cleanId = identifier.trim();
     if (!cleanId || !password) {
-      setError('Introduce tu usuario y contraseña.');
+      setError('Introduce tu nombre de usuario y contraseña.');
       return;
     }
 
@@ -85,14 +90,15 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
         return;
       }
 
-      // Si es primer acceso o requiere cambio obligatorio, solicitar contraseña robusta >=12 chars
-      if (res.cuenta.requiereCambioCredenciales) {
+      // Acceso inicial: obligar a establecer una nueva contraseña antes de entrar en la aplicación
+      if (res.passwordChangeRequired || res.cuenta.requiereCambioCredenciales) {
         setPendingAccount(res.cuenta);
         setPendingCustomToken(res.firebaseCustomToken ?? null);
         setPendingDataProtection(res.proteccionDatos ?? null);
         setNuevoUsername(res.cuenta.username || '');
         setNuevaPassword('');
         setConfirmPassword('');
+        setPassword('');
         return;
       }
 
@@ -111,13 +117,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
 
   const handleCompleteFirstLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pendingAccount) return;
+    if (!activePendingAccount) return;
     setError(null);
 
     const policy = validateStrongPassword(nuevaPassword, {
-      username: nuevoUsername.trim() || pendingAccount.username,
-      nombre: pendingAccount.nombre,
-      email: pendingAccount.email,
+      username: nuevoUsername.trim() || activePendingAccount.username,
+      nombre: activePendingAccount.nombre,
     });
     if (!policy.valid) {
       setError(policy.errors.join(' '));
@@ -133,7 +138,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
     try {
       const res = await changePasswordViaServer({
         newPassword: nuevaPassword,
-        newUsername: pendingAccount.rol !== 'ADMIN' ? nuevoUsername.trim() : undefined,
+        newUsername:
+          activePendingAccount.rol !== 'ADMIN' ? nuevoUsername.trim() : undefined,
       });
 
       if (!res.success || !res.cuenta) {
@@ -149,6 +155,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
       setPendingAccount(null);
       setPendingCustomToken(null);
       setPendingDataProtection(null);
+      setNuevaPassword('');
+      setConfirmPassword('');
       onLoginComplete?.();
     } catch (err: any) {
       setError(err?.message || 'Error guardando las nuevas credenciales.');
@@ -157,59 +165,52 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
     }
   };
 
-  const handleRequestPasswordReset = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setResetError(null);
-    setResetSuccessMessage(null);
-    setResetLoading(true);
-    try {
-      const res = await requestPasswordResetViaClient({ email: resetEmail });
-      if (!res.success) {
-        setResetError(res.error || 'No se pudo solicitar el enlace de restablecimiento.');
-        return;
-      }
-      setResetSuccessMessage(
-        res.message ||
-          'Enlace de restablecimiento solicitado. Revisa tu bandeja de entrada y spam.'
-      );
-    } catch (err: any) {
-      setResetError(err?.message || 'Error solicitando el restablecimiento de contraseña.');
-    } finally {
-      setResetLoading(false);
-    }
+  const handleCancelInitialChange = async () => {
+    setError(null);
+    setPendingAccount(null);
+    setPendingCustomToken(null);
+    setPendingDataProtection(null);
+    setNuevaPassword('');
+    setConfirmPassword('');
+    await logout();
   };
 
-  if (pendingAccount) {
+  if (activePendingAccount) {
     const policyPreview = validateStrongPassword(nuevaPassword, {
-      username: nuevoUsername || pendingAccount.username,
-      nombre: pendingAccount.nombre,
-      email: pendingAccount.email,
+      username: nuevoUsername || activePendingAccount.username,
+      nombre: activePendingAccount.nombre,
     });
 
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-950 p-4">
+      <div
+        id="mandatory-password-change-page"
+        className="min-h-screen flex items-center justify-center bg-slate-950 p-4"
+      >
         <div className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
           <div className="bg-slate-900 p-6 text-white flex items-center gap-3">
             <div className="p-2.5 bg-blue-500/20 rounded-xl text-blue-400">
               <KeyRound className="w-6 h-6" />
             </div>
             <div>
-              <h2 className="text-lg font-black">Actualización Obligatoria de Clave</h2>
+              <h2 className="text-lg font-black">Cambio Obligatorio de Contraseña</h2>
               <p className="text-xs text-slate-300">
-                Define tu contraseña personal segura (mínimo {MIN_PASSWORD_LENGTH} caracteres)
+                Primer acceso detectado — define una contraseña nueva antes de entrar en la aplicación (mínimo {MIN_PASSWORD_LENGTH} caracteres)
               </p>
             </div>
           </div>
 
           <form onSubmit={handleCompleteFirstLogin} className="p-6 space-y-4">
             {error && (
-              <div className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2">
+              <div
+                role="alert"
+                className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2"
+              >
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>{error}</span>
               </div>
             )}
 
-            {pendingAccount.rol !== 'ADMIN' && (
+            {activePendingAccount.rol !== 'ADMIN' && (
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                   Nombre de usuario personal
@@ -225,12 +226,17 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
             )}
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Nueva contraseña segura
+              <label
+                htmlFor="initial-new-password"
+                className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1"
+              >
+                Nueva contraseña personal
               </label>
               <div className="relative">
                 <input
+                  id="initial-new-password"
                   type={showNewPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
                   required
                   value={nuevaPassword}
                   onChange={(e) => setNuevaPassword(e.target.value)}
@@ -247,17 +253,22 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
               </div>
               <div className="mt-2 text-[11px] space-y-1 text-slate-500">
                 <p className={policyPreview.valid ? 'text-emerald-600 font-semibold' : ''}>
-                  Requisitos: mínimo 12 caracteres, mayúscula, minúscula, número y símbolo especial.
+                  Requisitos: mínimo 12 caracteres, mayúscula, minúscula, número, símbolo especial y distinta de tu nombre de usuario.
                 </p>
               </div>
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+              <label
+                htmlFor="initial-confirm-password"
+                className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1"
+              >
                 Confirmar nueva contraseña
               </label>
               <input
+                id="initial-confirm-password"
                 type={showNewPassword ? 'text' : 'password'}
+                autoComplete="new-password"
                 required
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
@@ -266,11 +277,22 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
             </div>
 
             <button
+              id="btn-save-initial-password"
               type="submit"
               disabled={loading || !policyPreview.valid}
               className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm shadow-lg transition disabled:opacity-50 cursor-pointer"
             >
-              {loading ? 'Guardando credenciales...' : 'Guardar y Acceder al Portal'}
+              {loading ? 'Guardando nueva contraseña...' : 'Guardar y Acceder al Portal'}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleCancelInitialChange}
+              disabled={loading}
+              className="w-full py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 font-semibold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Cerrar sesión</span>
             </button>
           </form>
         </div>
@@ -287,7 +309,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
           </div>
           <h1 className="text-xl font-black tracking-tight">Portal Operativo de Cuadrantes</h1>
           <p className="text-xs text-slate-300">
-            Acceso Firebase Auth con verificación de token — Unidades U.G. y U.S.
+            Acceso mediante usuario y contraseña — Unidades U.G. y U.S.
           </p>
         </div>
 
@@ -303,8 +325,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
           )}
 
           <div>
-            <label htmlFor="login-identifier" className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-              Correo electrónico o usuario institucional
+            <label
+              htmlFor="login-identifier"
+              className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1"
+            >
+              Nombre de usuario
             </label>
             <div className="relative">
               <User className="absolute left-3 top-3 w-4 h-4 text-slate-400" />
@@ -315,17 +340,17 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
                 required
                 value={identifier}
                 onChange={(e) => setIdentifier(e.target.value)}
-                placeholder="correo@ejemplo.com o usuario"
+                placeholder="Introduce tu usuario"
                 className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 py-2.5 pl-10 pr-3 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
               />
             </div>
-            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-              Usa tu correo de Firebase Auth (o tu identificador si tu cuenta está vinculada a @grupo.local).
-            </p>
           </div>
 
           <div>
-            <label htmlFor="login-password" className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+            <label
+              htmlFor="login-password"
+              className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1"
+            >
               Contraseña
             </label>
             <div className="relative">
@@ -352,7 +377,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
 
           {mfaRequired && (
             <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 space-y-2">
-              <label htmlFor="login-totp" className="block text-xs font-bold text-blue-900 dark:text-blue-200 flex items-center gap-1.5">
+              <label
+                htmlFor="login-totp"
+                className="block text-xs font-bold text-blue-900 dark:text-blue-200 flex items-center gap-1.5"
+              >
                 <ShieldCheck className="w-4 h-4" />
                 <span>Código de Verificación en Dos Pasos (TOTP)</span>
               </label>
@@ -379,92 +407,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
             <LogIn className="w-4 h-4" />
             <span>{loading ? 'Autenticando sesión...' : 'Iniciar Sesión'}</span>
           </button>
-
-          <div className="text-center">
-            <button
-              id="btn-toggle-password-reset"
-              type="button"
-              onClick={() => {
-                setResetMode((prev) => {
-                  const next = !prev;
-                  if (next && identifier.includes('@') && !resetEmail) {
-                    setResetEmail(identifier.trim());
-                  }
-                  return next;
-                });
-                setResetError(null);
-                setResetSuccessMessage(null);
-              }}
-              className="text-xs font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 underline underline-offset-2 cursor-pointer"
-            >
-              {resetMode
-                ? 'Ocultar restablecimiento de contraseña'
-                : '¿Primer acceso o necesitas restablecer tu contraseña?'}
-            </button>
-          </div>
-
-          {resetMode && (
-            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-3">
-              <div className="flex items-start gap-2">
-                <Mail className="w-4 h-4 text-blue-500 shrink-0 mt-0.5" />
-                <div>
-                  <p className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                    Restablecimiento por correo (Firebase Authentication)
-                  </p>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Introduce el correo asociado a tu cuenta para recibir un enlace de restablecimiento. Define siempre una contraseña robusta distinta de tu correo.
-                  </p>
-                </div>
-              </div>
-
-              {resetError && (
-                <div
-                  role="alert"
-                  className="p-2.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2"
-                >
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{resetError}</span>
-                </div>
-              )}
-
-              {resetSuccessMessage && (
-                <div
-                  role="status"
-                  className="p-2.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl text-xs text-emerald-700 dark:text-emerald-300 flex items-start gap-2"
-                >
-                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{resetSuccessMessage}</span>
-                </div>
-              )}
-
-              <div className="space-y-2">
-                <label
-                  htmlFor="reset-password-email"
-                  className="block text-[11px] font-bold text-slate-700 dark:text-slate-300"
-                >
-                  Correo electrónico de Firebase Auth
-                </label>
-                <input
-                  id="reset-password-email"
-                  type="email"
-                  autoComplete="email"
-                  value={resetEmail}
-                  onChange={(e) => setResetEmail(e.target.value)}
-                  placeholder="correo@ejemplo.com"
-                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
-                />
-                <button
-                  id="btn-send-password-reset"
-                  type="button"
-                  disabled={resetLoading}
-                  onClick={handleRequestPasswordReset}
-                  className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-700 text-white font-bold text-xs transition disabled:opacity-50 cursor-pointer"
-                >
-                  {resetLoading ? 'Solicitando enlace...' : 'Enviar enlace de restablecimiento'}
-                </button>
-              </div>
-            </div>
-          )}
 
           <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2 text-center">
             <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-500">

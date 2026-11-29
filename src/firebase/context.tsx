@@ -236,7 +236,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       setAuthError(
-        'Tu usuario de Firebase Authentication no está vinculado a ninguna cuenta operativa. Contacta con los administradores.'
+        'Tu usuario no está vinculado a ninguna cuenta operativa. Contacta con los administradores.'
       );
       setCurrentCuenta(null);
       setCurrentPersona(null);
@@ -501,7 +501,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const cred = await signInWithEmailAndPassword(auth, email, password);
       await resolveAccountByUid(cred.user.uid, cred.user.email);
     } catch (error: any) {
-      setAuthError(error?.message || 'Error al iniciar sesión con correo.');
+      setAuthError(error?.message || 'Error al iniciar sesión.');
       throw error;
     } finally {
       setLoading(false);

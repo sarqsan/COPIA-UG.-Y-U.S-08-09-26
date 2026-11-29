@@ -19,8 +19,26 @@ import {
 } from './firebaseIdTokenVerifier.js';
 
 export interface AuthenticatedRequest extends Request {
-  authUser?: AuthSessionPayload & { firebaseUid?: string; authTime?: number };
+  authUser?: AuthSessionPayload & {
+    firebaseUid?: string;
+    authTime?: number;
+    requiereCambioCredenciales?: boolean;
+  };
   rawAuthToken?: string;
+}
+
+const ALLOWED_PATHS_BEFORE_PASSWORD_CHANGE = new Set([
+  '/api/auth/change-password',
+  '/api/auth/logout',
+  '/api/auth/me',
+  '/api/auth/refresh',
+  '/api/proteccion-datos/aviso',
+  '/api/proteccion-datos/estado',
+]);
+
+function isPathAllowedBeforePasswordChange(req: Request): boolean {
+  const raw = String(req.path || req.originalUrl || '').split('?')[0].replace(/\/+$/, '');
+  return ALLOWED_PATHS_BEFORE_PASSWORD_CHANGE.has(raw);
 }
 
 export interface SecurityAuditEntry {
@@ -130,12 +148,17 @@ export interface AuthMiddlewareDeps {
     email?: string;
     activo: boolean;
     tokenValidAfter?: number;
+    requiereCambioCredenciales?: boolean;
   } | null>;
   verifyFirebaseIdToken?: (token: string) => Promise<AuthSessionPayload | null>;
   isSessionJtiRevoked?: (jti: string) => Promise<boolean>;
   getAccountAuthState?: (
     uid: string
-  ) => Promise<{ activo: boolean; tokenValidAfter?: number } | null>;
+  ) => Promise<{
+    activo: boolean;
+    tokenValidAfter?: number;
+    requiereCambioCredenciales?: boolean;
+  } | null>;
   persistAudit?: (entry: SecurityAuditEntry) => Promise<void>;
 }
 
@@ -303,8 +326,30 @@ export function createRequireAuthMiddleware(deps: AuthMiddlewareDeps = {}) {
             iat: verified.iat,
             exp: verified.exp,
             authTime: verified.authTime,
+            requiereCambioCredenciales: Boolean(account.requiereCambioCredenciales),
           };
           req.rawAuthToken = token;
+
+          if (account.requiereCambioCredenciales && !isPathAllowedBeforePasswordChange(req)) {
+            recordSecurityAudit(
+              req,
+              {
+                event: 'PASSWORD_CHANGE_REQUIRED_BLOCKED',
+                actorUid: account.uid,
+                actorRol: effectiveRol,
+                outcome: 'DENIED',
+                detail: 'Acceso bloqueado: la cuenta debe completar el cambio obligatorio de contraseña inicial.',
+              },
+              deps.persistAudit
+            );
+            return res.status(403).json({
+              success: false,
+              code: 'PASSWORD_CHANGE_REQUIRED',
+              passwordChangeRequired: true,
+              error: 'Debes establecer una nueva contraseña personal antes de acceder a la aplicación.',
+            });
+          }
+
           return next();
         } catch (err: any) {
           if (err?.code === 'RULES_TRANSITION_PENDING') {
@@ -410,6 +455,30 @@ export function createRequireAuthMiddleware(deps: AuthMiddlewareDeps = {}) {
           success: false,
           error: 'Tus credenciales fueron modificadas. Inicia sesión nuevamente.',
         });
+      }
+      if (accountState?.requiereCambioCredenciales && !isPathAllowedBeforePasswordChange(req)) {
+        recordSecurityAudit(
+          req,
+          {
+            event: 'PASSWORD_CHANGE_REQUIRED_BLOCKED',
+            actorUid: payload.uid,
+            actorRol: payload.rol,
+            outcome: 'DENIED',
+            detail: 'Acceso bloqueado: la cuenta debe completar el cambio obligatorio de contraseña inicial.',
+          },
+          deps.persistAudit
+        );
+        return res.status(403).json({
+          success: false,
+          code: 'PASSWORD_CHANGE_REQUIRED',
+          passwordChangeRequired: true,
+          error: 'Debes establecer una nueva contraseña personal antes de acceder a la aplicación.',
+        });
+      }
+      if (accountState) {
+        (payload as any).requiereCambioCredenciales = Boolean(
+          accountState.requiereCambioCredenciales
+        );
       }
     }
 
