@@ -4,15 +4,13 @@ import {
   getDocs,
   getDoc,
   setDoc,
-  deleteDoc,
-  writeBatch,
   query,
   orderBy,
-  where,
   limit,
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import {
+  EstadisticasRespaldo,
   RespaldoOperativo,
   RespaldoResumen,
   ResultadoRestauracion,
@@ -21,23 +19,99 @@ import {
 } from '../types/backupTypes';
 import { CuadranteMaestro, Persona, SolicitudCambio, TipoServicio } from '../types';
 import { ServicioDia } from '../types';
-import { ServicioDiaUS, SolicitudAusenciaUS } from '../types/usTypes';
+import { ServicioDiaUS } from '../types/usTypes';
 import { Patrulla } from '../types/patrullaTypes';
 import { sanitizeForFirestore } from '../utils/firestoreSanitizer';
+import { canonicalizeForHash, sha256Hex } from '../utils/cryptoHelper';
 import { registrarAuditLog } from './auditService';
+import { assertNotImpersonating } from '../utils/impersonationGuard';
+import { restoreBackupViaAdminServer } from './authClientService';
 import {
-  calcularChecksumSnapshot,
+  calcularChecksumSnapshotSha256,
   calcularEstadisticasSnapshot,
-  esColeccionInmutable,
   perteneceAusenciaIncidenciaAUnidad,
   perteneceCuadranteAUnidad,
   pertenecePersonaAUnidad,
   perteneceSolicitudCambioAUnidad,
-  validarConsistenciaPostRestauracion,
   validarIntegridadRespaldo,
 } from './backupDataFilter';
 import { getCuadrantes, getServiciosByCuadranteId } from './cuadranteService';
 import { getPersonas } from './personasService';
+
+/**
+ * Error estructurado lanzado cuando el servidor administrativo rechaza o no puede completar
+ * una restauración. Garantiza propagación de código HTTP y código de error sin activar fallback cliente.
+ */
+export class BackupRestoreServerError extends Error {
+  readonly httpStatus: number;
+  readonly code: string;
+  readonly datosModificados: boolean;
+  readonly networkError: boolean;
+
+  constructor(params: {
+    message: string;
+    httpStatus?: number;
+    code?: string;
+    datosModificados?: boolean;
+    networkError?: boolean;
+  }) {
+    super(params.message);
+    this.name = 'BackupRestoreServerError';
+    this.httpStatus = params.httpStatus ?? 0;
+    this.code = params.code || 'SERVER_RESTORE_REJECTED';
+    this.datosModificados = params.datosModificados === false ? false : true;
+    this.networkError = Boolean(params.networkError);
+  }
+}
+
+const normalizarEstadisticasRespaldo = (b: any): EstadisticasRespaldo => {
+  if (b?.estadisticas && typeof b.estadisticas === 'object') {
+    return b.estadisticas as EstadisticasRespaldo;
+  }
+  const conteo = b?.conteoPorColeccion && typeof b.conteoPorColeccion === 'object'
+    ? b.conteoPorColeccion
+    : {};
+  const totalCuadrantes = Number(conteo.cuadrantes || 0);
+  const totalServicios = Number(conteo.servicios || 0);
+  const totalPersonas = Number(conteo.personas || 0);
+  const totalAusenciasIncidencias = Number(
+    conteo.ausencias_us || conteo.incidencias_ausencia || 0
+  );
+  const totalCompensacionesImaginarias = Number(conteo.imaginarias_activadas_us || 0);
+  const totalSolicitudesCambio = Number(conteo.solicitudes_cambio || 0);
+  const totalPatrullas = Number(conteo.patrullas || 0);
+  const totalRegistros =
+    totalCuadrantes +
+    totalServicios +
+    totalPersonas +
+    totalAusenciasIncidencias +
+    totalCompensacionesImaginarias +
+    totalSolicitudesCambio +
+    totalPatrullas;
+
+  return {
+    totalCuadrantes,
+    totalServicios,
+    totalPersonas,
+    totalAusenciasIncidencias,
+    ...(totalCompensacionesImaginarias > 0 ? { totalCompensacionesImaginarias } : {}),
+    totalSolicitudesCambio,
+    totalPatrullas,
+    totalRegistros,
+  };
+};
+
+const normalizarDocumentoRespaldo = (b: any): RespaldoOperativo => ({
+  ...b,
+  fechaLegible: b?.fechaLegible || formatearFechaLegible(b?.fechaCreacion || ''),
+  fechaDia: b?.fechaDia || obtenerFechaDiaStr(new Date(b?.fechaCreacion || Date.now())),
+  versionEsquema:
+    b?.versionEsquema || (b?.checksumSha256 ? 'v2.0-sha256' : 'v1.0'),
+  checksumIntegridad:
+    b?.checksumIntegridad || (b?.checksumSha256 ? `SHA256-${b.checksumSha256}` : ''),
+  estadisticas: normalizarEstadisticasRespaldo(b),
+  datos: b?.almacenamiento === 'FRAGMENTADO' ? null : (b?.datos ?? null),
+});
 
 const BACKUPS_COLLECTION = 'respaldos_sistema';
 const BACKUPS_STORAGE_KEY = 'app_cached_respaldos_v1';
@@ -112,6 +186,7 @@ export const obtenerFechaDiaStr = (d: Date = new Date()): string => {
 export const capturarSnapshotOperativo = async (
   tipoServicio: TipoServicio
 ): Promise<SnapshotDatosOperativos> => {
+  assertNotImpersonating('capturarSnapshotOperativo');
   // 1. Cuadrantes y Servicios del ámbito
   const todosCuadrantes = await getCuadrantes();
   const cuadrantesUnidad = todosCuadrantes.filter((c) =>
@@ -130,21 +205,37 @@ export const capturarSnapshotOperativo = async (
     pertenecePersonaAUnidad(p, tipoServicio)
   );
 
-  // 3. Ausencias e Incidencias según unidad
+  // 3. Ausencias, Compensaciones de Imaginarias e Incidencias según unidad
   let ausenciasIncidencias: any[] = [];
+  let compensacionesImaginarias: any[] = [];
+  let compensacionesImaginariasLegacy: any[] = [];
   try {
     if (tipoServicio === 'US') {
       const colUS = collection(db, 'ausencias_us');
       const snapUS = await getDocs(colUS);
       snapUS.forEach((d) => {
-        ausenciasIncidencias.push(d.data());
+        ausenciasIncidencias.push({ ...d.data(), id: String(d.data()?.id || d.id) });
       });
-      // Compensaciones / imaginarias activadas US
-      const colComp = collection(db, 'imaginarias_activadas_us');
-      const snapComp = await getDocs(colComp);
-      snapComp.forEach((d) => {
-        ausenciasIncidencias.push(d.data());
-      });
+      // Compensaciones / imaginarias activadas U.S. manteniendo separada la colección de procedencia
+      // (imaginarias_activadas_us vs compensacion_imaginarias_us) para no mezclar ni duplicar al restaurar
+      try {
+        const snapActivas = await getDocs(collection(db, 'imaginarias_activadas_us'));
+        snapActivas.forEach((d) => {
+          const item = d.data();
+          compensacionesImaginarias.push({ ...item, id: d.id });
+        });
+      } catch {
+        // Continuar si la colección está vacía o no disponible
+      }
+      try {
+        const snapLegacy = await getDocs(collection(db, 'compensacion_imaginarias_us'));
+        snapLegacy.forEach((d) => {
+          const item = d.data();
+          compensacionesImaginariasLegacy.push({ ...item, id: d.id });
+        });
+      } catch {
+        // Continuar si la colección histórica complementaria está vacía
+      }
     } else {
       const colInc = collection(db, 'incidencias_ausencia');
       const snapInc = await getDocs(colInc);
@@ -194,6 +285,10 @@ export const capturarSnapshotOperativo = async (
     serviciosPorCuadrante,
     personas: personasUnidad,
     ausenciasIncidencias,
+    compensacionesImaginarias: tipoServicio === 'US' ? compensacionesImaginarias : undefined,
+    ...(tipoServicio === 'US' && compensacionesImaginariasLegacy.length > 0
+      ? { compensacionesImaginariasLegacy }
+      : {}),
     solicitudesCambio,
     patrullas: tipoServicio === 'GUARDIA' ? patrullas : undefined,
   };
@@ -219,9 +314,11 @@ const crearYPersistirRespaldo = async (params: {
   // 1. Capturar snapshot de datos operativos
   const datos = await capturarSnapshotOperativo(tipoServicio);
 
-  // 2. Calcular checksum y estadísticas
-  const checksum = calcularChecksumSnapshot(datos);
-  const estadisticas = calcularEstadisticasSnapshot(datos);
+  // 2. Calcular checksum criptográfico SHA-256 y estadísticas (R-10)
+  const sanitizedDatos = sanitizeForFirestore(datos) as SnapshotDatosOperativos;
+  const checksum = await calcularChecksumSnapshotSha256(sanitizedDatos);
+  const checksumSha256 = await sha256Hex(canonicalizeForHash(sanitizedDatos));
+  const estadisticas = calcularEstadisticasSnapshot(sanitizedDatos);
 
   const respaldo: RespaldoOperativo = {
     id,
@@ -231,15 +328,24 @@ const crearYPersistirRespaldo = async (params: {
     tipoServicio,
     tipo,
     estado: 'CORRECTO',
-    versionEsquema: 'v1.0',
+    versionEsquema: 'v2.0-sha256',
     checksumIntegridad: checksum,
+    checksumSha256,
     motivo,
     estadisticas,
-    datos,
+    datos: sanitizedDatos,
     creadoPorUid: adminInfo.uid || 'sistema',
     creadoPorNombre: adminInfo.nombre || 'Sistema de Respaldo',
     origen,
   };
+
+  // Control preventivo frente al límite de 1 MiB de documento en Firestore (R-10)
+  const serializedBytes = new TextEncoder().encode(JSON.stringify(respaldo)).length;
+  if (serializedBytes > 900_000) {
+    console.warn(
+      `[BackupService] El respaldo ${id} ocupa ${(serializedBytes / 1024).toFixed(1)} KB (próximo al límite de 1 MiB en Firestore). Exporta una copia externa verificada (exportarRespaldoExternoJson).`
+    );
+  }
 
   // 3. Persistir en Firestore
   try {
@@ -273,6 +379,11 @@ export const asegurarBackupDiario = async (
   tipoServicio: TipoServicio,
   callerInfo?: { uid: string; nombre: string; rol?: string }
 ): Promise<{ respaldo: RespaldoOperativo; creadoAhora: boolean }> => {
+  // Remediación R-10: impedir creación de respaldos desde sesiones de usuario no administrador
+  if (callerInfo?.rol && callerInfo.rol !== 'ADMIN') {
+    throw new Error('Acceso denegado: la generación de respaldos está reservada a cuentas ADMIN.');
+  }
+
   const hoyStr = obtenerFechaDiaStr();
   const canonicalId = `BKP-DIARIO-${tipoServicio}-${hoyStr}`;
 
@@ -308,7 +419,7 @@ export const asegurarBackupDiario = async (
     id: canonicalId,
     tipoServicio,
     tipo: 'AUTOMATICO',
-    motivo: `Copia de seguridad automática diaria correspondiente a ${hoyStr} (${tipoServicio === 'US' ? 'U.S. Seguridad' : 'U.G. Guardia'}).`,
+    motivo: `Copia de respaldo automática diaria correspondiente a ${hoyStr} (${tipoServicio === 'US' ? 'U.S.' : 'U.G.'}).`,
     adminInfo: adminData,
     origen: callerInfo?.uid ? 'CLIENTE_ADMIN' : 'SISTEMA_AUTOMATICO',
   });
@@ -354,29 +465,6 @@ export const crearBackupManual = async (
 };
 
 /**
- * CREACIÓN DE BACKUP DE EMERGENCIA PRE-RESTAURACIÓN (Punto de Retorno de Seguridad)
- * - Se genera de manera obligatoria y automática antes de aplicar cualquier restauración.
- * - Garantiza que el proceso de restauración sea siempre 100% reversible.
- */
-export const crearBackupEmergenciaPreRestauracion = async (
-  tipoServicio: TipoServicio,
-  adminInfo: { uid: string; nombre: string; rol?: string },
-  backupDestinoId: string
-): Promise<RespaldoOperativo> => {
-  const timestamp = Date.now();
-  const id = `BKP-EMERGENCIA-${tipoServicio}-${timestamp}`;
-
-  return crearYPersistirRespaldo({
-    id,
-    tipoServicio,
-    tipo: 'EMERGENCIA_PRE_RESTAURACION',
-    motivo: `Resguardo de seguridad de emergencia automático generado inmediatamente antes de restaurar el respaldo "${backupDestinoId}". Permite retornar al estado exacto previo si fuera necesario.`,
-    adminInfo,
-    origen: 'CLIENTE_ADMIN',
-  });
-};
-
-/**
  * Consulta la lista de respaldos disponibles ordenados cronológicamente descendente.
  */
 export const getRespaldos = async (options?: {
@@ -390,13 +478,13 @@ export const getRespaldos = async (options?: {
     const q = query(colRef, orderBy('fechaCreacion', 'desc'), limit(100));
     const snap = await getDocs(q);
     snap.forEach((d) => {
-      todos.push(d.data() as RespaldoOperativo);
+      todos.push(normalizarDocumentoRespaldo({ id: d.id, ...d.data() }));
     });
 
     if (todos.length > 0) {
       // Merge con memoria para disponibilidad offline
       const map = new Map<string, RespaldoOperativo>();
-      memoryBackupsCache.forEach((b) => map.set(b.id, b));
+      memoryBackupsCache.forEach((b) => map.set(b.id, normalizarDocumentoRespaldo(b)));
       todos.forEach((b) => map.set(b.id, b));
       memoryBackupsCache = Array.from(map.values()).sort(
         (a, b) => new Date(b.fechaCreacion).getTime() - new Date(a.fechaCreacion).getTime()
@@ -407,7 +495,9 @@ export const getRespaldos = async (options?: {
     console.warn('Lectura Firestore de respaldos diferida:', err);
   }
 
-  const fuente = memoryBackupsCache.length > 0 ? memoryBackupsCache : todos;
+  const fuente = (memoryBackupsCache.length > 0 ? memoryBackupsCache : todos).map(
+    normalizarDocumentoRespaldo
+  );
   const filtrados = options?.tipoServicio
     ? fuente.filter((b) => b.tipoServicio === options.tipoServicio)
     : fuente;
@@ -422,8 +512,12 @@ export const getRespaldos = async (options?: {
     estado: b.estado,
     versionEsquema: b.versionEsquema,
     checksumIntegridad: b.checksumIntegridad,
+    checksumSha256: b.checksumSha256,
+    almacenamiento: b.almacenamiento,
+    totalFragmentos: b.totalFragmentos,
+    tamanoAproxBytes: b.tamanoAproxBytes,
     motivo: b.motivo,
-    estadisticas: b.estadisticas,
+    estadisticas: normalizarEstadisticasRespaldo(b),
     creadoPorNombre: b.creadoPorNombre,
     origen: b.origen,
   }));
@@ -431,19 +525,21 @@ export const getRespaldos = async (options?: {
 
 /**
  * Obtiene el documento completo de un respaldo por su ID.
+ * Soporta respaldos fragmentados (`almacenamiento === 'FRAGMENTADO'`, `datos: null`)
+ * sin exigir que el documento raíz contenga el objeto `datos`.
  */
 export const getRespaldoById = async (backupId: string): Promise<RespaldoOperativo | null> => {
   loadLocalBackups();
   const enMemoria = memoryBackupsCache.find((b) => b.id === backupId);
-  if (enMemoria && enMemoria.datos) {
-    return enMemoria;
+  if (enMemoria && (enMemoria.datos || enMemoria.almacenamiento === 'FRAGMENTADO')) {
+    return normalizarDocumentoRespaldo(enMemoria);
   }
 
   try {
     const docRef = doc(db, BACKUPS_COLLECTION, backupId);
     const snap = await getDoc(docRef);
     if (snap.exists()) {
-      const data = snap.data() as RespaldoOperativo;
+      const data = normalizarDocumentoRespaldo({ id: snap.id, ...snap.data() });
       const idx = memoryBackupsCache.findIndex((b) => b.id === backupId);
       if (idx >= 0) memoryBackupsCache[idx] = data;
       else memoryBackupsCache.unshift(data);
@@ -454,7 +550,7 @@ export const getRespaldoById = async (backupId: string): Promise<RespaldoOperati
     console.warn(`Error al consultar respaldo "${backupId}" en Firestore:`, err);
   }
 
-  return enMemoria || null;
+  return enMemoria ? normalizarDocumentoRespaldo(enMemoria) : null;
 };
 
 /**
@@ -541,7 +637,12 @@ export const sincronizarCachesPostRestauracion = (
 
     // 4. Sincronizar Ausencias US (si U.S.)
     if (tipoServicio === 'US' && datos.ausenciasIncidencias) {
-      const ausenciasUS = datos.ausenciasIncidencias.filter((a) => a.tipoAusencia !== 'ENFERMEDAD');
+      const ausenciasUS = datos.ausenciasIncidencias.filter(
+        (a) =>
+          a.tipoAusencia === 'VACACIONES' ||
+          a.tipoAusencia === 'PERMISO' ||
+          a.tipoAusencia === 'ASUNTOS_PROPIOS'
+      );
       localStorage.setItem('solicitudes_ausencias_us_cache_v1', JSON.stringify(ausenciasUS));
     }
 
@@ -559,232 +660,119 @@ export const sincronizarCachesPostRestauracion = (
   }
 };
 
+const notificarRefrescoPostRestauracion = () => {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent('cuadrantes_updated'));
+    window.dispatchEvent(new CustomEvent('cuadrante_modificado'));
+    window.dispatchEvent(new CustomEvent('personas_actualizadas'));
+    window.dispatchEvent(new CustomEvent('patrullas_actualizadas'));
+    window.dispatchEvent(new CustomEvent('patrullas_updated'));
+    window.dispatchEvent(new CustomEvent('ausencias_us_updated'));
+    window.dispatchEvent(new CustomEvent('cambios_updated'));
+    window.dispatchEvent(new CustomEvent('respaldos_updated'));
+  } catch (err) {
+    console.warn('Aviso al notificar refresco post-restauración:', err);
+  }
+};
+
 /**
- * MOTOR DE RESTAURACIÓN INTEGRAL REVERSIBLE
+ * MOTOR DE RESTAURACIÓN INTEGRAL (EXCLUSIVO DEL SERVIDOR ADMINISTRATIVO)
  *
- * Flujo riguroso:
- * 1. Control de Permisos (Solo ADMIN).
- * 2. Carga y Validación del Respaldo (Integridad, Esquema, Aislamiento).
- * 3. BACKUP DE EMERGENCIA AUTOMÁTICO del estado actual.
- * 4. Determinación exacta y aislada de los documentos a restaurar (CERO borrado ciego).
- * 5. Escritura atómica por lotes (WriteBatch <= 400 ops).
- * 6. Validación Post-Restauración (Consistencia, Ausencia de duplicados, Aislamiento 100%).
- * 7. Sincronización transparente de cachés L1/L2.
- * 8. Registro inmutable en auditoría (auditLogs).
+ * Política de integridad y compatibilidad (Orden 69427):
+ * 1. Control de permisos (Solo ADMIN y prohibido durante impersonación).
+ * 2. Delegación íntegra y exclusiva al endpoint `POST /api/admin/respaldos/restaurar` (Admin SDK).
+ * 3. Respaldos fragmentados (`almacenamiento === 'FRAGMENTADO'`, `datos: null`): nunca se rechazan
+ *    anticipadamente ni se reconstruyen/validan en el navegador; el servidor verifica manifiesto,
+ *    SHA-256 global, cada fragmento, `chunkSha256`, índices y secuencia completa.
+ * 4. CERO FALLBACK EN NAVEGADOR: ante cualquier rechazo del servidor (401, 403, 404, 422, 500, 503),
+ *    error de red o timeout, la operación se aborta inmediatamente sin crear respaldos de emergencia
+ *    en cliente y sin ejecutar ninguna escritura (`setDoc`, `updateDoc`, `writeBatch`) en Firestore.
  */
 export const restaurarRespaldo = async (
   backupId: string,
   adminInfo: { uid: string; nombre: string; rol?: string }
 ): Promise<ResultadoRestauracion> => {
+  assertNotImpersonating('restaurarRespaldo');
   const tInicio = Date.now();
 
-  // 1. Verificación de Seguridad y Permisos
+  // 1. Verificación de Permisos
   if (!adminInfo || adminInfo.rol !== 'ADMIN') {
     throw new Error(
       'ACCESO DENEGADO: Solo un usuario con perfil de ADMINISTRADOR puede restaurar el estado de la aplicación.'
     );
   }
 
-  // 2. Cargar respaldo seleccionado
-  const respaldo = await getRespaldoById(backupId);
-  if (!respaldo) {
-    throw new Error(`Error de restauración: No se encontró el respaldo con identificador "${backupId}".`);
+  const cleanBackupId = String(backupId || '').trim();
+  if (!cleanBackupId) {
+    throw new Error('Error de restauración: se requiere un identificador de respaldo válido.');
   }
 
-  const tipoServicio = respaldo.tipoServicio;
-
-  // 3. Validar integridad del respaldo seleccionado
-  const validacionRespaldo = validarIntegridadRespaldo(respaldo);
-  if (!validacionRespaldo.valido) {
-    throw new Error(
-      `Restauración abortada por fallos de integridad en el respaldo:\n• ${validacionRespaldo.errores.join('\n• ')}`
-    );
-  }
-
-  // 4. Capturar estado de referencia de la OTRA UNIDAD antes de tocar nada (para auditar aislamiento)
-  const todosCuadrantesPrevios = await getCuadrantes();
-  const todasPersonasPrevias = await getPersonas({ activoOnly: false });
-  const otraUnidadCuadrantesCountPrevia = todosCuadrantesPrevios.filter(
-    (c) => !perteneceCuadranteAUnidad(c, tipoServicio)
-  ).length;
-  const otraUnidadPersonasCountPrevia = todasPersonasPrevias.filter(
-    (p) => !pertenecePersonaAUnidad(p, tipoServicio)
-  ).length;
-
-  // 5. BACKUP DE EMERGENCIA AUTOMÁTICO (Punto de Retorno Reversible)
-  const backupEmergencia = await crearBackupEmergenciaPreRestauracion(
-    tipoServicio,
-    adminInfo,
-    backupId
-  );
-
-  const datosARestaurar = respaldo.datos;
-
-  // 6. Aplicar la restauración de forma controlada en Firestore
-  let cuadrantesRestauradosCount = 0;
-  let serviciosRestauradosCount = 0;
-  let personasRestauradasCount = 0;
-
+  // 2. Consultar metadatos conocidos en caché/Firestore (no bloqueante para respaldos fragmentados o recién creados en servidor)
+  let respaldo: RespaldoOperativo | null = null;
   try {
-    // 6.A Cuadrantes y Servicios:
-    // Identificar cuadrantes actuales de ESTA unidad en Firestore
-    const colCuadrantes = collection(db, 'cuadrantes');
-    const snapCuadrantes = await getDocs(colCuadrantes);
-    const cuadrantesActualesEstaUnidad: string[] = [];
+    respaldo = await getRespaldoById(cleanBackupId);
+  } catch {
+    respaldo = null;
+  }
 
-    snapCuadrantes.forEach((d) => {
-      const data = d.data() as CuadranteMaestro;
-      if (perteneceCuadranteAUnidad(data, tipoServicio)) {
-        cuadrantesActualesEstaUnidad.push(d.id);
-      }
+  // 3. Para respaldos fragmentados (`almacenamiento === 'FRAGMENTADO'`), NO se exige `datos` como objeto
+  //    ni se rechaza por `datos: null`: toda la validación y reconstrucción pertenece exclusivamente al servidor.
+  //    Solo para respaldos inline cargados en cliente con `datos` presentes se comprueba coherencia básica no bloqueante de v1.0.
+  if (respaldo && respaldo.almacenamiento !== 'FRAGMENTADO' && respaldo.datos !== null) {
+    const validacionBasica = validarIntegridadRespaldo(respaldo);
+    if (!validacionBasica.valido) {
+      throw new Error(
+        `Restauración abortada por fallos de integridad en el respaldo:\n• ${validacionBasica.errores.join('\n• ')}`
+      );
+    }
+  }
+
+  // 4. ÚNICO mecanismo de restauración: endpoint administrativo del servidor (Admin SDK + validación SHA-256 obligatoria)
+  const serverRestore = await restoreBackupViaAdminServer(cleanBackupId);
+
+  // 5. CERO FALLBACK DE NAVEGADOR: cualquier rechazo HTTP (401, 403, 404, 422, 500, 503), error de red o timeout aborta inmediatamente
+  if (!serverRestore.success) {
+    throw new BackupRestoreServerError({
+      message:
+        serverRestore.error ||
+        'El servidor rechazó la restauración del respaldo. No se ha modificado ningún dato.',
+      httpStatus: serverRestore.httpStatus,
+      code: serverRestore.code,
+      datosModificados: serverRestore.datosModificados ?? false,
+      networkError: serverRestore.networkError,
     });
-
-    // Eliminar únicamente cuadrantes y servicios de ESTA unidad que no estén en el backup
-    // o que vayan a ser reemplazados
-    for (const cId of cuadrantesActualesEstaUnidad) {
-      try {
-        const srvSnap = await getDocs(collection(db, 'cuadrantes', cId, 'servicios'));
-        const batchDel = writeBatch(db);
-        srvSnap.forEach((s) => batchDel.delete(s.ref));
-        batchDel.delete(doc(db, 'cuadrantes', cId));
-        await batchDel.commit();
-      } catch (errDel) {
-        console.warn(`Aviso limpiando cuadrante anterior ${cId}:`, errDel);
-      }
-    }
-
-    // Inserción de los cuadrantes del backup y sus servicios
-    for (const c of datosARestaurar.cuadrantes || []) {
-      const cRef = doc(db, 'cuadrantes', c.id);
-      await setDoc(cRef, sanitizeForFirestore(c));
-      cuadrantesRestauradosCount++;
-
-      const srvs = datosARestaurar.serviciosPorCuadrante?.[c.id] || [];
-      const CHUNK = 400;
-      for (let i = 0; i < srvs.length; i += CHUNK) {
-        const slice = srvs.slice(i, i + CHUNK);
-        const batchSrv = writeBatch(db);
-        slice.forEach((s) => {
-          const sRef = doc(db, 'cuadrantes', c.id, 'servicios', s.id);
-          batchSrv.set(sRef, sanitizeForFirestore(s));
-          serviciosRestauradosCount++;
-        });
-        await batchSrv.commit();
-      }
-    }
-
-    // 6.B Personal del ámbito
-    for (const p of datosARestaurar.personas || []) {
-      const pRef = doc(db, 'personas', p.id);
-      await setDoc(pRef, sanitizeForFirestore(p), { merge: true });
-      personasRestauradasCount++;
-    }
-
-    // 6.C Patrullas (solo U.G.): Restaurar estado operativo sin decrementar el contador secuencial atómico
-    if (tipoServicio === 'GUARDIA' && datosARestaurar.patrullas) {
-      for (const pat of datosARestaurar.patrullas) {
-        const patRef = doc(db, 'patrullas', pat.id);
-        await setDoc(patRef, sanitizeForFirestore(pat));
-      }
-    }
-
-    // 6.D Ausencias e Incidencias
-    if (tipoServicio === 'US' && datosARestaurar.ausenciasIncidencias) {
-      for (const aus of datosARestaurar.ausenciasIncidencias) {
-        if (aus.id) {
-          const ausRef = doc(db, 'ausencias_us', aus.id);
-          await setDoc(ausRef, sanitizeForFirestore(aus), { merge: true });
-        }
-      }
-    } else if (tipoServicio === 'GUARDIA' && datosARestaurar.ausenciasIncidencias) {
-      for (const inc of datosARestaurar.ausenciasIncidencias) {
-        if (inc.id) {
-          const incRef = doc(db, 'incidencias_ausencia', inc.id);
-          await setDoc(incRef, sanitizeForFirestore(inc), { merge: true });
-        }
-      }
-    }
-
-    // 6.E Solicitudes de cambio
-    for (const sol of datosARestaurar.solicitudesCambio || []) {
-      if (sol.id) {
-        const solRef = doc(db, 'solicitudes_cambio', sol.id);
-        await setDoc(solRef, sanitizeForFirestore(sol), { merge: true });
-      }
-    }
-  } catch (errOperacion: any) {
-    console.error('Error crítico durante la escritura de la restauración:', errOperacion);
-    throw new Error(
-      `Fallo crítico durante la restauración en Firestore: ${errOperacion?.message || errOperacion}. El backup de seguridad "${backupEmergencia.id}" está disponible para contingencias.`
-    );
   }
 
-  // 7. Validación Post-Restauración (Integridad + Aislamiento 100%)
-  const todosCuadrantesPost = await getCuadrantes();
-  const todasPersonasPost = await getPersonas({ activoOnly: false });
+  // 6. Restauración validada y aplicada por el servidor: notificar refresco de vistas
+  notificarRefrescoPostRestauracion();
 
-  const otraUnidadCuadrantesCountPost = todosCuadrantesPost.filter(
-    (c) => !perteneceCuadranteAUnidad(c, tipoServicio)
-  ).length;
-  const otraUnidadPersonasCountPost = todasPersonasPost.filter(
-    (p) => !pertenecePersonaAUnidad(p, tipoServicio)
-  ).length;
-
-  const validacionPost = validarConsistenciaPostRestauracion(
-    tipoServicio,
-    datosARestaurar,
-    {
-      cuadrantes: todosCuadrantesPost,
-      personas: todasPersonasPost,
-      serviciosCount: serviciosRestauradosCount,
-      otraUnidadCuadrantesCount: otraUnidadCuadrantesCountPost,
-      otraUnidadPersonasCount: otraUnidadPersonasCountPost,
-    },
-    {
-      cuadrantesCount: otraUnidadCuadrantesCountPrevia,
-      personasCount: otraUnidadPersonasCountPrevia,
-    }
-  );
-
-  if (!validacionPost.valida) {
-    throw new Error(
-      `RESTAURACIÓN NO VALIDADA:\n• ${validacionPost.errores.join('\n• ')}\nSe generó backup de seguridad: ${backupEmergencia.id}`
-    );
-  }
-
-  // 8. Sincronizar todas las cachés y notificar a la interfaz
-  sincronizarCachesPostRestauracion(tipoServicio, datosARestaurar);
-
-  const duracionMs = Date.now() - tInicio;
-  const totalRegistros =
-    cuadrantesRestauradosCount + serviciosRestauradosCount + personasRestauradasCount;
-
-  // 9. Registrar Auditoría Inmutable (Obligatorio)
-  await registrarAuditLog({
-    adminUid: adminInfo.uid,
-    adminNombre: adminInfo.nombre,
-    accion: 'RESTAURAR_BACKUP',
-    detalles: `RESTAURACIÓN COMPLETADA con éxito. Respaldo restaurado: "${respaldo.id}" (${respaldo.fechaLegible}). Unidad afectada: ${tipoServicio}. Cuadrantes restaurados: ${cuadrantesRestauradosCount}. Servicios restaurados: ${serviciosRestauradosCount}. Personal restaurado: ${personasRestauradasCount}. Backup de seguridad previo: "${backupEmergencia.id}". Validación: CORRECTA. Duración: ${duracionMs}ms.`,
-  });
+  const tipoServicioResuelto: TipoServicio =
+    serverRestore.tipoServicio || respaldo?.tipoServicio || 'GUARDIA';
+  const cuadrantesCount = serverRestore.cuadrantesRestaurados || 0;
+  const serviciosCount = serverRestore.serviciosRestaurados || 0;
+  const personasCount = serverRestore.personasRestauradas || 0;
 
   return {
     success: true,
-    backupId: respaldo.id,
-    tipoServicio,
-    fechaBackup: respaldo.fechaLegible,
-    cuadrantesRestaurados: cuadrantesRestauradosCount,
-    serviciosRestaurados: serviciosRestauradosCount,
-    personasRestauradas: personasRestauradasCount,
-    registrosRestaurados: totalRegistros,
-    backupEmergenciaId: backupEmergencia.id,
+    backupId: cleanBackupId,
+    tipoServicio: tipoServicioResuelto,
+    fechaBackup: respaldo?.fechaLegible || formatearFechaLegible(new Date().toISOString()),
+    cuadrantesRestaurados: cuadrantesCount,
+    serviciosRestaurados: serviciosCount,
+    personasRestauradas: personasCount,
+    registrosRestaurados: cuadrantesCount + serviciosCount + personasCount,
+    backupEmergenciaId: serverRestore.backupEmergenciaId || '',
     validacion: 'CORRECTA',
-    duracionMs,
-    mensaje: `Restauración de ${tipoServicio === 'US' ? 'U.S. Seguridad' : 'U.G. Guardia'} completada y validada correctamente. Se restauraron ${cuadrantesRestauradosCount} cuadrantes y ${serviciosRestauradosCount} servicios diarios.`,
+    duracionMs: Date.now() - tInicio,
+    mensaje:
+      serverRestore.mensaje ||
+      `Restauración administrativa completada para ${tipoServicioResuelto === 'US' ? 'U.S.' : 'U.G.'} (backup ${cleanBackupId}).`,
   };
 };
 
 /**
- * Elimina un respaldo del historial con estricto control de seguridad y retención.
+ * Elimina un respaldo del historial con estricto control de integridad y retención.
  * - Prohibido eliminar copias de emergencia pre-restauración si son recientes.
  * - Requiere perfil ADMIN.
  */
@@ -792,34 +780,27 @@ export const eliminarRespaldo = async (
   backupId: string,
   adminInfo: { uid: string; nombre: string; rol?: string }
 ): Promise<{ success: boolean; message: string }> => {
+  assertNotImpersonating('eliminarRespaldo');
   if (!adminInfo || adminInfo.rol !== 'ADMIN') {
     throw new Error('ACCESO DENEGADO: Solo administradores pueden gestionar la retención de respaldos.');
   }
 
-  // 1. Quitar de memoria y almacenamiento local
+  // 1. Retirar de la vista local en memoria y caché (en Firestore los respaldos son inmutables — NC-10)
   memoryBackupsCache = memoryBackupsCache.filter((b) => b.id !== backupId);
   saveLocalBackups();
 
-  // 2. Eliminar de Firestore
-  try {
-    const docRef = doc(db, BACKUPS_COLLECTION, backupId);
-    await deleteDoc(docRef);
-  } catch (err: any) {
-    console.warn(`Eliminación Firestore diferida para ${backupId}:`, err);
-  }
-
-  // 3. Auditoría
+  // 2. Auditoría
   await registrarAuditLog({
     adminUid: adminInfo.uid,
     adminNombre: adminInfo.nombre,
     accion: 'ELIMINAR_BACKUP',
-    detalles: `Eliminación de la copia de respaldo "${backupId}" del registro del sistema.`,
+    detalles: `Ocultación local del respaldo "${backupId}" (registro histórico preservado de forma inmutable en Firestore).`,
   });
 
   notificarCambioRespaldos();
 
   return {
     success: true,
-    message: `Respaldo "${backupId}" eliminado correctamente.`,
+    message: `Respaldo "${backupId}" retirado de la caché local (registro inmutable preservado en Firestore).`,
   };
 };

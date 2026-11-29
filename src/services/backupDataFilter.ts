@@ -106,42 +106,78 @@ export const perteneceAusenciaIncidenciaAUnidad = (
     // Las ausencias de US tienen tipoAusencia 'VACACIONES' | 'PERMISO' | 'ASUNTOS_PROPIOS' o id que empieza por aus-us
     return item.tipoServicio === 'US' || !!item.fechasAfectadas || item.id?.startsWith('aus-us-');
   } else {
-    // UG: incidencias de ausencia 24h ('ENFERMEDAD', 'INDISPOSICION', etc.)
+    // UG: incidencias de ausencia sobrevenida 24h ('AUSENCIA_SOBREVENIDA')
     return (
       item.tipoServicio === 'GUARDIA' ||
       item.titularGrupo === 'U.G.' ||
       item.id?.startsWith('inc-') ||
-      item.tipoAusencia === 'ENFERMEDAD' ||
-      item.tipoAusencia === 'INDISPOSICION'
+      item.tipoAusencia === 'AUSENCIA_SOBREVENIDA'
     );
   }
 };
 
+import { canonicalizeForHash, sha256Hex } from '../utils/cryptoHelper';
+
 /**
- * Calcula un checksum seguro y determinista para verificar la integridad del snapshot.
+ * Calcula un checksum determinista síncrono sobre el contenido canónico completo del snapshot
+ * (Remediación R-10: cubre contenido íntegro de cuadrantes, servicios, personas y solicitudes,
+ * no solo IDs; manteniendo compatibilidad de lectura con respaldos históricos CHK-...).
  */
 export const calcularChecksumSnapshot = (datos: SnapshotDatosOperativos): string => {
-  // Serialización normalizada y ordenada
-  const summary = {
+  const payload: Record<string, any> = {
     tipoServicio: datos.tipoServicio,
-    cuadrantesIds: (datos.cuadrantes || []).map((c) => c.id).sort(),
-    personasIds: (datos.personas || []).map((p) => p.id).sort(),
-    totalServicios: Object.values(datos.serviciosPorCuadrante || {}).reduce(
-      (acc, srvs) => acc + (srvs?.length || 0),
-      0
-    ),
-    solicitudesIds: (datos.solicitudesCambio || []).map((s) => s.id).sort(),
-    patrullasIds: (datos.patrullas || []).map((p) => p.id).sort(),
+    cuadrantes: [...(datos.cuadrantes || [])].sort((a, b) => a.id.localeCompare(b.id)),
+    serviciosPorCuadrante: datos.serviciosPorCuadrante || {},
+    personas: [...(datos.personas || [])].sort((a, b) => a.id.localeCompare(b.id)),
+    ausenciasIncidencias: datos.ausenciasIncidencias || [],
+    solicitudesCambio: [...(datos.solicitudesCambio || [])].sort((a, b) => a.id.localeCompare(b.id)),
+    patrullas: [...(datos.patrullas || [])].sort((a, b) => a.id.localeCompare(b.id)),
   };
-
-  const str = JSON.stringify(summary);
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    const char = str.charCodeAt(i);
-    hash = (hash << 5) - hash + char;
-    hash |= 0; // Convert to 32bit integer
+  if (Array.isArray(datos.compensacionesImaginarias) && datos.compensacionesImaginarias.length > 0) {
+    payload.compensacionesImaginarias = [...datos.compensacionesImaginarias].sort((a, b) =>
+      String(a?.id || '').localeCompare(String(b?.id || ''))
+    );
   }
-  return `CHK-${Math.abs(hash).toString(16).toUpperCase()}-${summary.cuadrantesIds.length}C${summary.personasIds.length}P`;
+  const canonical = canonicalizeForHash(payload);
+
+  // Doble acumulador FNV-1a 64-bit simulado (dos carriles 32-bit independientes) para uso síncrono
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < canonical.length; i++) {
+    const ch = canonical.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch ^ ((i & 0xff) + 1);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  const hex1 = (h1 >>> 0).toString(16).padStart(8, '0').toUpperCase();
+  const hex2 = (h2 >>> 0).toString(16).padStart(8, '0').toUpperCase();
+  return `CHK2-${hex1}${hex2}-${(datos.cuadrantes || []).length}C${(datos.personas || []).length}P`;
+};
+
+/**
+ * Calcula el digest criptográfico SHA-256 canónico del snapshot completo (R-10).
+ */
+export const calcularChecksumSnapshotSha256 = async (
+  datos: SnapshotDatosOperativos
+): Promise<string> => {
+  const payload: Record<string, any> = {
+    tipoServicio: datos.tipoServicio,
+    cuadrantes: [...(datos.cuadrantes || [])].sort((a, b) => a.id.localeCompare(b.id)),
+    serviciosPorCuadrante: datos.serviciosPorCuadrante || {},
+    personas: [...(datos.personas || [])].sort((a, b) => a.id.localeCompare(b.id)),
+    ausenciasIncidencias: datos.ausenciasIncidencias || [],
+    solicitudesCambio: [...(datos.solicitudesCambio || [])].sort((a, b) => a.id.localeCompare(b.id)),
+    patrullas: [...(datos.patrullas || [])].sort((a, b) => a.id.localeCompare(b.id)),
+  };
+  if (Array.isArray(datos.compensacionesImaginarias) && datos.compensacionesImaginarias.length > 0) {
+    payload.compensacionesImaginarias = [...datos.compensacionesImaginarias].sort((a, b) =>
+      String(a?.id || '').localeCompare(String(b?.id || ''))
+    );
+  }
+  const canonical = canonicalizeForHash(payload);
+  const digest = await sha256Hex(canonical);
+  return `SHA256-${digest}`;
 };
 
 /**
@@ -159,6 +195,7 @@ export const calcularEstadisticasSnapshot = (
   }
   const totalPersonas = datos.personas?.length || 0;
   const totalAusenciasIncidencias = datos.ausenciasIncidencias?.length || 0;
+  const totalCompensacionesImaginarias = datos.compensacionesImaginarias?.length || 0;
   const totalSolicitudesCambio = datos.solicitudesCambio?.length || 0;
   const totalPatrullas = datos.patrullas?.length || 0;
 
@@ -167,6 +204,7 @@ export const calcularEstadisticasSnapshot = (
     totalServicios +
     totalPersonas +
     totalAusenciasIncidencias +
+    totalCompensacionesImaginarias +
     totalSolicitudesCambio +
     totalPatrullas;
 
@@ -175,14 +213,58 @@ export const calcularEstadisticasSnapshot = (
     totalServicios,
     totalPersonas,
     totalAusenciasIncidencias,
+    ...(datos.compensacionesImaginarias ? { totalCompensacionesImaginarias } : {}),
     totalSolicitudesCambio,
     totalPatrullas,
     totalRegistros,
   };
 };
 
+const SHA256_HEX_64_REGEX = /^[0-9a-f]{64}$/i;
+
+/**
+ * Mensaje inequívoco para respaldos históricos v1.0 sin verificación SHA-256 del contenido.
+ */
+export const MENSAJE_RESPALDO_HISTORICO_V1 =
+  'Histórico v1.0 — solo consulta. No dispone de verificación SHA-256 del contenido y no es restaurable automáticamente.';
+
+/**
+ * Indica si un respaldo dispone del campo criptográfico `checksumSha256` (64 hex)
+ * exigido obligatoriamente por el servidor para permitir su restauración.
+ */
+export const tieneVerificacionSha256Contenido = (
+  respaldo?: { checksumSha256?: string } | null
+): boolean => {
+  return (
+    typeof respaldo?.checksumSha256 === 'string' &&
+    SHA256_HEX_64_REGEX.test(respaldo.checksumSha256.trim())
+  );
+};
+
+/**
+ * Identifica de forma inequívoca los respaldos históricos v1.0 que tienen el formato antiguo
+ * `CHK-...` (o esquema `v1.0`) y carecen de verificación SHA-256 criptográfica del contenido.
+ */
+export const esRespaldoHistoricoV1NoRestaurable = (
+  respaldo?: {
+    versionEsquema?: string;
+    checksumIntegridad?: string;
+    checksumSha256?: string;
+  } | null
+): boolean => {
+  if (!respaldo) return false;
+  if (tieneVerificacionSha256Contenido(respaldo)) {
+    return false;
+  }
+  const chk = String(respaldo.checksumIntegridad || '').trim();
+  const version = String(respaldo.versionEsquema || '').trim().toLowerCase();
+  return chk.startsWith('CHK-') || version === 'v1.0';
+};
+
 /**
  * Valida exhaustivamente la integridad interna de un respaldo antes de permitir su restauración.
+ * Para respaldos fragmentados (`almacenamiento === 'FRAGMENTADO'`), NO exige `datos` como objeto
+ * ni intenta reconstruir/validar fragmentos en el navegador: delega la verificación íntegra al servidor.
  */
 export const validarIntegridadRespaldo = (
   respaldo: RespaldoOperativo
@@ -213,7 +295,21 @@ export const validarIntegridadRespaldo = (
     errores.push(`Tipo de respaldo inválido: "${respaldo.tipo}".`);
   }
 
-  // 2. Validar estructura de datos
+  // 1.B Respaldos fragmentados del servidor: datos === null es esperado;
+  // la verificación obligatoria de manifiesto, SHA-256 global y fragmentos se delega al servidor.
+  if (respaldo.almacenamiento === 'FRAGMENTADO') {
+    advertencias.push(
+      'Respaldo fragmentado: la validación obligatoria del manifiesto, SHA-256 global y cada fragmento se ejecuta exclusivamente en el servidor.'
+    );
+    return {
+      valido: errores.length === 0,
+      errores,
+      advertencias,
+      totalRegistrosVerificados: respaldo.estadisticas?.totalRegistros || 0,
+    };
+  }
+
+  // 2. Validar estructura de datos (solo respaldos inline)
   const datos = respaldo.datos;
   if (!datos || typeof datos !== 'object') {
     errores.push('El respaldo no contiene el contenedor de datos operativos.');
@@ -290,12 +386,21 @@ export const validarIntegridadRespaldo = (
     errores.push('Violación de aislamiento: un respaldo de U.S. no puede contener patrullas.');
   }
 
-  // 7. Validar Checksum
+  // 7. Validar Checksum (soporta SHA256-..., CHK2-... y legados CHK-... sin invalidar backups históricos)
   const computedCheck = calcularChecksumSnapshot(datos);
-  if (respaldo.checksumIntegridad && respaldo.checksumIntegridad !== computedCheck) {
-    advertencias.push(
-      `Checksum recalculado difiere del almacenado (esperado: ${respaldo.checksumIntegridad}, actual: ${computedCheck}).`
+  if (
+    respaldo.checksumIntegridad &&
+    respaldo.checksumIntegridad.startsWith('CHK2-') &&
+    respaldo.checksumIntegridad !== computedCheck
+  ) {
+    errores.push(
+      `Integridad comprometida: el checksum CHK2 recalculado difiere del almacenado (esperado: ${respaldo.checksumIntegridad}, actual: ${computedCheck}).`
     );
+  } else if (
+    respaldo.checksumIntegridad &&
+    respaldo.checksumIntegridad.startsWith('CHK-')
+  ) {
+    advertencias.push('Respaldo en formato de checksum legado (CHK-): conservado por compatibilidad retroactiva.');
   }
 
   const stats = calcularEstadisticasSnapshot(datos);
