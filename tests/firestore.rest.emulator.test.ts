@@ -413,7 +413,7 @@ async function main() {
         { Authorization: `Bearer ${admin1Token}` }
       );
       assert.equal(r.status, 200, `Esperado 200, obtenido ${r.status}: ${r.text}`);
-      assert.equal(r.json?.proteccionDatos?.aceptadoVigente, true);
+      assert.equal(r.json?.aceptadoVigente, true);
     });
 
     await step('ADMIN legacy: reintento idempotente de POST /api/proteccion-datos/aceptar', async () => {
@@ -501,6 +501,7 @@ async function main() {
         { Authorization: `Bearer ${ug1Token}` }
       );
       assert.equal(e.status, 200, `Estado UG falló: ${e.status} ${e.text}`);
+      assert.equal(e.json?.aceptadoVigente, true);
     });
 
     // 6. Usuario ordinario U.S. heredado sin alias inicial (ELEGIR_INICIAL -> aceptar Aviso v4)
