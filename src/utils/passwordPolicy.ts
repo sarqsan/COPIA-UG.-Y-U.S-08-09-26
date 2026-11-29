@@ -34,7 +34,7 @@ const normalizeComparable = (val: string): string =>
 
 export function validateStrongPassword(
   password: string,
-  context?: { username?: string; nombre?: string; apellido?: string }
+  context?: { username?: string; nombre?: string; apellido?: string; email?: string }
 ): PasswordValidationResult {
   const errors: string[] = [];
   const pwd = password || '';
@@ -79,7 +79,20 @@ export function validateStrongPassword(
     errors.push('La contraseña elegida es demasiado común o predecible.');
   }
 
-  // Bloquear patrones predecibles tipo <apellido>rol1 / <apellido>rol2 o igual al usuario
+  // Bloquear patrones predecibles tipo <apellido>rol1 / <apellido>rol2 o igual al usuario/correo
+  if (context?.email) {
+    const rawEmail = context.email.trim().toLowerCase();
+    const normEmail = normalizeComparable(rawEmail);
+    const localPart = normalizeComparable(rawEmail.split('@')[0] || '');
+    if (
+      pwd.trim().toLowerCase() === rawEmail ||
+      (normEmail.length >= 6 && normalizedPwd === normEmail) ||
+      (localPart.length >= 4 && normalizedPwd.includes(localPart))
+    ) {
+      errors.push('La contraseña no puede coincidir con tu correo electrónico ni contenerlo.');
+    }
+  }
+
   if (context?.username) {
     const normUser = normalizeComparable(context.username);
     if (normUser.length >= 4 && normalizedPwd.includes(normUser)) {

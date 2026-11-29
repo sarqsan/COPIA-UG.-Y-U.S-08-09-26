@@ -410,6 +410,87 @@ export async function loginViaServer(params: {
   }
 }
 
+export interface FirebasePasswordResetAdapter {
+  sendPasswordResetEmail: (email: string) => Promise<void>;
+}
+
+/**
+ * Envía el enlace oficial de restablecimiento de contraseña mediante Firebase Client SDK
+ * (Zero-IAM, coste 0 €, sin enviar contraseñas al servidor ni crear/modificar cuentas ni auth_links).
+ */
+export async function requestPasswordResetViaClient(params: {
+  email: string;
+  clientAuthAdapter?: FirebasePasswordResetAdapter;
+}): Promise<{
+  success: boolean;
+  code?: string;
+  message?: string;
+  error?: string;
+  networkUnavailable?: boolean;
+}> {
+  const cleanEmail = String(params.email || '').trim().toLowerCase();
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return {
+      success: false,
+      code: 'INVALID_EMAIL',
+      error: 'Introduce una dirección de correo electrónico válida registrada en Firebase Authentication.',
+    };
+  }
+
+  try {
+    let adapter = params.clientAuthAdapter;
+    if (!adapter) {
+      const [{ sendPasswordResetEmail }, { auth }] = await Promise.all([
+        import('firebase/auth'),
+        import('../firebase/config'),
+      ]);
+      adapter = {
+        sendPasswordResetEmail: async (email: string) => {
+          await sendPasswordResetEmail(auth, email);
+        },
+      };
+    }
+
+    await adapter.sendPasswordResetEmail(cleanEmail);
+    return {
+      success: true,
+      code: 'PASSWORD_RESET_SENT',
+      message:
+        'Si el correo corresponde a una cuenta activa en Firebase Authentication, recibirás un enlace para establecer o restablecer tu contraseña. Revisa también la carpeta de spam y define una contraseña robusta distinta de tu correo.',
+    };
+  } catch (err: any) {
+    const rawCode = String(err?.code || '').trim().toLowerCase();
+    // Evitar enumeración de correos registrados en caso de auth/user-not-found
+    if (rawCode === 'auth/user-not-found') {
+      return {
+        success: true,
+        code: 'PASSWORD_RESET_SENT',
+        message:
+          'Si el correo corresponde a una cuenta activa en Firebase Authentication, recibirás un enlace para establecer o restablecer tu contraseña. Revisa también la carpeta de spam y define una contraseña robusta distinta de tu correo.',
+      };
+    }
+
+    if (rawCode === 'auth/invalid-email') {
+      return {
+        success: false,
+        code: 'INVALID_EMAIL',
+        error: 'El formato del correo electrónico no es válido.',
+      };
+    }
+
+    const mapped = mapFirebaseClientAuthError(err, {
+      fallbackMessage:
+        'No se pudo solicitar el enlace de restablecimiento en Firebase Authentication.',
+    });
+    return {
+      success: false,
+      code: mapped.code,
+      networkUnavailable: mapped.networkUnavailable,
+      error: mapped.message,
+    };
+  }
+}
+
 export async function logoutViaServer(): Promise<void> {
   const token = getAuthSessionToken();
   setAuthSessionToken(null);

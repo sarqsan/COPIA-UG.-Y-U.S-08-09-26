@@ -25,6 +25,7 @@ import path from 'node:path';
 import { createServerApp } from '../server';
 import { createZeroIamServerStore } from '../server/zeroIamServerStore';
 import { mapIdentityToolkitError } from '../server/firebaseAuthRestClient';
+import { computeTotpCode, generateTotpSecret } from '../server/securityConfig';
 import {
   encodeFirestoreFields,
   decodeFirestoreFields,
@@ -32,11 +33,13 @@ import {
 } from '../server/firestoreRestClient';
 import {
   loginViaServer,
+  requestPasswordResetViaClient,
   mapFirebaseClientAuthError,
   normalizeLoginIdentifierToEmail,
   getAuthSessionToken,
   setAuthSessionToken,
 } from '../src/services/authClientService';
+import { validateStrongPassword } from '../src/utils/passwordPolicy';
 import {
   PROTECCION_DATOS_AVISO_VERSION,
   PROTECCION_DATOS_TEXTO_ID,
@@ -861,6 +864,174 @@ async function run() {
         '09868a8a1dd5f5d7274f422b2a5862e578119d8c504a7d769ba90ffd432dd666',
         'src/constants/proteccionDatosAviso.ts no debe haber sido modificado'
       );
+    });
+
+    // ---------------------------------------------------------------------
+    // L-05: Acceso inicial ADMIN 1 mediante restablecimiento por correo + MFA + auth_links
+    // ---------------------------------------------------------------------
+    await test('L-05: Restablecimiento de contraseña por Firebase Client SDK, bloqueo de correo como clave, MFA de ADMIN 1 y preservación íntegra de admin-1-uid y auth_links', async () => {
+      const adminEmail = 'admin1.real@ejemplo.es';
+      const cuentasBeforeReset = [...mockFs.docs.keys()].filter((k) => k.startsWith('cuentas/')).length;
+      const authLinksBeforeReset = [...mockFs.docs.keys()].filter((k) => k.startsWith('auth_links/')).length;
+      const linkBeforeReset = JSON.stringify(mockFs.docs.get('auth_links/fb-admin-1-prod-uid'));
+
+      // 1) Rechaza identificador sin correo válido
+      const invalidReset = await requestPasswordResetViaClient({
+        email: 'ARQUERO',
+        clientAuthAdapter: {
+          sendPasswordResetEmail: async () => {
+            throw new Error('No debe invocarse Firebase Auth con correo inválido');
+          },
+        },
+      });
+      assert.equal(invalidReset.success, false);
+      assert.equal(invalidReset.code, 'INVALID_EMAIL');
+
+      // 2) Solicitud válida envía enlace únicamente por Firebase Client SDK
+      let resetRequestedFor = '';
+      const resetOk = await requestPasswordResetViaClient({
+        email: '  Admin1.Real@Ejemplo.es  ',
+        clientAuthAdapter: {
+          sendPasswordResetEmail: async (email) => {
+            resetRequestedFor = email;
+          },
+        },
+      });
+      assert.equal(resetOk.success, true);
+      assert.equal(resetOk.code, 'PASSWORD_RESET_SENT');
+      assert.equal(resetRequestedFor, adminEmail);
+
+      // 3) No filtra existencia de cuenta ante auth/user-not-found, y sí diferencia fallos de configuración
+      const notFoundRes = await requestPasswordResetViaClient({
+        email: 'otro@ejemplo.es',
+        clientAuthAdapter: {
+          sendPasswordResetEmail: async () => {
+            const err: any = new Error('auth/user-not-found');
+            err.code = 'auth/user-not-found';
+            throw err;
+          },
+        },
+      });
+      assert.equal(notFoundRes.success, true);
+      assert.equal(notFoundRes.code, 'PASSWORD_RESET_SENT');
+
+      for (const [sdkCode, expectedCode] of [
+        ['auth/operation-not-allowed', 'AUTH_PROVIDER_DISABLED'],
+        ['auth/unauthorized-domain', 'UNAUTHORIZED_DOMAIN'],
+        ['auth/invalid-api-key', 'AUTH_CONFIG_ERROR'],
+        ['auth/too-many-requests', 'TOO_MANY_REQUESTS'],
+      ]) {
+        const errRes = await requestPasswordResetViaClient({
+          email: adminEmail,
+          clientAuthAdapter: {
+            sendPasswordResetEmail: async () => {
+              const err: any = new Error(`Firebase (${sdkCode}) AIzaSecretFakeKey999`);
+              err.code = sdkCode;
+              throw err;
+            },
+          },
+        });
+        assert.equal(errRes.success, false);
+        assert.equal(errRes.code, expectedCode);
+        assert.equal(errRes.error?.includes('AIza'), false);
+      }
+
+      // 4) Política de contraseñas prohíbe usar el correo como contraseña inicial
+      const emailAsPwd = validateStrongPassword('Admin1.Real@Ejemplo.es1!', {
+        username: 'arquero',
+        email: adminEmail,
+      });
+      assert.equal(emailAsPwd.valid, false);
+      assert.ok(
+        emailAsPwd.errors.some((msg) => msg.toLowerCase().includes('correo')),
+        'Debe rechazar expresamente usar el correo electrónico como contraseña'
+      );
+
+      const strongIndependentPwd = validateStrongPassword('ClaveFuerteIndependiente#2026!', {
+        username: 'arquero',
+        email: adminEmail,
+      });
+      assert.equal(strongIndependentPwd.valid, true);
+
+      // 5) Activar MFA TOTP sobre admin-1-uid (simulando ADMIN 1 con MFA activo) y verificar acceso completo
+      const mfaSecret = generateTotpSecret();
+      const prevAdminDoc = mockFs.docs.get('cuentas/admin-1-uid')!;
+      mockFs.docs.set('cuentas/admin-1-uid', {
+        ...prevAdminDoc,
+        mfaEnabled: true,
+        mfaSecret,
+      });
+
+      const freshAdminToken = signTestFirebaseIdToken({
+        sub: 'fb-admin-1-prod-uid',
+        email: adminEmail,
+      });
+      let mfaSignOutCount = 0;
+
+      // Paso A: Sin código TOTP -> mfaRequired: true (no cierra sesión cliente)
+      const stepNoTotp = await loginViaServer({
+        identifier: adminEmail,
+        password: 'ClaveFuerteIndependiente#2026!',
+        clientAuthAdapter: {
+          signInWithEmailAndPassword: async () => ({ getIdToken: async () => freshAdminToken }),
+          signOut: async () => {
+            mfaSignOutCount += 1;
+          },
+          fetchImpl: ((url: any, init?: any) => fetch(`${apiBase}${url}`, init)) as typeof fetch,
+        },
+      });
+      assert.equal(stepNoTotp.success, false);
+      assert.equal(stepNoTotp.mfaRequired, true);
+      assert.equal(mfaSignOutCount, 0);
+
+      // Paso B: Con TOTP incorrecto -> rechazado
+      const stepWrongTotp = await loginViaServer({
+        identifier: adminEmail,
+        password: 'ClaveFuerteIndependiente#2026!',
+        totpCode: '000000',
+        clientAuthAdapter: {
+          signInWithEmailAndPassword: async () => ({ getIdToken: async () => freshAdminToken }),
+          signOut: async () => {
+            mfaSignOutCount += 1;
+          },
+          fetchImpl: ((url: any, init?: any) => fetch(`${apiBase}${url}`, init)) as typeof fetch,
+        },
+      });
+      assert.equal(stepWrongTotp.success, false);
+      assert.equal(stepWrongTotp.mfaRequired, true);
+
+      // Paso C: Con TOTP válido -> acceso concedido resolviendo admin-1-uid con permisos, Aviso v4 y auth_links intacto
+      const validTotp = computeTotpCode(mfaSecret);
+      const stepOkTotp = await loginViaServer({
+        identifier: adminEmail,
+        password: 'ClaveFuerteIndependiente#2026!',
+        totpCode: validTotp,
+        clientAuthAdapter: {
+          signInWithEmailAndPassword: async () => ({ getIdToken: async () => freshAdminToken }),
+          signOut: async () => {
+            mfaSignOutCount += 1;
+          },
+          fetchImpl: ((url: any, init?: any) => fetch(`${apiBase}${url}`, init)) as typeof fetch,
+        },
+      });
+      assert.equal(stepOkTotp.success, true);
+      assert.equal(stepOkTotp.cuenta?.uid, 'admin-1-uid');
+      assert.equal(stepOkTotp.cuenta?.rol, 'ADMIN');
+      assert.equal(stepOkTotp.cuenta?.personaId, 'pers-admin-1');
+      assert.equal(stepOkTotp.proteccionDatos?.aceptadoVigente, true);
+      assert.equal('mfaSecret' in (stepOkTotp.cuenta || {}), false);
+      assert.equal('password' in (stepOkTotp.cuenta || {}), false);
+
+      // Verificar que no se crearon cuentas duplicadas ni se modificó auth_links ni se guardaron contraseñas
+      const cuentasAfterReset = [...mockFs.docs.keys()].filter((k) => k.startsWith('cuentas/')).length;
+      const authLinksAfterReset = [...mockFs.docs.keys()].filter((k) => k.startsWith('auth_links/')).length;
+      assert.equal(cuentasAfterReset, cuentasBeforeReset, 'No debe duplicar cuentas');
+      assert.equal(authLinksAfterReset, authLinksBeforeReset, 'No debe alterar ni duplicar auth_links');
+      assert.equal(
+        JSON.stringify(mockFs.docs.get('auth_links/fb-admin-1-prod-uid')),
+        linkBeforeReset
+      );
+      assert.equal('password' in (mockFs.docs.get('cuentas/admin-1-uid') || {}), false);
     });
   } finally {
     setAuthSessionToken(null);

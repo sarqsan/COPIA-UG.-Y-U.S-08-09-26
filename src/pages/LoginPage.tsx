@@ -3,6 +3,7 @@ import { useAuth } from '../firebase/context';
 import {
   loginViaServer,
   changePasswordViaServer,
+  requestPasswordResetViaClient,
 } from '../services/authClientService';
 import { validateStrongPassword, MIN_PASSWORD_LENGTH } from '../utils/passwordPolicy';
 import { Cuenta } from '../types';
@@ -18,6 +19,7 @@ import {
   LogIn,
   ShieldCheck,
   FileCheck2,
+  Mail,
 } from 'lucide-react';
 import { ConsultaAvisoPrivacidadModal } from '../components/auth/ConsultaAvisoPrivacidadModal';
 import { PROTECCION_DATOS_AVISO_VERSION } from '../constants/proteccionDatosAviso';
@@ -36,6 +38,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Restablecimiento / configuración inicial de contraseña vía Firebase Authentication
+  const [resetMode, setResetMode] = useState(false);
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetLoading, setResetLoading] = useState(false);
+  const [resetSuccessMessage, setResetSuccessMessage] = useState<string | null>(null);
+  const [resetError, setResetError] = useState<string | null>(null);
 
   // Flujo obligatorio de actualización de credenciales para primer acceso
   const [pendingAccount, setPendingAccount] = useState<Cuenta | null>(null);
@@ -108,6 +117,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
     const policy = validateStrongPassword(nuevaPassword, {
       username: nuevoUsername.trim() || pendingAccount.username,
       nombre: pendingAccount.nombre,
+      email: pendingAccount.email,
     });
     if (!policy.valid) {
       setError(policy.errors.join(' '));
@@ -147,10 +157,33 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
     }
   };
 
+  const handleRequestPasswordReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setResetError(null);
+    setResetSuccessMessage(null);
+    setResetLoading(true);
+    try {
+      const res = await requestPasswordResetViaClient({ email: resetEmail });
+      if (!res.success) {
+        setResetError(res.error || 'No se pudo solicitar el enlace de restablecimiento.');
+        return;
+      }
+      setResetSuccessMessage(
+        res.message ||
+          'Enlace de restablecimiento solicitado. Revisa tu bandeja de entrada y spam.'
+      );
+    } catch (err: any) {
+      setResetError(err?.message || 'Error solicitando el restablecimiento de contraseña.');
+    } finally {
+      setResetLoading(false);
+    }
+  };
+
   if (pendingAccount) {
     const policyPreview = validateStrongPassword(nuevaPassword, {
       username: nuevoUsername || pendingAccount.username,
       nombre: pendingAccount.nombre,
+      email: pendingAccount.email,
     });
 
     return (
@@ -346,6 +379,92 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
             <LogIn className="w-4 h-4" />
             <span>{loading ? 'Autenticando sesión...' : 'Iniciar Sesión'}</span>
           </button>
+
+          <div className="text-center">
+            <button
+              id="btn-toggle-password-reset"
+              type="button"
+              onClick={() => {
+                setResetMode((prev) => {
+                  const next = !prev;
+                  if (next && identifier.includes('@') && !resetEmail) {
+                    setResetEmail(identifier.trim());
+                  }
+                  return next;
+                });
+                setResetError(null);
+                setResetSuccessMessage(null);
+              }}
+              className="text-xs font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 underline underline-offset-2 cursor-pointer"
+            >
+              {resetMode
+                ? 'Ocultar restablecimiento de contraseña'
+                : '¿Primer acceso o necesitas restablecer tu contraseña?'}
+            </button>
+          </div>
+
+          {resetMode && (
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-3">
+              <div className="flex items-start gap-2">
+                <Mail className="w-4 h-4 text-blue-500 shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                    Restablecimiento por correo (Firebase Authentication)
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Introduce el correo asociado a tu cuenta para recibir un enlace de restablecimiento. Define siempre una contraseña robusta distinta de tu correo.
+                  </p>
+                </div>
+              </div>
+
+              {resetError && (
+                <div
+                  role="alert"
+                  className="p-2.5 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{resetError}</span>
+                </div>
+              )}
+
+              {resetSuccessMessage && (
+                <div
+                  role="status"
+                  className="p-2.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl text-xs text-emerald-700 dark:text-emerald-300 flex items-start gap-2"
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{resetSuccessMessage}</span>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <label
+                  htmlFor="reset-password-email"
+                  className="block text-[11px] font-bold text-slate-700 dark:text-slate-300"
+                >
+                  Correo electrónico de Firebase Auth
+                </label>
+                <input
+                  id="reset-password-email"
+                  type="email"
+                  autoComplete="email"
+                  value={resetEmail}
+                  onChange={(e) => setResetEmail(e.target.value)}
+                  placeholder="correo@ejemplo.com"
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+                />
+                <button
+                  id="btn-send-password-reset"
+                  type="button"
+                  disabled={resetLoading}
+                  onClick={handleRequestPasswordReset}
+                  className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-700 text-white font-bold text-xs transition disabled:opacity-50 cursor-pointer"
+                >
+                  {resetLoading ? 'Solicitando enlace...' : 'Enviar enlace de restablecimiento'}
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2 text-center">
             <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-500">
