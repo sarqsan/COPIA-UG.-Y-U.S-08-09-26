@@ -31,7 +31,7 @@ import {
   verifyPasswordServer,
   verifyTotpCode,
   type InvitationRecord,
-} from './server/securityConfig';
+} from './server/securityConfig.js';
 import {
   createRequireAdminMiddleware,
   createRequireAuthMiddleware,
@@ -41,7 +41,7 @@ import {
   recordSecurityAudit,
   rejectIfImpersonating,
   type AuthenticatedRequest,
-} from './server/authMiddleware';
+} from './server/authMiddleware.js';
 import {
   BackupIntegrityError,
   createDefaultServerStore,
@@ -51,33 +51,33 @@ import {
   sanitizeAccountForClient,
   type ServerDataStore,
   type StoredAccountRecord,
-} from './server/firebaseAdminStore';
+} from './server/firebaseAdminStore.js';
 import {
   FirebaseAuthRestError,
   refreshFirebaseIdTokenRest,
   signInWithEmailPasswordRest,
   signUpWithEmailPasswordRest,
   updatePasswordWithIdTokenRest,
-} from './server/firebaseAuthRestClient';
+} from './server/firebaseAuthRestClient.js';
 import {
   getConfiguredFirebaseProjectId,
   verifyFirebaseIdTokenZeroIam,
   type VerifyFirebaseIdTokenOptions,
-} from './server/firebaseIdTokenVerifier';
+} from './server/firebaseIdTokenVerifier.js';
 import {
   getVapidConfig,
   validateWebPushSubscription,
   type WebPushSubscriptionInput,
-} from './server/webPushVapidService';
-import { runWithZeroIamAuthContext } from './server/zeroIamServerStore';
-import { validateStrongPassword } from './src/utils/passwordPolicy';
+} from './server/webPushVapidService.js';
+import { runWithZeroIamAuthContext } from './server/zeroIamServerStore.js';
+import { validateStrongPassword } from './src/utils/passwordPolicy.js';
 import {
   findDisallowedProfileFields,
   getApprovedVisibleAlias,
   getNeutralTemporaryAlias,
   resolveCurrentAlias,
   validateFreeAlias,
-} from './src/utils/aliasHelper';
+} from './src/utils/aliasHelper.js';
 import {
   ALIAS_PENDING_REVIEW_MESSAGE,
   ALIAS_POLICY_NEUTRAL_REJECTION_MESSAGE,
@@ -85,13 +85,13 @@ import {
   ALIAS_REJECTION_CATEGORIES,
   validateAliasAgainstPolicy,
   type AliasRejectionCategory,
-} from './server/aliasPolicyService';
+} from './server/aliasPolicyService.js';
 import {
   CATEGORIA_AUSENCIA_SOBREVENIDA,
   ETIQUETA_AUSENCIA_SOBREVENIDA,
   detectarCamposMedicosProhibidos,
   validarPayloadAusenciaSobrevenida,
-} from './src/utils/ausenciaSobrevenidaValidator';
+} from './src/utils/ausenciaSobrevenidaValidator.js';
 import {
   PROTECCION_DATOS_AVISO_ESTADO,
   PROTECCION_DATOS_AVISO_SECCIONES,
@@ -108,8 +108,8 @@ import {
   type AliasProposalStatus,
   type DataProtectionAcceptanceRecord,
   type DataProtectionStatus,
-} from './src/constants/proteccionDatosAviso';
-import type { Grupo, Persona, TipoServicio } from './src/types';
+} from './src/constants/proteccionDatosAviso.js';
+import type { Grupo, Persona, TipoServicio } from './src/types/index.js';
 
 dotenv.config();
 
@@ -4216,6 +4216,14 @@ Reglas:
     return res.status(200).json({
       status: 'ok',
       timestamp: new Date().toISOString(),
+    });
+  });
+
+  // Fallback JSON explícito para rutas /api/* inexistentes (evita respuestas HTML de Express)
+  app.use('/api', (_req: Request, res: Response) => {
+    return res.status(404).json({
+      success: false,
+      error: 'Ruta API no encontrada.',
     });
   });
 

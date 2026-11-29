@@ -1,5 +1,5 @@
-import { getConfiguredFirebaseProjectId } from './firebaseIdTokenVerifier';
-import { resolveFirebaseWebClientConfig } from './firebaseWebClientConfig';
+import { getConfiguredFirebaseProjectId } from './firebaseIdTokenVerifier.js';
+import { resolveFirebaseWebClientConfig } from './firebaseWebClientConfig.js';
 
 /**
  * Cliente HTTP REST de Cloud Firestore v1 para arquitectura Zero-IAM.

@@ -1,22 +1,22 @@
 import type { Request, Response, NextFunction } from 'express';
-import { verifySessionToken, type AuthSessionPayload } from './securityConfig';
+import { verifySessionToken, type AuthSessionPayload } from './securityConfig.js';
 import {
   PROTECCION_DATOS_AVISO_VERSION,
   PROTECCION_DATOS_TEXTO_ID,
   PROTECCION_DATOS_MENSAJE_RECHAZO,
   type DataProtectionAcceptanceRecord,
-} from '../src/constants/proteccionDatosAviso';
+} from '../src/constants/proteccionDatosAviso.js';
 
 import {
   runWithZeroIamAuthContext,
   type ZeroIamRequestAuthContext,
-} from './zeroIamServerStore';
+} from './zeroIamServerStore.js';
 import {
   FirebaseIdTokenVerificationError,
   getConfiguredFirebaseProjectId,
   verifyFirebaseIdTokenZeroIam,
   type VerifyFirebaseIdTokenOptions,
-} from './firebaseIdTokenVerifier';
+} from './firebaseIdTokenVerifier.js';
 
 export interface AuthenticatedRequest extends Request {
   authUser?: AuthSessionPayload & { firebaseUid?: string; authTime?: number };

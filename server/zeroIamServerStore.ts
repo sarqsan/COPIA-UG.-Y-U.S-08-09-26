@@ -1,15 +1,15 @@
 import crypto from 'crypto';
 import { AsyncLocalStorage } from 'async_hooks';
-import type { Persona } from '../src/types';
+import type { Persona } from '../src/types/index.js';
 import type {
   AliasDecisionRecord,
   AliasProposalRecord,
   AliasProposalStatus,
   DataProtectionAcceptanceRecord,
-} from '../src/constants/proteccionDatosAviso';
-import type { CustomAliasPolicyConfig } from './aliasPolicyService';
-import type { SecurityAuditEntry } from './authMiddleware';
-import type { AttemptTracker, InvitationRecord } from './securityConfig';
+} from '../src/constants/proteccionDatosAviso.js';
+import type { CustomAliasPolicyConfig } from './aliasPolicyService.js';
+import type { SecurityAuditEntry } from './authMiddleware.js';
+import type { AttemptTracker, InvitationRecord } from './securityConfig.js';
 import {
   BackupIntegrityError,
   canonicalJsonStringify,
@@ -32,18 +32,18 @@ import {
   type PushTargetResolutionResult,
   type ServerDataStore,
   type StoredAccountRecord,
-} from './firebaseAdminStore';
+} from './firebaseAdminStore.js';
 import {
   FirestoreRestClient,
   FirestoreRestError,
   type FirestoreRestConfig,
   type FirestoreRestWriteOp,
-} from './firestoreRestClient';
+} from './firestoreRestClient.js';
 import {
   getConfiguredFirebaseProjectId,
   verifyFirebaseIdTokenZeroIam,
   type VerifyFirebaseIdTokenOptions,
-} from './firebaseIdTokenVerifier';
+} from './firebaseIdTokenVerifier.js';
 import {
   computeSubscriptionId,
   decryptWebPushSubscription,
@@ -54,8 +54,8 @@ import {
   type WebPushMulticastResult,
   type WebPushSendFn,
   type WebPushSubscriptionInput,
-} from './webPushVapidService';
-import { getApprovedVisibleAlias } from '../src/utils/aliasHelper';
+} from './webPushVapidService.js';
+import { getApprovedVisibleAlias } from '../src/utils/aliasHelper.js';
 
 /**
  * Contexto autenticado aislado por petición HTTP para arquitectura Zero-IAM.

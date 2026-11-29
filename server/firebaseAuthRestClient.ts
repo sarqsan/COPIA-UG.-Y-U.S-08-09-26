@@ -1,4 +1,4 @@
-import { getConfiguredFirebaseWebApiKey } from './firebaseIdTokenVerifier';
+import { getConfiguredFirebaseWebApiKey } from './firebaseIdTokenVerifier.js';
 
 /**
  * Cliente REST para Firebase Auth Identity Toolkit (coste 0 € en Starter Tier, Zero-IAM).

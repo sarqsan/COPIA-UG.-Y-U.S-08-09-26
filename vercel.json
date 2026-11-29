@@ -21,6 +21,7 @@
     }
   ],
   "rewrites": [
-    { "source": "/((?!api/|assets/|firebase-messaging-sw\\.js|favicon\\.ico).*)", "destination": "/index.html" }
+    { "source": "/api/(.*)", "destination": "/api" },
+    { "source": "/((?!api(?:/|$)|assets/|firebase-messaging-sw\\.js|favicon\\.ico).*)", "destination": "/index.html" }
   ]
 }

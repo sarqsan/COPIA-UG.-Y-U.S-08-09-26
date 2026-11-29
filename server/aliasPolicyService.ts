@@ -11,7 +11,7 @@
  * - Ante cualquier incumplimiento devuelve el mensaje neutro único obligatorio sin revelar la lista interna.
  */
 
-import { validateFreeAlias } from '../src/utils/aliasHelper';
+import { validateFreeAlias } from '../src/utils/aliasHelper.js';
 
 export const ALIAS_POLICY_VERSION = '2026-11-27-alias-policy-v1';
 

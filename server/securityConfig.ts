@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import type { TipoServicio } from '../src/types';
+import type { TipoServicio } from '../src/types/index.js';
 
 /**
  * Núcleo criptográfico y de protección del servidor (R-02, R-03, R-04, R-05, R-13, R-14, R-15, NC-11, NC-15)

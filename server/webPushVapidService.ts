@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import * as webpushModule from 'web-push';
-import { getAuthSessionSecret } from './securityConfig';
+import { getAuthSessionSecret } from './securityConfig.js';
 
 const webpush: typeof webpushModule =
   (webpushModule as any).default && typeof (webpushModule as any).default.sendNotification === 'function'

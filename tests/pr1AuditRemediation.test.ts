@@ -59,7 +59,7 @@ import {
   calcularEstadisticasSnapshot,
 } from '../src/services/backupDataFilter';
 import { buildMarkNotificationReadPayload } from '../src/services/notificacionesService';
-import apiHandler from '../api/[...route]';
+import apiHandler from '../api/index';
 import {
   PROTECCION_DATOS_TEXTO_ID,
   PROTECCION_DATOS_AVISO_VERSION,
@@ -135,23 +135,25 @@ async function runSuite() {
   // -------------------------------------------------------------------------
   // C-01: Despliegue Vercel y empaquetado serverless
   // -------------------------------------------------------------------------
-  await test('C-01: vercel.json elimina runtime inválido y rewrite /api/(.*); server.ts no importa vite estáticamente ni import.meta.url', () => {
+  await test('C-01: vercel.json enruta /api/(.*) hacia api/index.ts sin runtime inválido; server.ts no importa vite estáticamente ni import.meta.url', () => {
     const vercelJson = JSON.parse(fs.readFileSync(path.join(repoRoot, 'vercel.json'), 'utf8'));
     assert.ok(vercelJson.functions && vercelJson.functions['api/**/*.ts'], 'Debe usar patrón api/**/*.ts');
     assert.equal(vercelJson.functions['api/**/*.ts'].runtime, undefined, 'No debe declarar runtime inválido en vercel.json');
     assert.equal(vercelJson.functions['api/[...route].ts'], undefined, 'No debe usar corchetes en clave de functions');
     assert.ok(
-      !vercelJson.rewrites.some((r: any) => r.source === '/api/(.*)'),
-      'No debe mantener rewrite redundante /api/(.*)'
+      !fs.existsSync(path.join(repoRoot, 'api/[...route].ts')),
+      'No debe existir api/[...route].ts (fuera de Next.js Vercel solo captura 1 segmento)'
     );
+    const apiRewrite = vercelJson.rewrites.find((r: any) => r.source === '/api/(.*)');
+    assert.ok(apiRewrite && apiRewrite.destination === '/api', 'vercel.json debe reescribir /api/(.*) hacia /api');
 
     const serverSrc = fs.readFileSync(path.join(repoRoot, 'server.ts'), 'utf8');
     assert.ok(!/^\s*import\s+.*from\s+['"]vite['"]/m.test(serverSrc), 'server.ts no debe tener import estático de vite');
     assert.ok(!serverSrc.includes('import.meta.url'), 'server.ts no debe depender de import.meta.url (M-04 + CJS/ESM)');
 
-    const apiRouteSrc = fs.readFileSync(path.join(repoRoot, 'api/[...route].ts'), 'utf8');
-    assert.ok(apiRouteSrc.includes('cachedAppPromise = null'), 'api/[...route].ts no debe cachear una promesa de arranque fallida');
-    assert.ok(apiRouteSrc.includes('SERVER_CONFIG_INCOMPLETE'), 'api/[...route].ts debe devolver 503 SERVER_CONFIG_INCOMPLETE');
+    const apiRouteSrc = fs.readFileSync(path.join(repoRoot, 'api/index.ts'), 'utf8');
+    assert.ok(apiRouteSrc.includes('cachedAppPromise = null'), 'api/index.ts no debe cachear una promesa de arranque fallida');
+    assert.ok(apiRouteSrc.includes('SERVER_CONFIG_INCOMPLETE'), 'api/index.ts debe devolver 503 SERVER_CONFIG_INCOMPLETE');
   });
 
   // -------------------------------------------------------------------------
@@ -1360,7 +1362,7 @@ async function runSuite() {
           assert.equal(getDeploymentEnvironment(), 'preview');
           assert.equal(isStrictProductionEnv(), true, 'Preview sin opt-in no debe caer silenciosamente a memoria');
 
-          // Probar directamente el handler HTTP de api/[...route].ts
+          // Probar directamente el handler HTTP de api/index.ts
           const srv = await new Promise<http.Server>((resolve) => {
             const s = http.createServer((req, res) => {
               void apiHandler(req, res);

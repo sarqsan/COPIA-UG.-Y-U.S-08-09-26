@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import type { Cuenta, Persona } from '../src/types';
+import type { Cuenta, Persona } from '../src/types/index.js';
 import {
   assertProductionSecurityConfig,
   isStrictProductionEnv,
@@ -9,15 +9,15 @@ import {
   type AttemptTracker,
   type InvitationRecord,
   type PersistentLockoutStore,
-} from './securityConfig';
-import type { SecurityAuditEntry } from './authMiddleware';
+} from './securityConfig.js';
+import type { SecurityAuditEntry } from './authMiddleware.js';
 import type {
   AliasDecisionRecord,
   AliasProposalRecord,
   AliasProposalStatus,
   DataProtectionAcceptanceRecord,
-} from '../src/constants/proteccionDatosAviso';
-import type { CustomAliasPolicyConfig } from './aliasPolicyService';
+} from '../src/constants/proteccionDatosAviso.js';
+import type { CustomAliasPolicyConfig } from './aliasPolicyService.js';
 
 export const FIRESTORE_SAFE_BATCH_LIMIT = 400;
 
@@ -534,11 +534,11 @@ import type {
   WebPushDispatchPayload,
   WebPushMulticastResult,
   WebPushSubscriptionInput,
-} from './webPushVapidService';
+} from './webPushVapidService.js';
 import {
   computeSubscriptionId,
   sendWebPushVapidMulticast,
-} from './webPushVapidService';
+} from './webPushVapidService.js';
 
 export interface ServerDataStore extends PersistentLockoutStore {
   isFirebaseAdminReady: boolean;
@@ -3366,7 +3366,7 @@ export async function createDefaultServerStore(): Promise<ServerDataStore> {
       if (isStrictProductionEnv()) {
         assertProductionSecurityConfig({ requireFirebaseAdmin: false });
       }
-      const { createZeroIamServerStore } = await import('./zeroIamServerStore');
+      const { createZeroIamServerStore } = await import('./zeroIamServerStore.js');
       console.info(
         '[ZeroIamStore] Iniciando backend en modo Zero-IAM (Firebase Auth RS256 + Firestore REST bajo firestore.rules, sin clave privada de cuenta de servicio).'
       );
@@ -3383,7 +3383,7 @@ export async function createDefaultServerStore(): Promise<ServerDataStore> {
   } catch (err: any) {
     console.error('[FirebaseAdminStore] Error inicializando Firebase Admin SDK:', err?.message || 'Error de inicialización');
     if (isStrictProductionEnv()) {
-      const { createZeroIamServerStore } = await import('./zeroIamServerStore');
+      const { createZeroIamServerStore } = await import('./zeroIamServerStore.js');
       console.warn(
         '[ZeroIamStore] Fallback controlado a modo Zero-IAM (sin clave privada) tras error de inicialización Admin SDK.'
       );

@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { resolveFirebaseWebClientConfig } from './firebaseWebClientConfig';
+import { resolveFirebaseWebClientConfig } from './firebaseWebClientConfig.js';
 
 /**
  * Verificador criptográfico Zero-IAM de Firebase ID Tokens (JWT RS256).
