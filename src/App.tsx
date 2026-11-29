@@ -44,6 +44,12 @@ const AppContent: React.FC = () => {
     return <LoginPage />;
   }
 
+  // Bloqueo obligatorio en frontend mientras la cuenta tenga pendiente el cambio
+  // inicial de contraseña (no eludible por recarga, hash ni perfil ADMIN/U.G./U.S.).
+  if (currentCuenta.requiereCambioCredenciales) {
+    return <LoginPage forcedInitialAccount={currentCuenta} />;
+  }
+
   // BLOQUE 4: Bloqueo obligatorio en frontend si no existe aceptación vigente acreditada por el servidor.
   // No es eludible por hash, URL interna, recarga ni tipo de perfil (ADMIN, U.G. o U.S.).
   if (!dataProtectionAccepted) {

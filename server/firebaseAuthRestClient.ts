@@ -71,13 +71,13 @@ export function mapIdentityToolkitError(rawCode: string, fallbackStatus: number)
       return new FirebaseAuthRestError(
         'AUTH_PROVIDER_DISABLED',
         400,
-        'El proveedor de acceso por correo electrónico y contraseña no está habilitado en Firebase Authentication.'
+        'El método de acceso por usuario y contraseña no está habilitado en el sistema de autenticación.'
       );
     case 'UNAUTHORIZED_DOMAIN':
       return new FirebaseAuthRestError(
         'UNAUTHORIZED_DOMAIN',
         403,
-        'Este dominio no está autorizado en Firebase Authentication.'
+        'Este dominio no está autorizado en el sistema de autenticación.'
       );
     case 'EMAIL_NOT_FOUND':
     case 'INVALID_PASSWORD':
@@ -86,7 +86,7 @@ export function mapIdentityToolkitError(rawCode: string, fallbackStatus: number)
       return new FirebaseAuthRestError(
         'INVALID_CREDENTIALS',
         401,
-        'Correo electrónico o contraseña incorrectos.'
+        'Usuario o contraseña incorrectos.'
       );
     case 'USER_DISABLED':
       return new FirebaseAuthRestError(
@@ -104,7 +104,7 @@ export function mapIdentityToolkitError(rawCode: string, fallbackStatus: number)
       return new FirebaseAuthRestError(
         normalized,
         409,
-        'Ya existe una cuenta de autenticación registrada con ese correo electrónico.'
+        'Ya existe una cuenta de autenticación registrada con ese identificador de usuario.'
       );
     case 'WEAK_PASSWORD':
       return new FirebaseAuthRestError(

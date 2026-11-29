@@ -216,7 +216,11 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     getAccountAuthState: async (uid) => {
       const acc = await store.getAccountByUid(uid);
       if (!acc) return null;
-      return { activo: acc.activo, tokenValidAfter: acc.tokenValidAfter };
+      return {
+        activo: acc.activo,
+        tokenValidAfter: acc.tokenValidAfter,
+        requiereCambioCredenciales: Boolean(acc.requiereCambioCredenciales),
+      };
     },
     persistAudit,
   });
@@ -748,8 +752,9 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             const revoked = await store.isSessionJtiRevoked(verified.tokenHash).catch(() => false);
             if (
               revoked ||
-              (account.tokenValidAfter &&
-                verified.authTime < Math.floor(account.tokenValidAfter / 1000))
+              (typeof account.tokenValidAfter === 'number' &&
+                (verified.iat < account.tokenValidAfter ||
+                  verified.authTime < account.tokenValidAfter))
             ) {
               recordSecurityAudit(
                 req,
@@ -837,6 +842,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             return res.status(200).json({
               success: true,
               authMode: 'firebase-id-token',
+              passwordChangeRequired: Boolean(account.requiereCambioCredenciales),
               sessionToken: rawIdToken,
               firebaseIdToken: rawIdToken,
               firebaseRefreshToken: null,
@@ -1203,6 +1209,8 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           'currentPassword',
           'newPassword',
           'newUsername',
+          'passwordUpdatedInClient',
+          'previousSessionTokenHash',
         ]);
         if (disallowed.length > 0) {
           recordSecurityAudit(
@@ -1221,14 +1229,87 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             blockedFields: disallowed,
           });
         }
-        const { currentPassword, newPassword, newUsername } = body;
+        const {
+          currentPassword,
+          newPassword,
+          newUsername,
+          passwordUpdatedInClient,
+          previousSessionTokenHash,
+        } = body;
         const account = await store.getAccountByUid(req.authUser!.uid);
         if (!account) {
           return res.status(404).json({ success: false, error: 'Cuenta no encontrada.' });
         }
 
-        // MODO ZERO-IAM: cambio de contraseña directamente en Firebase Auth con el ID Token del usuario
+        // MODO ZERO-IAM:
+        // - Flujo preferente (navegador): Firebase Client SDK ya actualizó la contraseña
+        //   con updatePassword + re-autenticación (sin enviar contraseñas al servidor),
+        //   y el servidor recibe el Firebase ID Token RS256 renovado con passwordUpdatedInClient=true.
+        // - Compatibilidad controlada: llamadas directas con newPassword (p. ej. pruebas REST).
         if (isZeroIamMode) {
+          if (passwordUpdatedInClient === true) {
+            const nowSec = Math.floor(Date.now() / 1000);
+            const authTimeSec = req.authUser!.authTime ?? req.authUser!.iat;
+            if (nowSec - authTimeSec > 300) {
+              return res.status(401).json({
+                success: false,
+                code: 'RECENT_AUTH_REQUIRED',
+                error:
+                  'Debes reautenticar tu sesión recientemente antes de confirmar el cambio de contraseña.',
+              });
+            }
+
+            if (
+              typeof previousSessionTokenHash === 'string' &&
+              previousSessionTokenHash.trim() &&
+              previousSessionTokenHash.trim() !== req.authUser!.jti
+            ) {
+              await store
+                .revokeSessionJti(previousSessionTokenHash.trim(), req.authUser!.exp)
+                .catch(() => {});
+            }
+
+            const nowIso = new Date().toISOString();
+            const tokenAnchorSec = Math.min(req.authUser!.iat, authTimeSec);
+            const newValidAfterSec = Math.max(Number(account.tokenValidAfter || 0), tokenAnchorSec);
+
+            await store.updateAccountFields(account.uid, {
+              ultimoAcceso: nowIso,
+              tokenValidAfter: newValidAfterSec,
+              requiereCambioCredenciales: false,
+            });
+
+            const acceptance = await store.getDataProtectionAcceptance(account.uid);
+            const proteccionDatos = buildDataProtectionStatus(acceptance);
+
+            recordSecurityAudit(
+              req,
+              {
+                event: 'CAMBIO_PASSWORD',
+                outcome: 'SUCCESS',
+                detail:
+                  'Contraseña actualizada mediante Firebase Client SDK (sin envío de clave al servidor); requiereCambioCredenciales=false y sesiones previas invalidadas.',
+              },
+              persistAudit
+            );
+
+            return res.status(200).json({
+              success: true,
+              message: 'Contraseña actualizada correctamente.',
+              sessionToken: req.rawAuthToken!,
+              firebaseIdToken: req.rawAuthToken!,
+              firebaseRefreshToken: null,
+              firebaseCustomToken: null,
+              proteccionDatos,
+              cuenta: sanitizeAccountForClient({
+                ...account,
+                tokenValidAfter: newValidAfterSec,
+                requiereCambioCredenciales: false,
+                ultimoAcceso: nowIso,
+              }),
+            });
+          }
+
           const policy = validateStrongPassword(String(newPassword || ''), {
             username: account.username || account.uid,
             nombre: account.nombre,
@@ -1286,12 +1367,15 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
               error:
                 authErr instanceof FirebaseAuthRestError
                   ? authErr.message
-                  : 'No se pudo actualizar la contraseña en Firebase Auth.',
+                  : 'No se pudo actualizar la contraseña en el sistema de autenticación.',
             });
           }
 
           const nowIso = new Date().toISOString();
-          const newValidAfterSec = Math.floor(Date.now() / 1000);
+          const newValidAfterSec = Math.max(
+            Number(account.tokenValidAfter || 0),
+            Math.floor(Date.now() / 1000)
+          );
           if (req.rawAuthToken && req.authUser) {
             await store.revokeSessionJti(req.authUser.jti, req.authUser.exp).catch(() => {});
           }
@@ -1318,7 +1402,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
           return res.status(200).json({
             success: true,
-            message: 'Credenciales actualizadas con éxito en Firebase Auth.',
+            message: 'Contraseña actualizada correctamente.',
             sessionToken: updatedAuth.idToken,
             firebaseIdToken: updatedAuth.idToken,
             firebaseRefreshToken: updatedAuth.refreshToken,
@@ -1326,6 +1410,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             proteccionDatos,
             cuenta: sanitizeAccountForClient({
               ...account,
+              tokenValidAfter: newValidAfterSec,
               requiereCambioCredenciales: false,
               ultimoAcceso: nowIso,
             }),
