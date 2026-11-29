@@ -6,13 +6,11 @@ import {
   signInWithEmailAndPassword,
   signInWithCustomToken,
   signOut,
-  GoogleAuthProvider,
-  signInWithPopup,
 } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
 import { auth, db } from './config';
 import { Cuenta, Persona, RolUsuario } from '../types';
-import { getCuentaByUid, getCuentas, registrarAccesoCuenta } from '../services/cuentasService';
+import { getCuentaByUid, registrarAccesoCuenta } from '../services/cuentasService';
 import { getPersonas } from '../services/personasService';
 import { initFCMClient } from '../services/pushNotificationService';
 import { desregistrarDispositivoFCM } from '../services/fcmTokenService';
@@ -21,6 +19,7 @@ import {
   fetchCurrentSessionBundleViaServer,
   fetchDataProtectionStatusViaServer,
   isClientLoginInProgress,
+  loginWithGoogleViaServer,
   logoutViaServer,
   setAuthSessionToken,
   submitAliasDecisionViaServer,
@@ -171,7 +170,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const resolveAccountByUid = async (uid: string, fallbackEmail?: string | null) => {
+  const resolveAccountByUid = async (uid: string) => {
     try {
       let cuenta = await getCuentaByUid(uid).catch(() => null);
 
@@ -188,7 +187,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
           }
         } catch {
-          // Si auth_links no existe o no es accesible, continuar con el fallback seguro
+          // Si auth_links no existe o no es accesible, denegar acceso sin crear vínculos
         }
       }
 
@@ -211,30 +210,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
 
-      const cuentas = await getCuentas().catch(() => [] as Cuenta[]);
-      const matched = cuentas.find(
-        (c) =>
-          c.uid === uid ||
-          (fallbackEmail && c.email.toLowerCase() === fallbackEmail.toLowerCase())
-      );
-      if (matched) {
-        if (!matched.activo) {
-          setAuthError('Tu cuenta está desactivada. Contacta con los administradores.');
-          setCurrentCuenta(null);
-          setCurrentPersona(null);
-          setDataProtectionStatus(null);
-          return;
-        }
-        const dpStatus = (await fetchDataProtectionStatusViaServer()) || DEFAULT_PENDING_DP_STATUS;
-        setDataProtectionStatus(dpStatus);
-        setCurrentCuenta(matched);
-        setAuthError(null);
-        if (dpStatus.aceptadoVigente) {
-          await loadPersonasForSession(matched);
-        }
-        return;
-      }
-
+      setAuthSessionToken(null);
+      await signOut(auth).catch(() => {});
       setAuthError(
         'Tu usuario no está vinculado a ninguna cuenta operativa. Contacta con los administradores.'
       );
@@ -334,7 +311,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           } catch {
             // Fallback a lectura directa en Firestore si el backend no respondió
           }
-          await resolveAccountByUid(user.uid, user.email);
+          await resolveAccountByUid(user.uid);
         } else if (!impersonationState.active) {
           setCurrentCuenta(null);
           setCurrentPersona(null);
@@ -499,7 +476,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setLoading(true);
     try {
       const cred = await signInWithEmailAndPassword(auth, email, password);
-      await resolveAccountByUid(cred.user.uid, cred.user.email);
+      await resolveAccountByUid(cred.user.uid);
     } catch (error: any) {
       setAuthError(error?.message || 'Error al iniciar sesión.');
       throw error;
@@ -512,9 +489,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setAuthError(null);
     setLoading(true);
     try {
-      const provider = new GoogleAuthProvider();
-      const cred = await signInWithPopup(auth, provider);
-      await resolveAccountByUid(cred.user.uid, cred.user.email);
+      const res = await loginWithGoogleViaServer();
+      if (!res.success || !res.cuenta) {
+        const msg = res.error || 'No se pudo completar el acceso con Google.';
+        setAuthError(msg);
+        throw new Error(msg);
+      }
+      await completeAuthenticatedSession(
+        res.cuenta,
+        res.firebaseCustomToken,
+        res.proteccionDatos ?? null
+      );
     } catch (error: any) {
       setAuthError(error?.message || 'Error al iniciar sesión con Google.');
       throw error;
@@ -635,7 +620,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         await loadPersonasForSession(bundle.cuenta);
       }
     } else if (firebaseUser?.uid) {
-      await resolveAccountByUid(firebaseUser.uid, firebaseUser.email);
+      await resolveAccountByUid(firebaseUser.uid);
     }
   };
 

@@ -33,6 +33,7 @@ import {
 } from '../server/firestoreRestClient';
 import {
   loginViaServer,
+  loginWithGoogleViaServer,
   changePasswordViaServer,
   mapFirebaseClientAuthError,
   resolveTechnicalAuthIdentifier,
@@ -80,6 +81,7 @@ const rsaPublicPem = rsaPublicKey.export({ type: 'spki', format: 'pem' }).toStri
 function signTestFirebaseIdToken(params: {
   sub: string;
   email?: string;
+  signInProvider?: string;
   iat?: number;
   exp?: number;
   auth_time?: number;
@@ -99,7 +101,7 @@ function signTestFirebaseIdToken(params: {
     exp: params.exp ?? nowSec + 3600,
     email: params.email || `${params.sub}@grupo.local`,
     email_verified: true,
-    firebase: { sign_in_provider: 'password' },
+    firebase: { sign_in_provider: params.signInProvider || 'password' },
   };
   const signingInput = `${base64UrlEncode(JSON.stringify(header))}.${base64UrlEncode(
     JSON.stringify(payload)
@@ -428,6 +430,7 @@ async function run() {
 
   const { app } = await createServerApp({
     enableFrontendMiddleware: false,
+    disableRateLimit: true,
     store: zeroIamStore,
     zeroIamVerifyOptions,
   });
@@ -1107,6 +1110,236 @@ async function run() {
       assert.equal(ugLoginAgain.success, true);
       assert.equal(ugLoginAgain.cuenta?.uid, 'legacy-ug-01');
       assert.equal(ugLoginAgain.passwordChangeRequired, false);
+    });
+
+    // ---------------------------------------------------------------------
+    // L-06: Acceso con Google -> Firebase ID Token -> POST /api/auth/login -> auth_links
+    // ---------------------------------------------------------------------
+    await test('L-06: Acceso Google autentica vía POST /api/auth/login y auth_links, permite ADMIN 1 vinculado, deniega cuentas no vinculadas/desactivadas con signOut y nunca crea cuentas ni usa linkWithCredential', async () => {
+      const cuentasBefore = [...mockFs.docs.keys()].filter((k) => k.startsWith('cuentas/')).length;
+      const authLinksBefore = [...mockFs.docs.keys()].filter((k) => k.startsWith('auth_links/')).length;
+      const adminLinkBefore = JSON.stringify(mockFs.docs.get('auth_links/fb-admin-1-prod-uid'));
+      const adminDocBefore = mockFs.docs.get('cuentas/admin-1-uid')!;
+      const adminMfaSecret = String(adminDocBefore.mfaSecret || '');
+      const baseNow = Math.floor(Date.now() / 1000) + 15;
+
+      // 1) ADMIN 1 vinculado en /auth_links (con sign_in_provider: 'google.com' y MFA activo)
+      const adminGoogleToken = signTestFirebaseIdToken({
+        sub: 'fb-admin-1-prod-uid',
+        email: 'identidad.vinculada@example.test',
+        signInProvider: 'google.com',
+        iat: baseNow,
+        auth_time: baseNow,
+        exp: baseNow + 3600,
+      });
+
+      let adminPopupCalls = 0;
+      let adminSignOutCalls = 0;
+      const googleMfaStep1 = await loginWithGoogleViaServer({
+        clientGoogleAuthAdapter: {
+          signInWithGooglePopup: async () => {
+            adminPopupCalls += 1;
+            return { getIdToken: async () => adminGoogleToken };
+          },
+          signOut: async () => {
+            adminSignOutCalls += 1;
+          },
+          fetchImpl: ((url: any, init?: any) => fetch(`${apiBase}${url}`, init)) as typeof fetch,
+        },
+      });
+      assert.equal(adminPopupCalls, 1);
+      assert.equal(adminSignOutCalls, 0);
+      assert.equal(googleMfaStep1.success, false);
+      assert.equal(googleMfaStep1.mfaRequired, true);
+      assert.equal(googleMfaStep1.firebaseIdToken, adminGoogleToken);
+      assert.equal(getAuthSessionToken(), null, 'No debe guardar sesión antes de verificar TOTP');
+
+      // Paso 2 MFA reutilizando el token verificado (sin repetir popup)
+      const googleMfaStep2 = await loginWithGoogleViaServer({
+        existingIdToken: googleMfaStep1.firebaseIdToken!,
+        totpCode: computeTotpCode(adminMfaSecret),
+        clientGoogleAuthAdapter: {
+          signInWithGooglePopup: async () => {
+            throw new Error('No debe volver a abrir el popup de Google al completar TOTP');
+          },
+          signOut: async () => {
+            adminSignOutCalls += 1;
+          },
+          fetchImpl: ((url: any, init?: any) => fetch(`${apiBase}${url}`, init)) as typeof fetch,
+        },
+      });
+      assert.equal(googleMfaStep2.success, true);
+      assert.equal(googleMfaStep2.cuenta?.uid, 'admin-1-uid');
+      assert.equal(googleMfaStep2.cuenta?.rol, 'ADMIN');
+      assert.equal(googleMfaStep2.cuenta?.personaId, 'pers-admin-1');
+      assert.equal(getAuthSessionToken(), adminGoogleToken);
+
+      const rAdminSync = await fetch(`${apiBase}/api/admin/indices/sincronizar`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${googleMfaStep2.sessionToken}` },
+      });
+      assert.equal(rAdminSync.status, 200, 'ADMIN 1 autenticado con Google vinculado debe acceder a rutas ADMIN');
+
+      // 2) Cuenta Google NO vinculada -> 403 ACCOUNT_NOT_LINKED + signOut obligatorio + cero altas
+      const unlinkedGoogleToken = signTestFirebaseIdToken({
+        sub: 'fb-google-no-vinculado-999',
+        email: 'admin1@gmail.com',
+        signInProvider: 'google.com',
+        iat: baseNow,
+        auth_time: baseNow,
+        exp: baseNow + 3600,
+      });
+      let unlinkedSignOutCalls = 0;
+      const unlinkedRes = await loginWithGoogleViaServer({
+        clientGoogleAuthAdapter: {
+          signInWithGooglePopup: async () => ({ getIdToken: async () => unlinkedGoogleToken }),
+          signOut: async () => {
+            unlinkedSignOutCalls += 1;
+          },
+          fetchImpl: ((url: any, init?: any) => fetch(`${apiBase}${url}`, init)) as typeof fetch,
+        },
+      });
+      assert.equal(unlinkedRes.success, false);
+      assert.equal(unlinkedRes.code, 'ACCOUNT_NOT_LINKED');
+      assert.equal(unlinkedSignOutCalls, 1, 'Debe cerrar sesión en Firebase Auth si la cuenta Google no está vinculada');
+      assert.equal(getAuthSessionToken(), null, 'Debe limpiar el token de sesión al denegar acceso');
+      assert.equal(
+        mockFs.docs.has('cuentas/fb-google-no-vinculado-999'),
+        false,
+        'No debe crear cuentas automáticamente'
+      );
+      assert.equal(
+        mockFs.docs.has('auth_links/fb-google-no-vinculado-999'),
+        false,
+        'No debe crear auth_links automáticamente'
+      );
+
+      // 3) Cuenta Google vinculada a usuario de rol USUARIO (NO ADMIN) -> nunca eleva a ADMIN
+      const userGoogleToken = signTestFirebaseIdToken({
+        sub: 'fb-ug-01-uid',
+        email: 'agente.google@example.test',
+        signInProvider: 'google.com',
+        iat: baseNow,
+        auth_time: baseNow,
+        exp: baseNow + 3600,
+      });
+      const userGoogleRes = await loginWithGoogleViaServer({
+        clientGoogleAuthAdapter: {
+          signInWithGooglePopup: async () => ({ getIdToken: async () => userGoogleToken }),
+          signOut: async () => {},
+          fetchImpl: ((url: any, init?: any) => fetch(`${apiBase}${url}`, init)) as typeof fetch,
+        },
+      });
+      assert.equal(userGoogleRes.success, true);
+      assert.equal(userGoogleRes.cuenta?.uid, 'legacy-ug-01');
+      assert.equal(userGoogleRes.cuenta?.rol, 'USUARIO');
+
+      const rUserToAdmin = await fetch(`${apiBase}/api/admin/indices/sincronizar`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${userGoogleRes.sessionToken}` },
+      });
+      assert.equal(rUserToAdmin.status, 403, 'Una cuenta Google vinculada como USUARIO no puede acceder a rutas ADMIN');
+
+      // 4) Cuenta Google vinculada a cuenta desactivada -> 403 ACCOUNT_DISABLED + signOut
+      mockFs.docs.set('cuentas/disabled-admin-test', {
+        uid: 'disabled-admin-test',
+        username: 'admin_disabled',
+        nombre: 'ADMIN INACTIVO',
+        rol: 'ADMIN',
+        activo: false,
+        tipoServicio: 'GUARDIA',
+        personaId: null,
+        requiereCambioCredenciales: false,
+      });
+      mockFs.docs.set('auth_links/fb-disabled-google-uid', {
+        cuentaUid: 'disabled-admin-test',
+        activo: true,
+      });
+      const disabledGoogleToken = signTestFirebaseIdToken({
+        sub: 'fb-disabled-google-uid',
+        email: 'inactivo@example.test',
+        signInProvider: 'google.com',
+        iat: baseNow,
+        auth_time: baseNow,
+        exp: baseNow + 3600,
+      });
+      let disabledSignOutCalls = 0;
+      const disabledRes = await loginWithGoogleViaServer({
+        clientGoogleAuthAdapter: {
+          signInWithGooglePopup: async () => ({ getIdToken: async () => disabledGoogleToken }),
+          signOut: async () => {
+            disabledSignOutCalls += 1;
+          },
+          fetchImpl: ((url: any, init?: any) => fetch(`${apiBase}${url}`, init)) as typeof fetch,
+        },
+      });
+      assert.equal(disabledRes.success, false);
+      assert.equal(disabledRes.code, 'ACCOUNT_DISABLED');
+      assert.equal(disabledSignOutCalls, 1);
+      assert.equal(getAuthSessionToken(), null);
+      mockFs.docs.delete('cuentas/disabled-admin-test');
+      mockFs.docs.delete('auth_links/fb-disabled-google-uid');
+
+      // 5) Errores de popup Google mapeados sin llamar al backend ni filtrar secretos ni mencionar correos
+      for (const [sdkCode, expectedCode] of [
+        ['auth/popup-closed-by-user', 'POPUP_CLOSED'],
+        ['auth/popup-blocked', 'POPUP_BLOCKED'],
+      ] as const) {
+        let calledServer = false;
+        const errRes = await loginWithGoogleViaServer({
+          clientGoogleAuthAdapter: {
+            signInWithGooglePopup: async () => {
+              const e: any = new Error(`Firebase: (${sdkCode}) AIzaFakeSecret999`);
+              e.code = sdkCode;
+              throw e;
+            },
+            signOut: async () => {},
+            fetchImpl: (async () => {
+              calledServer = true;
+              throw new Error('No debe contactar el backend cuando falla el popup');
+            }) as typeof fetch,
+          },
+        });
+        assert.equal(calledServer, false);
+        assert.equal(errRes.success, false);
+        assert.equal(errRes.code, expectedCode);
+        assert.equal(errRes.error?.includes('AIza'), false);
+        assert.equal(/correo|email|@grupo\.local/i.test(errRes.error || ''), false);
+      }
+
+      // 6) Invariantes: cero linkWithCredential, cero cambios en auth_links/cuentas y UI intacta
+      const cuentasAfter = [...mockFs.docs.keys()].filter((k) => k.startsWith('cuentas/')).length;
+      const authLinksAfter = [...mockFs.docs.keys()].filter((k) => k.startsWith('auth_links/')).length;
+      assert.equal(cuentasAfter, cuentasBefore);
+      assert.equal(authLinksAfter, authLinksBefore);
+      assert.equal(
+        JSON.stringify(mockFs.docs.get('auth_links/fb-admin-1-prod-uid')),
+        adminLinkBefore
+      );
+
+      const loginPageSrc = fs.readFileSync(
+        path.resolve(process.cwd(), 'src/pages/LoginPage.tsx'),
+        'utf8'
+      );
+      const authClientSrc = fs.readFileSync(
+        path.resolve(process.cwd(), 'src/services/authClientService.ts'),
+        'utf8'
+      );
+      const authContextSrc = fs.readFileSync(
+        path.resolve(process.cwd(), 'src/firebase/context.tsx'),
+        'utf8'
+      );
+      assert.ok(loginPageSrc.includes('btn-login-google'), 'LoginPage debe incluir el botón de acceso Google');
+      assert.ok(loginPageSrc.includes('btn-login-submit'), 'LoginPage debe conservar el formulario usuario y contraseña');
+      assert.ok(loginPageSrc.includes('loginWithGoogleViaServer'), 'LoginPage debe pasar el acceso Google por loginWithGoogleViaServer');
+      assert.equal(/linkWithCredential|updateEmail|verifyBeforeUpdateEmail/.test(loginPageSrc), false);
+      assert.equal(/linkWithCredential|updateEmail|verifyBeforeUpdateEmail/.test(authClientSrc), false);
+      assert.equal(/linkWithCredential|updateEmail|verifyBeforeUpdateEmail/.test(authContextSrc), false);
+      assert.equal(
+        authContextSrc.includes('c.email.toLowerCase() === fallbackEmail.toLowerCase()'),
+        false,
+        'AuthContext no debe emparejar cuentas Google por correo electrónico'
+      );
     });
   } finally {
     setAuthSessionToken(null);
