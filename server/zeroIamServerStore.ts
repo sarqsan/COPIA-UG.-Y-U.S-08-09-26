@@ -670,28 +670,65 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
 
     async saveDataProtectionAcceptance(record: DataProtectionAcceptanceRecord) {
       const ctx = requireAuthCtx();
-      const existing = await rest.getDocument(
-        `aceptaciones_proteccion_datos/${record.uid}`,
-        ctx.firebaseIdToken
+      const wrapStep = async <T>(stage: string, fn: () => Promise<T>): Promise<T> => {
+        try {
+          return await fn();
+        } catch (err: any) {
+          if (err && typeof err === 'object' && !err.dpStage) {
+            err.dpStage = stage;
+          }
+          throw err;
+        }
+      };
+
+      const rootPath = `aceptaciones_proteccion_datos/${record.uid}`;
+      const existing = await wrapStep('read_root', () =>
+        rest.getDocument(rootPath, ctx.firebaseIdToken)
       );
       if (!existing.exists) {
-        await rest.createDocument(
-          `aceptaciones_proteccion_datos/${record.uid}`,
-          record,
-          ctx.firebaseIdToken
-        );
-      } else if (existing.data?.version !== record.version) {
-        await rest.setDocument(
-          `aceptaciones_proteccion_datos/${record.uid}`,
-          record,
-          ctx.firebaseIdToken
+        try {
+          await wrapStep('create_root', () =>
+            rest.createDocument(rootPath, record, ctx.firebaseIdToken)
+          );
+        } catch (err: any) {
+          if (err instanceof FirestoreRestError && err.status === 409) {
+            const recheck = await wrapStep('recheck_root', () =>
+              rest.getDocument(rootPath, ctx.firebaseIdToken)
+            );
+            if (
+              !recheck.exists ||
+              recheck.data?.version !== record.version ||
+              recheck.data?.estado !== 'ACEPTADO'
+            ) {
+              throw err;
+            }
+          } else {
+            throw err;
+          }
+        }
+      } else if (
+        existing.data?.version !== record.version ||
+        existing.data?.estado !== 'ACEPTADO'
+      ) {
+        await wrapStep('update_root', () =>
+          rest.setDocument(rootPath, record, ctx.firebaseIdToken)
         );
       }
 
       const histPath = `aceptaciones_proteccion_datos/${record.uid}/historial/${record.version}`;
-      const existingHist = await rest.getDocument(histPath, ctx.firebaseIdToken);
+      const existingHist = await wrapStep('read_history', () =>
+        rest.getDocument(histPath, ctx.firebaseIdToken)
+      );
       if (!existingHist.exists) {
-        await rest.createDocument(histPath, record, ctx.firebaseIdToken);
+        try {
+          await wrapStep('create_history', () =>
+            rest.createDocument(histPath, record, ctx.firebaseIdToken)
+          );
+        } catch (err: any) {
+          if (!(err instanceof FirestoreRestError && err.status === 409)) {
+            throw err;
+          }
+        }
       }
     },
 
@@ -703,11 +740,20 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
 
     async listDataProtectionHistory(uid: string) {
       const ctx = requireAuthCtx();
-      const docs = await rest.listCollection(
-        `aceptaciones_proteccion_datos/${uid}/historial`,
-        ctx.firebaseIdToken
-      );
-      return docs.map((d) => d.data as DataProtectionAcceptanceRecord);
+      try {
+        const docs = await rest.runQuery({
+          collectionId: 'historial',
+          parentRelPath: `aceptaciones_proteccion_datos/${uid}`,
+          idToken: ctx.firebaseIdToken,
+        });
+        return docs.map((d) => d.data as DataProtectionAcceptanceRecord);
+      } catch {
+        const docs = await rest.listCollection(
+          `aceptaciones_proteccion_datos/${uid}/historial`,
+          ctx.firebaseIdToken
+        );
+        return docs.map((d) => d.data as DataProtectionAcceptanceRecord);
+      }
     },
 
     async getLatestAliasDecision(uid: string) {

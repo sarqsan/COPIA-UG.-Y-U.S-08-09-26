@@ -690,9 +690,18 @@ export async function acceptDataProtectionNoticeViaServer(): Promise<{
     });
     const data = await res.json();
     if (!res.ok || !data.success) {
+      const baseError = data?.error || 'No se pudo registrar la aceptación del aviso.';
+      const diagParts = [
+        typeof data?.code === 'string' && data.code ? data.code : '',
+        typeof data?.stage === 'string' && data.stage ? data.stage : '',
+      ].filter(Boolean);
+      const errorWithDiag =
+        diagParts.length > 0 && res.status >= 500
+          ? `${baseError} (${diagParts.join(' · ')})`
+          : baseError;
       return {
         success: false,
-        error: data?.error || 'No se pudo registrar la aceptación del aviso.',
+        error: errorWithDiag,
       };
     }
     return {

@@ -1649,6 +1649,186 @@ async function runSuite() {
     }
   );
 
+  await test(
+    'Z-10: POST /api/proteccion-datos/aceptar resiliente ante fallo de listado historial, idempotencia 409 y diagnóstico seguro',
+    async () => {
+      await withEnv(
+        {
+          NODE_ENV: 'production',
+          FIREBASE_PROJECT_ID: TEST_PROJECT_ID,
+          FIRESTORE_DATABASE_ID: TEST_DB_ID,
+          AUTH_SESSION_SECRET: 'z10-session-secret-64-chars-0123456789abcdef0123456789abcdef0123',
+          CSV_HMAC_SECRET: 'z10-csv-secret-64-chars-0123456789abcdef0123456789abcdef01234567',
+          FIREBASE_SERVICE_ACCOUNT_JSON: undefined,
+        },
+        async () => {
+          const z10VerifyOpts = {
+            projectId: TEST_PROJECT_ID,
+            publicKeysOverride: { [TEST_KID]: rsaPublicPem },
+          };
+          mockFs.docs.set('cuentas/dp-resilient-1', {
+            id: 'dp-resilient-1',
+            uid: 'dp-resilient-1',
+            email: 'dp_resilient@grupo.local',
+            rol: 'ADMIN',
+            tipoServicio: 'GUARDIA',
+            activo: true,
+            alias: 'ADMIN RESILIENTE',
+          });
+          mockFs.docs.set('auth_links/fb-dp-resilient-1', {
+            firebaseUid: 'fb-dp-resilient-1',
+            cuentaUid: 'dp-resilient-1',
+          });
+          mockFs.docs.delete('aceptaciones_proteccion_datos/dp-resilient-1');
+          mockFs.docs.delete(
+            `aceptaciones_proteccion_datos/dp-resilient-1/historial/${PROTECCION_DATOS_AVISO_VERSION}`
+          );
+
+          let blockHistorialList = true;
+          let failCreateRootWith403 = false;
+          let simulateConcurrent409OnRootCreate = false;
+
+          const customFetch: typeof fetch = async (input, init) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+            const method = (init?.method || 'GET').toUpperCase();
+
+            // 1. Simular 403 en listado/query de subcolección historial
+            if (
+              blockHistorialList &&
+              ((method === 'GET' && url.includes('/aceptaciones_proteccion_datos/dp-resilient-1/historial?')) ||
+                (method === 'POST' && url.includes('/aceptaciones_proteccion_datos/dp-resilient-1:runQuery')))
+            ) {
+              return new Response(
+                JSON.stringify({
+                  error: { code: 403, status: 'PERMISSION_DENIED', message: 'Denied list historial' },
+                }),
+                { status: 403, headers: { 'Content-Type': 'application/json' } }
+              );
+            }
+
+            // 2. Simular 403 real en escritura raíz o 409 concurrente
+            if (method === 'POST' && url.endsWith('/documents:commit') && typeof init?.body === 'string') {
+              const parsed = JSON.parse(init.body);
+              const firstWrite = parsed?.writes?.[0];
+              const targetName = String(firstWrite?.update?.name || '');
+              const isRootCreate =
+                targetName.endsWith('/aceptaciones_proteccion_datos/dp-resilient-1') &&
+                firstWrite?.currentDocument?.exists === false;
+
+              if (isRootCreate && failCreateRootWith403) {
+                return new Response(
+                  JSON.stringify({
+                    error: {
+                      code: 403,
+                      status: 'PERMISSION_DENIED',
+                      message: 'Missing or insufficient permissions for dp_resilient@grupo.local',
+                    },
+                  }),
+                  { status: 403, headers: { 'Content-Type': 'application/json' } }
+                );
+              }
+
+              if (isRootCreate && simulateConcurrent409OnRootCreate) {
+                simulateConcurrent409OnRootCreate = false;
+                // Simular que otra petición concurrente ya escribió la constancia vigente
+                mockFs.docs.set('aceptaciones_proteccion_datos/dp-resilient-1', {
+                  uid: 'dp-resilient-1',
+                  version: PROTECCION_DATOS_AVISO_VERSION,
+                  textoId: PROTECCION_DATOS_TEXTO_ID,
+                  estado: 'ACEPTADO',
+                  fechaHoraAceptacion: new Date().toISOString(),
+                });
+                return new Response(
+                  JSON.stringify({
+                    error: { code: 409, status: 'ALREADY_EXISTS', message: 'Document already exists' },
+                  }),
+                  { status: 409, headers: { 'Content-Type': 'application/json' } }
+                );
+              }
+            }
+
+            return fetch(input, init);
+          };
+
+          const store = createZeroIamServerStore({
+            projectId: TEST_PROJECT_ID,
+            databaseId: TEST_DB_ID,
+            emulatorHost: new URL(mockFs.baseUrl).host,
+            fetchImpl: customFetch,
+            idTokenVerifyOptions: z10VerifyOpts,
+          });
+          const { app } = await createServerApp({
+            store,
+            enableFrontendMiddleware: false,
+            zeroIamVerifyOptions: z10VerifyOpts,
+          });
+          const srv = http.createServer(app);
+          await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+          const apiBase = `http://127.0.0.1:${(srv.address() as any).port}`;
+
+          try {
+            const token = signTestFirebaseIdToken({
+              sub: 'fb-dp-resilient-1',
+              email: 'dp_resilient@grupo.local',
+            });
+
+            // A. Fallo real 403 en create_root -> HTTP 500 con diagnóstico estructurado seguro (sin email/PII)
+            failCreateRootWith403 = true;
+            const rDenied = await fetch(`${apiBase}/api/proteccion-datos/aceptar`, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                aceptado: true,
+                version: PROTECCION_DATOS_AVISO_VERSION,
+                textoId: PROTECCION_DATOS_TEXTO_ID,
+              }),
+            });
+            assert.equal(rDenied.status, 500);
+            const deniedBody = await rDenied.json();
+            assert.equal(deniedBody.success, false);
+            assert.equal(deniedBody.code, 'DP_ACCEPT_PERMISSION_DENIED');
+            assert.equal(deniedBody.stage, 'create_root');
+            assert.equal(deniedBody.firestoreCode, 'PERMISSION_DENIED');
+            assert.equal(deniedBody.error, 'No se pudo registrar la constancia de aceptación.');
+            assert.ok(!JSON.stringify(deniedBody).includes('dp_resilient@grupo.local'));
+
+            // B. Carrera concurrente 409 en create_root + 403 en listDataProtectionHistory -> 201 OK resiliente
+            failCreateRootWith403 = false;
+            simulateConcurrent409OnRootCreate = true;
+            blockHistorialList = true;
+            const rOk = await fetch(`${apiBase}/api/proteccion-datos/aceptar`, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                aceptado: true,
+                version: PROTECCION_DATOS_AVISO_VERSION,
+                textoId: PROTECCION_DATOS_TEXTO_ID,
+              }),
+            });
+            assert.equal(rOk.status, 201);
+            const okBody = await rOk.json();
+            assert.equal(okBody.success, true);
+            assert.equal(okBody.proteccionDatos?.aceptadoVigente, true);
+            assert.equal(okBody.proteccionDatos?.historialAceptaciones?.length, 1);
+
+            // C. GET /api/proteccion-datos/estado también resiliente cuando listDataProtectionHistory falla
+            const rEstado = await fetch(`${apiBase}/api/proteccion-datos/estado`, {
+              headers: { Authorization: `Bearer ${token}` },
+            });
+            assert.equal(rEstado.status, 200);
+            const estadoBody = await rEstado.json();
+            assert.equal(estadoBody.success, true);
+            assert.equal(estadoBody.aceptadoVigente, true);
+            assert.equal(estadoBody.historialAceptaciones?.length, 1);
+          } finally {
+            srv.closeAllConnections?.();
+            await new Promise<void>((resolve) => srv.close(() => resolve()));
+          }
+        }
+      );
+    }
+  );
+
   await mockFs.close();
 
   console.log('\n====================================================================');
