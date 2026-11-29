@@ -60,6 +60,7 @@ import {
   updatePasswordWithIdTokenRest,
 } from './server/firebaseAuthRestClient.js';
 import {
+  FirebaseIdTokenVerificationError,
   getConfiguredFirebaseProjectId,
   verifyFirebaseIdTokenZeroIam,
   type VerifyFirebaseIdTokenOptions,
@@ -69,7 +70,10 @@ import {
   validateWebPushSubscription,
   type WebPushSubscriptionInput,
 } from './server/webPushVapidService.js';
-import { runWithZeroIamAuthContext } from './server/zeroIamServerStore.js';
+import {
+  runWithZeroIamAuthContext,
+  type ZeroIamRequestAuthContext,
+} from './server/zeroIamServerStore.js';
 import { validateStrongPassword } from './src/utils/passwordPolicy.js';
 import {
   findDisallowedProfileFields,
@@ -607,71 +611,82 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
   app.post('/api/auth/login', authLoginLimiter, async (req: Request, res: Response) => {
     try {
-      const { identifier, password, totpCode } = req.body || {};
-      const cleanId = String(identifier || '').trim().toLowerCase();
-      const rawPassword = String(password || '');
-
-      if (!cleanId || !rawPassword) {
-        return res.status(400).json({
-          success: false,
-          error: 'Debes introducir identificador de usuario y contraseña.',
-        });
-      }
+      const { identifier, password, totpCode, firebaseIdToken: bodyIdToken } = req.body || {};
 
       // =====================================================================
-      // MODO ZERO-IAM: Firebase Auth nativo (Identity Toolkit REST) + RS256
-      //                + lectura en Firestore REST con el ID Token del usuario.
-      //                No abre /cuentas a anónimos ni emite cookies sustitutivas.
+      // MODO ZERO-IAM: El navegador autentica con Firebase Client SDK
+      //                (signInWithEmailAndPassword) y envía exclusivamente el
+      //                Firebase ID Token (sin transmitir contraseñas al servidor).
+      //                El servidor verifica RS256, comprueba revocación y resuelve
+      //                la cuenta vía /cuentas o /auth_links bajo firestore.rules.
       // =====================================================================
       if (isZeroIamMode) {
-        const candidateEmail = cleanId.includes('@') ? cleanId : `${cleanId}@grupo.local`;
-        let authRes;
-        try {
-          authRes = await signInWithEmailPasswordRest(candidateEmail, rawPassword, {
-            fetchImpl: options.authRestFetchImpl,
-          });
-        } catch (authErr: any) {
-          const status =
-            authErr instanceof FirebaseAuthRestError ? authErr.httpStatus : 401;
-          recordSecurityAudit(
-            req,
-            {
-              event: 'LOGIN_FALLIDO',
-              actorUid: cleanId,
-              outcome: 'DENIED',
-              detail: `Autenticación Firebase Auth rechazada (${authErr?.code || 'INVALID_CREDENTIALS'}).`,
-            },
-            persistAudit
-          );
-          return res.status(status).json({
+        const authHeader = String(req.headers.authorization || '').trim();
+        const headerToken = authHeader.toLowerCase().startsWith('bearer ')
+          ? authHeader.slice(7).trim()
+          : '';
+        const rawIdToken =
+          typeof bodyIdToken === 'string' && bodyIdToken.trim()
+            ? bodyIdToken.trim()
+            : headerToken;
+
+        if (!rawIdToken) {
+          return res.status(400).json({
             success: false,
-            code: authErr?.code || 'INVALID_LOGIN_CREDENTIALS',
+            code: 'CLIENT_ID_TOKEN_REQUIRED',
             error:
-              authErr instanceof FirebaseAuthRestError
-                ? authErr.message
-                : 'Usuario o contraseña incorrectos.',
+              'El inicio de sesión requiere un token de Firebase Authentication obtenido desde el navegador.',
           });
         }
 
         let verified;
         try {
-          verified = await verifyFirebaseIdTokenZeroIam(authRes.idToken, {
+          verified = await verifyFirebaseIdTokenZeroIam(rawIdToken, {
             projectId: getConfiguredFirebaseProjectId(),
             ...(options.zeroIamVerifyOptions || {}),
           });
-        } catch {
+        } catch (verifyErr: any) {
+          const vCode =
+            verifyErr instanceof FirebaseIdTokenVerificationError ? verifyErr.code : 'INVALID_SIGNATURE';
+          recordSecurityAudit(
+            req,
+            {
+              event: 'LOGIN_FALLIDO',
+              actorUid: 'anonymous',
+              outcome: 'DENIED',
+              detail: `Verificación RS256 de Firebase ID Token rechazada (${vCode}).`,
+            },
+            persistAudit
+          );
+          if (vCode === 'TOKEN_EXPIRED') {
+            return res.status(401).json({
+              success: false,
+              code: 'TOKEN_EXPIRED',
+              error: 'El token de autenticación ha expirado. Vuelve a iniciar sesión.',
+            });
+          }
+          if (vCode === 'CERTS_UNAVAILABLE') {
+            return res.status(503).json({
+              success: false,
+              code: 'AUTH_CONFIG_ERROR',
+              error:
+                'No se pudieron obtener las claves públicas de verificación de Firebase Authentication.',
+            });
+          }
           return res.status(401).json({
             success: false,
-            error: 'No se pudo verificar el token emitido por Firebase Auth.',
+            code: 'TOKEN_INVALID',
+            error:
+              'El token de autenticación es inválido o no pertenece a este proyecto. Vuelve a iniciar sesión.',
           });
         }
 
-        return await runWithZeroIamAuthContext(
-          {
-            firebaseIdToken: authRes.idToken,
-            firebaseUid: verified.uid,
-          },
-          async () => {
+        const loginCtx: ZeroIamRequestAuthContext = {
+          firebaseIdToken: rawIdToken,
+          firebaseUid: verified.uid,
+        };
+
+        return await runWithZeroIamAuthContext(loginCtx, async () => {
             let account;
             try {
               account = await store.resolveAuthenticatedAccountByFirebaseUid!(verified.uid);
@@ -722,6 +737,35 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
                 success: false,
                 code: 'ACCOUNT_DISABLED',
                 error: 'Tu cuenta se encuentra desactivada. Contacta con los administradores.',
+              });
+            }
+
+            loginCtx.cuentaUid = account.uid;
+            loginCtx.rol = account.rol === 'ADMIN' ? 'ADMIN' : 'USUARIO';
+            loginCtx.personaId = account.personaId ?? null;
+            loginCtx.tipoServicio = account.tipoServicio === 'US' ? 'US' : 'GUARDIA';
+
+            const revoked = await store.isSessionJtiRevoked(verified.tokenHash).catch(() => false);
+            if (
+              revoked ||
+              (account.tokenValidAfter &&
+                verified.authTime < Math.floor(account.tokenValidAfter / 1000))
+            ) {
+              recordSecurityAudit(
+                req,
+                {
+                  event: 'LOGIN_FALLIDO',
+                  actorUid: account.uid,
+                  actorRol: account.rol,
+                  outcome: 'DENIED',
+                  detail: 'Firebase ID Token revocado o anterior a tokenValidAfter.',
+                },
+                persistAudit
+              );
+              return res.status(401).json({
+                success: false,
+                code: 'TOKEN_EXPIRED',
+                error: 'La sesión anterior fue revocada o expiró. Vuelve a iniciar sesión.',
               });
             }
 
@@ -784,7 +828,8 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
                 actorUid: account.uid,
                 actorRol: account.rol,
                 outcome: 'SUCCESS',
-                detail: 'Inicio de sesión verificado con Firebase Auth nativo (ID Token RS256, Zero-IAM).',
+                detail:
+                  'Inicio de sesión verificado con Firebase ID Token RS256 emitido en cliente (Zero-IAM).',
               },
               persistAudit
             );
@@ -792,9 +837,9 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             return res.status(200).json({
               success: true,
               authMode: 'firebase-id-token',
-              sessionToken: authRes.idToken,
-              firebaseIdToken: authRes.idToken,
-              firebaseRefreshToken: authRes.refreshToken,
+              sessionToken: rawIdToken,
+              firebaseIdToken: rawIdToken,
+              firebaseRefreshToken: null,
               expiresAt: new Date(verified.exp * 1000).toISOString(),
               firebaseCustomToken: null,
               hashUpgraded: false,
@@ -811,6 +856,16 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             });
           }
         );
+      }
+
+      const cleanId = String(identifier || '').trim().toLowerCase();
+      const rawPassword = String(password || '');
+
+      if (!cleanId || !rawPassword) {
+        return res.status(400).json({
+          success: false,
+          error: 'Debes introducir identificador de usuario y contraseña.',
+        });
       }
 
       const clientIp = getClientIp(req);

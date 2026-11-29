@@ -254,7 +254,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
           </div>
           <h1 className="text-xl font-black tracking-tight">Portal Operativo de Cuadrantes</h1>
           <p className="text-xs text-slate-300">
-            Acceso autenticado en servidor — Unidades U.G. y U.S.
+            Acceso Firebase Auth con verificación de token — Unidades U.G. y U.S.
           </p>
         </div>
 
@@ -271,7 +271,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
 
           <div>
             <label htmlFor="login-identifier" className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-              Usuario o correo institucional
+              Correo electrónico o usuario institucional
             </label>
             <div className="relative">
               <User className="absolute left-3 top-3 w-4 h-4 text-slate-400" />
@@ -282,10 +282,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
                 required
                 value={identifier}
                 onChange={(e) => setIdentifier(e.target.value)}
-                placeholder="Introduce tu usuario"
+                placeholder="correo@ejemplo.com o usuario"
                 className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 py-2.5 pl-10 pr-3 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
               />
             </div>
+            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              Usa tu correo de Firebase Auth (o tu identificador si tu cuenta está vinculada a @grupo.local).
+            </p>
           </div>
 
           <div>
@@ -341,7 +344,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginComplete }) => {
             className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm shadow-lg flex items-center justify-center gap-2 transition disabled:opacity-50 cursor-pointer"
           >
             <LogIn className="w-4 h-4" />
-            <span>{loading ? 'Verificando en servidor...' : 'Iniciar Sesión'}</span>
+            <span>{loading ? 'Autenticando sesión...' : 'Iniciar Sesión'}</span>
           </button>
 
           <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2 text-center">

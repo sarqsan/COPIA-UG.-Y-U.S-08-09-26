@@ -47,22 +47,56 @@ function getApiKeyOrThrow(overrideKey?: string): string {
   return key;
 }
 
-function mapIdentityToolkitError(rawCode: string, fallbackStatus: number): FirebaseAuthRestError {
-  const normalized = String(rawCode || 'AUTH_ERROR').split(':')[0].trim().toUpperCase();
+export function mapIdentityToolkitError(rawCode: string, fallbackStatus: number): FirebaseAuthRestError {
+  const fullUpper = String(rawCode || 'AUTH_ERROR').trim().toUpperCase();
+  const normalized = fullUpper.split(':')[0].trim();
+
+  if (
+    fullUpper.includes('REFERER') ||
+    normalized === 'API_KEY_INVALID' ||
+    normalized === 'API_KEY_HTTP_REFERRER_BLOCKED' ||
+    normalized === 'API_KEY_SERVICE_BLOCKED' ||
+    normalized === 'API_KEY_MISSING'
+  ) {
+    return new FirebaseAuthRestError(
+      'AUTH_CONFIG_ERROR',
+      fallbackStatus >= 400 ? fallbackStatus : 503,
+      'Error de configuración de Firebase Authentication o Web API Key rechazada.'
+    );
+  }
+
   switch (normalized) {
+    case 'OPERATION_NOT_ALLOWED':
+    case 'CONFIGURATION_NOT_FOUND':
+      return new FirebaseAuthRestError(
+        'AUTH_PROVIDER_DISABLED',
+        400,
+        'El proveedor de acceso por correo electrónico y contraseña no está habilitado en Firebase Authentication.'
+      );
+    case 'UNAUTHORIZED_DOMAIN':
+      return new FirebaseAuthRestError(
+        'UNAUTHORIZED_DOMAIN',
+        403,
+        'Este dominio no está autorizado en Firebase Authentication.'
+      );
     case 'EMAIL_NOT_FOUND':
     case 'INVALID_PASSWORD':
     case 'INVALID_LOGIN_CREDENTIALS':
-      return new FirebaseAuthRestError(normalized, 401, 'Usuario o contraseña incorrectos.');
+    case 'INVALID_EMAIL':
+      return new FirebaseAuthRestError(
+        'INVALID_CREDENTIALS',
+        401,
+        'Correo electrónico o contraseña incorrectos.'
+      );
     case 'USER_DISABLED':
       return new FirebaseAuthRestError(
-        normalized,
+        'ACCOUNT_DISABLED',
         403,
         'Tu cuenta se encuentra desactivada. Contacta con los administradores.'
       );
     case 'TOO_MANY_ATTEMPTS_TRY_LATER':
       return new FirebaseAuthRestError(
-        normalized,
+        'TOO_MANY_REQUESTS',
         429,
         'Demasiados intentos fallidos. Espera unos minutos antes de reintentar.'
       );
@@ -79,18 +113,23 @@ function mapIdentityToolkitError(rawCode: string, fallbackStatus: number): Fireb
         'La contraseña no cumple los requisitos mínimos de complejidad.'
       );
     case 'INVALID_ID_TOKEN':
+      return new FirebaseAuthRestError(
+        'TOKEN_INVALID',
+        401,
+        'El token de autenticación no es válido. Vuelve a iniciar sesión.'
+      );
     case 'TOKEN_EXPIRED':
     case 'CREDENTIAL_TOO_OLD_LOGIN_AGAIN':
       return new FirebaseAuthRestError(
-        normalized,
+        'TOKEN_EXPIRED',
         401,
-        'Sesión expirada o credencial demasiado antigua. Vuelve a iniciar sesión.'
+        'El token de autenticación ha expirado. Vuelve a iniciar sesión.'
       );
     default:
       return new FirebaseAuthRestError(
         normalized,
         fallbackStatus >= 400 ? fallbackStatus : 400,
-        'No se pudo completar la operación con Firebase Auth.'
+        'Error al verificar la operación con Firebase Authentication.'
       );
   }
 }
