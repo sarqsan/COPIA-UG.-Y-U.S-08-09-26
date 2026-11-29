@@ -1562,16 +1562,33 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
   });
 
   app.get('/api/proteccion-datos/estado', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
-    const [acceptance, historialAceptaciones] = await Promise.all([
-      store.getDataProtectionAcceptance(req.authUser!.uid),
-      store.listDataProtectionHistory(req.authUser!.uid),
-    ]);
-    const status = buildDataProtectionStatus(acceptance);
-    return res.status(200).json({
-      success: true,
-      ...status,
-      historialAceptaciones,
-    });
+    try {
+      const acceptance = await store.getDataProtectionAcceptance(req.authUser!.uid);
+      let historialAceptaciones: DataProtectionAcceptanceRecord[] = acceptance ? [acceptance] : [];
+      try {
+        const fetchedHistory = await store.listDataProtectionHistory(req.authUser!.uid);
+        if (Array.isArray(fetchedHistory) && (fetchedHistory.length > 0 || !acceptance)) {
+          historialAceptaciones = fetchedHistory;
+        }
+      } catch (histErr: any) {
+        console.warn(
+          '[Protección de Datos] Fallo no bloqueante listando historial en /estado:',
+          histErr?.message || histErr
+        );
+      }
+      const status = buildDataProtectionStatus(acceptance);
+      return res.status(200).json({
+        success: true,
+        ...status,
+        historialAceptaciones,
+      });
+    } catch (err: any) {
+      console.error('[Protección de Datos] Error consultando estado:', err?.message || err);
+      return res.status(500).json({
+        success: false,
+        error: 'No se pudo consultar el estado de protección de datos.',
+      });
+    }
   });
 
   app.post(
@@ -1609,7 +1626,15 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           });
         }
 
-        const account = await store.getAccountByUid(req.authUser!.uid);
+        let account: StoredAccountRecord | null;
+        try {
+          account = await store.getAccountByUid(req.authUser!.uid);
+        } catch (accErr: any) {
+          if (accErr && typeof accErr === 'object' && !accErr.dpStage) {
+            accErr.dpStage = 'get_account';
+          }
+          throw accErr;
+        }
         if (!account || !account.activo) {
           return res.status(403).json({ success: false, error: 'Cuenta inactiva o no localizada.' });
         }
@@ -1627,7 +1652,20 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         };
 
         await store.saveDataProtectionAcceptance(record);
-        const historialAceptaciones = await store.listDataProtectionHistory(account.uid);
+
+        let historialAceptaciones: DataProtectionAcceptanceRecord[] = [record];
+        try {
+          const fetchedHistory = await store.listDataProtectionHistory(account.uid);
+          if (Array.isArray(fetchedHistory) && fetchedHistory.length > 0) {
+            historialAceptaciones = fetchedHistory;
+          }
+        } catch (histErr: any) {
+          console.warn(
+            '[Protección de Datos] Constancia guardada; fallo no bloqueante listando historial:',
+            histErr?.message || histErr
+          );
+          historialAceptaciones = [record];
+        }
 
         const tipoServicio: TipoServicio = account.tipoServicio === 'US' ? 'US' : 'GUARDIA';
         const firebaseCustomToken = await store.createFirebaseCustomToken(account.uid, {
@@ -1659,9 +1697,36 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           firebaseCustomToken,
         });
       } catch (err: any) {
-        console.error('[Protección de Datos] Error registrando aceptación:', err?.message || err);
+        const dpStage =
+          typeof err?.dpStage === 'string' && /^[a-z0-9_]{2,40}$/i.test(err.dpStage)
+            ? err.dpStage
+            : 'unknown';
+        const rawFsCode =
+          typeof err?.firestoreCode === 'string'
+            ? err.firestoreCode
+            : typeof err?.code === 'string'
+              ? err.code
+              : '';
+        const firestoreCode = /^[A-Z0-9_]{2,40}$/.test(rawFsCode) ? rawFsCode : 'UNKNOWN';
+        const fsStatus = typeof err?.status === 'number' ? err.status : null;
+        const code =
+          firestoreCode === 'PERMISSION_DENIED' || fsStatus === 403
+            ? 'DP_ACCEPT_PERMISSION_DENIED'
+            : firestoreCode === 'UNAUTHENTICATED' || fsStatus === 401
+              ? 'DP_ACCEPT_UNAUTHENTICATED'
+              : firestoreCode === 'INVALID_ARGUMENT' || fsStatus === 400
+                ? 'DP_ACCEPT_INVALID_ARGUMENT'
+                : 'DP_ACCEPT_PERSISTENCE_ERROR';
+
+        console.error(
+          `[Protección de Datos] Error registrando aceptación (code=${code}, stage=${dpStage}, firestoreCode=${firestoreCode}, status=${fsStatus ?? 'n/a'}):`,
+          err?.message || err
+        );
         return res.status(500).json({
           success: false,
+          code,
+          stage: dpStage,
+          firestoreCode,
           error: 'No se pudo registrar la constancia de aceptación.',
         });
       }

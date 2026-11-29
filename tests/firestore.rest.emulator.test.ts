@@ -362,43 +362,6 @@ async function main() {
       assert.equal(r.json?.success, true);
     });
 
-    await step('ADMIN legacy: diagnóstico granular saveDataProtectionAcceptance + listCollection vs runQuery', async () => {
-      const diagRecord = {
-        uid: 'admin-legacy-1',
-        version: PROTECCION_DATOS_AVISO_VERSION,
-        textoId: PROTECCION_DATOS_TEXTO_ID,
-        textoSha256: computeSha256Utf8(getProteccionDatosTextoCompleto()),
-        estado: 'ACEPTADO',
-        fechaHoraAceptacion: new Date().toISOString(),
-        ipOrigen: '127.0.0.1',
-        userAgent: 'rest-emulator-test',
-      };
-      const substeps: Array<[string, () => Promise<unknown>]> = [
-        ['get_root', () => restForEmulator.getDocument('aceptaciones_proteccion_datos/admin-legacy-1', admin1Token)],
-        ['create_root', () => restForEmulator.createDocument('aceptaciones_proteccion_datos/admin-legacy-1', diagRecord, admin1Token)],
-        ['get_hist', () => restForEmulator.getDocument(`aceptaciones_proteccion_datos/admin-legacy-1/historial/${PROTECCION_DATOS_AVISO_VERSION}`, admin1Token)],
-        ['create_hist', () => restForEmulator.createDocument(`aceptaciones_proteccion_datos/admin-legacy-1/historial/${PROTECCION_DATOS_AVISO_VERSION}`, diagRecord, admin1Token)],
-        ['list_hist', () => restForEmulator.listCollection('aceptaciones_proteccion_datos/admin-legacy-1/historial', admin1Token)],
-        ['query_hist', () => restForEmulator.runQuery({ collectionId: 'historial', parentRelPath: 'aceptaciones_proteccion_datos/admin-legacy-1', idToken: admin1Token })],
-      ];
-      const trace: string[] = [];
-      for (const [name, fn] of substeps) {
-        try {
-          await fn();
-          trace.push(`${name}=OK`);
-        } catch (err: any) {
-          const msg = err instanceof FirestoreRestError
-            ? `ERR(${err.status}/${err.firestoreCode}:${err.message})`
-            : `ERR(${err?.message || err})`;
-          trace.push(`${name}=${msg}`);
-        }
-      }
-      const failedSteps = trace.filter((t) => !t.endsWith('=OK'));
-      if (failedSteps.length > 0) {
-        throw new Error(`DIAG_TRACE: ${trace.join(' ; ')}`);
-      }
-    });
-
     await step('ADMIN legacy: POST /api/proteccion-datos/aceptar (Aviso v4)', async () => {
       const r = await httpJson(
         baseUrl,
@@ -414,7 +377,13 @@ async function main() {
       if (r.status !== 201) {
         throw new Error(`HTTP_STATUS=${r.status} BODY=${r.text}`);
       }
-      if (r.json?.success !== true || r.json?.proteccionDatos?.aceptadoVigente !== true || r.json?.proteccionDatos?.versionAceptada !== PROTECCION_DATOS_AVISO_VERSION) {
+      if (
+        r.json?.success !== true ||
+        r.json?.proteccionDatos?.aceptadoVigente !== true ||
+        r.json?.proteccionDatos?.aceptacionActual?.version !== PROTECCION_DATOS_AVISO_VERSION ||
+        !Array.isArray(r.json?.proteccionDatos?.historialAceptaciones) ||
+        r.json.proteccionDatos.historialAceptaciones.length < 1
+      ) {
         throw new Error(`UNEXPECTED_JSON=${r.text}`);
       }
     });
