@@ -34,6 +34,8 @@ import {
   buildSafeB1MigrationPlan,
   classifyHistoricalPasswordHash,
   convertHistoricalAccountToFirebaseAuthImportRecord,
+  diagnoseAccountRecoveryReadOnly,
+  formatAnonymizedDiagnosticReport,
   verifyFirebaseAuthImportEquivalence,
 } from '../scripts/prepararImportacionAuthB1.js';
 import {
@@ -1138,6 +1140,277 @@ async function run() {
       assert.equal(loginPageSrc.includes('btn-login-google'), false);
       assert.equal(loginPageSrc.includes('loginWithGoogleViaServer'), false);
       assert.equal(buildCanonicalTechnicalEmail('Arquero'), 'arquero@grupo.local');
+    });
+
+    // -----------------------------------------------------------------------
+    // R-09: Diagnóstico cruzado de solo lectura (/cuentas + /auth_links + Auth)
+    //       y garantía estricta de cero datos personales/secretos en salida
+    // -----------------------------------------------------------------------
+    await test('R-09: Diagnóstico cruzado detecta discrepancias /cuentas vs /auth_links, evita duplicar vínculos B2 en B1 y produce informe 100 % anonimizado', () => {
+      const salt = 'sal_secreta_no_imprimir_999';
+      const pwd = 'PasswordSecretaNoImprimir#2026';
+      const shaHex = crypto.createHash('sha256').update(`${salt}:${pwd}`, 'utf8').digest('hex');
+
+      const summary = diagnoseAccountRecoveryReadOnly({
+        projectId: 'startup-sanctuary-sln7n',
+        cuentas: [
+          {
+            uid: 'admin-google-only',
+            username: 'Admin 1',
+            email: 'admin1@grupo.local',
+            nombre: 'PersonaPrivadaUno',
+            rol: 'ADMIN',
+            tipoServicio: 'US',
+            activo: true,
+            passwordHash: shaHex,
+            passwordSalt: salt,
+          },
+          {
+            uid: 'cuenta-ya-b2',
+            username: 'rol1activo',
+            email: 'rol1activo@grupo.local',
+            nombre: 'PersonaPrivadaDos',
+            rol: 'USUARIO',
+            tipoServicio: 'US',
+            activo: true,
+            passwordHash: shaHex,
+            passwordSalt: salt,
+          },
+          {
+            uid: 'cuenta-b1-recuperable',
+            username: 'GarcíaRol1',
+            email: 'garcia.rol1@portal.es',
+            nombre: 'PersonaPrivadaTres',
+            rol: 'USUARIO',
+            tipoServicio: 'US',
+            activo: true,
+            passwordHash: shaHex,
+            passwordSalt: salt,
+            tokenValidAfter: 1730000000000,
+          },
+          {
+            uid: 'cuenta-b2-sin-hash',
+            username: 'rol2pendiente',
+            email: 'rol2pendiente@grupo.local',
+            nombre: 'PersonaPrivadaCuatro',
+            rol: 'USUARIO',
+            tipoServicio: 'US',
+            activo: true,
+            requiereCambioCredenciales: true,
+          },
+          {
+            uid: 'cuenta-baja',
+            username: 'bajaus',
+            rol: 'USUARIO',
+            tipoServicio: 'US',
+            activo: false,
+          },
+        ],
+        existingFirebaseUsers: [
+          {
+            localId: 'fb-google-admin1',
+            email: 'titularprivado@gmail.com',
+            providerUserInfo: [{ providerId: 'google.com' }],
+          },
+          {
+            localId: 'fb-b2-rol1',
+            email: 'rol1activo@portal.local',
+            passwordHash: 'base64dummyhash==',
+            providerUserInfo: [{ providerId: 'password' }],
+          },
+        ],
+        authLinks: [
+          { firebaseUid: 'fb-google-admin1', cuentaUid: 'admin-google-only' },
+          { firebaseUid: 'fb-b2-rol1', cuentaUid: 'cuenta-ya-b2' },
+          { firebaseUid: 'fb-bad-missing' },
+          { firebaseUid: 'fb-bad-space', cuentaUid: ' cuenta-b1-recuperable ' },
+          { firebaseUid: 'fb-bad-disabled', cuentaUid: 'cuenta-b2-sin-hash', activo: false },
+          { firebaseUid: 'fb-bad-dangling', cuentaUid: 'cuenta-inexistente' },
+          { firebaseUid: 'fb-bad-orphan', cuentaUid: 'cuenta-b2-sin-hash' },
+        ],
+      });
+
+      assert.equal(summary.totals.firestoreCuentasTotal, 5);
+      assert.equal(summary.totals.firestoreCuentasActive, 4);
+      assert.equal(summary.totals.firestoreCuentasDisabled, 1);
+      assert.equal(summary.totals.firebaseAuthTotal, 2);
+      assert.equal(summary.totals.firebaseAuthPasswordCount, 1);
+      assert.equal(summary.totals.firebaseAuthGoogleOnlyCount, 1);
+      assert.equal(summary.recoveryStateActiveAccounts.alreadyActivePasswordViaAuthLink, 1);
+      // admin-google-only y cuenta-b1-recuperable tienen hash importable y no tienen contraseña aún;
+      // cuenta-ya-b2 NO debe reimportarse porque ya tiene contraseña activa vía /auth_links!
+      assert.equal(summary.recoveryStateActiveAccounts.recoverableB1PreservingPassword, 2);
+      assert.equal(summary.recoveryStateActiveAccounts.requiresB2IndividualReset, 1);
+      assert.equal(summary.discrepancies.authLinkMissingCuentaUid, 1);
+      assert.equal(summary.discrepancies.authLinkWhitespaceCuentaUid, 1);
+      assert.equal(summary.discrepancies.authLinkDisabled, 1);
+      assert.equal(summary.discrepancies.authLinkDanglingCuenta, 1);
+      assert.equal(summary.discrepancies.authLinkOrphanFirebaseUid, 1);
+      assert.equal(summary.discrepancies.googleOnlyLinkedWithoutPassword, 1);
+      assert.equal(summary.discrepancies.legacyMsTokenValidAfter, 1);
+      assert.equal(summary.discrepancies.legacyUsernameNeedsNormalization, 2);
+      assert.equal(summary.discrepancies.legacyInternalDomainInAuth, 1);
+
+      const report = formatAnonymizedDiagnosticReport(summary);
+      for (const secretOrPii of [
+        salt,
+        pwd,
+        shaHex,
+        'PersonaPrivadaUno',
+        'PersonaPrivadaDos',
+        'PersonaPrivadaTres',
+        'PersonaPrivadaCuatro',
+        'titularprivado@gmail.com',
+        'garcia.rol1@portal.es',
+        'rol1activo@portal.local',
+        'admin-google-only',
+        'cuenta-ya-b2',
+      ]) {
+        assert.equal(
+          report.includes(secretOrPii),
+          false,
+          `El informe anonimizado JAMÁS debe exponer: ${secretOrPii}`
+        );
+      }
+    });
+
+    // -----------------------------------------------------------------------
+    // R-10: Matriz de aislamiento de permisos para los 4 perfiles obligatorios
+    //       (Arquero, ADMIN2, Rol 1 y Rol 2)
+    // -----------------------------------------------------------------------
+    await test('R-10: Matriz de acceso y aislamiento estricto de perfiles (Arquero, ADMIN2, Rol 1 y Rol 2)', async () => {
+      // Buscar el UID de Arquero provisionado en R-07
+      const arqueroEntry = mockAuth.usersByEmail.get('arquero@grupo.local');
+      assert.ok(arqueroEntry, 'Arquero debe estar presente en el almacén de pruebas tras R-07');
+
+      const arqueroInitialToken = signTestFirebaseIdToken({
+        uid: arqueroEntry.localId,
+        email: 'arquero@grupo.local',
+        signInProvider: 'password',
+      });
+      // 0a) Antes del cambio obligatorio de clave temporal -> bloqueado con 403
+      const prePwdChange = await fetch(`${apiBase}/api/proteccion-datos/aceptar`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${arqueroInitialToken}`,
+        },
+        body: JSON.stringify({
+          version: PROTECCION_DATOS_AVISO_VERSION,
+          textoId: PROTECCION_DATOS_TEXTO_ID,
+          aceptado: true,
+        }),
+      });
+      assert.equal(prePwdChange.status, 403, 'Arquero debe completar cambio obligatorio de clave antes de operar');
+
+      // 0b) Completar cambio obligatorio de contraseña en primer acceso
+      const arqueroFreshToken = signTestFirebaseIdToken({
+        uid: arqueroEntry.localId,
+        email: 'arquero@grupo.local',
+        signInProvider: 'password',
+        iat: Math.floor(Date.now() / 1000) + 2,
+        authTime: Math.floor(Date.now() / 1000) + 2,
+      });
+      const arqueroPwdRes = await changePasswordViaServer({
+        currentPassword: arqueroEntry.password,
+        newPassword: 'Arquero#Definitiva2026!',
+        expectedUsername: 'arquero',
+        clientPasswordAdapter: {
+          getCurrentUserIdentifier: () => 'arquero@grupo.local',
+          getCurrentSignInProvider: () => 'password',
+          reauthenticate: async () => {},
+          updatePasswordAndRefreshToken: async () => arqueroFreshToken,
+          fetchImpl: ((url: any, init?: any) => fetch(`${apiBase}${url}`, init)) as typeof fetch,
+        },
+      });
+      assert.equal(arqueroPwdRes.success, true, `Cambio inicial de Arquero falló: ${arqueroPwdRes.error}`);
+
+      // 0c) Antes de aceptar el Aviso v4, Arquero queda retenido con 451 en rutas protegidas
+      const preAviso = await fetch(`${apiBase}/api/admin/cuentas/estado-auth`, {
+        headers: { Authorization: `Bearer ${arqueroFreshToken}` },
+      });
+      assert.equal(preAviso.status, 451, 'Arquero sin aceptación del Aviso v4 debe recibir 451');
+
+      const acceptRes = await fetch(`${apiBase}/api/proteccion-datos/aceptar`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${arqueroFreshToken}`,
+        },
+        body: JSON.stringify({
+          version: PROTECCION_DATOS_AVISO_VERSION,
+          textoId: PROTECCION_DATOS_TEXTO_ID,
+          aceptado: true,
+        }),
+      });
+      assert.ok(
+        acceptRes.status === 200 || acceptRes.status === 201,
+        `Arquero debe poder registrar la aceptación del Aviso v4 (recibido ${acceptRes.status})`
+      );
+      const arqueroToken = arqueroFreshToken;
+
+      const admin2Token = signTestFirebaseIdToken({
+        uid: admin2FbUid,
+        email: 'admin2@grupo.local',
+        signInProvider: 'password',
+      });
+      const rol1Token = signTestFirebaseIdToken({
+        uid: garciaFbUid,
+        email: 'garcia.rol1@portal.es',
+        signInProvider: 'password',
+      });
+      const rol2Token = signTestFirebaseIdToken({
+        uid: lopezFbUid,
+        email: 'lopezrol2@portal.local',
+        signInProvider: 'password',
+      });
+
+      // 1) Arquero y ADMIN2 conservan perfil ADMIN y acceso a gestión de cuentas
+      for (const [label, tok] of [
+        ['Arquero', arqueroToken],
+        ['ADMIN2', admin2Token],
+      ] as const) {
+        const me = await fetch(`${apiBase}/api/auth/me`, {
+          headers: { Authorization: `Bearer ${tok}` },
+        });
+        assert.equal(me.status, 200, `${label} debe resolver /api/auth/me`);
+        const meJson = (await me.json()) as any;
+        assert.equal(meJson.cuenta?.rol, 'ADMIN', `${label} debe mantener rol ADMIN`);
+
+        const est = await fetch(`${apiBase}/api/admin/cuentas/estado-auth`, {
+          headers: { Authorization: `Bearer ${tok}` },
+        });
+        assert.equal(est.status, 200, `${label} debe poder consultar estado-auth`);
+      }
+
+      // 2) Rol 1 y Rol 2 acceden a su propio perfil USUARIO y reciben 403 en endpoints ADMIN
+      for (const [label, tok, expectedUid] of [
+        ['Rol 1', rol1Token, 'user-pers-garcia-1'],
+        ['Rol 2', rol2Token, 'user-pers-lopez-2'],
+      ] as const) {
+        const me = await fetch(`${apiBase}/api/auth/me`, {
+          headers: { Authorization: `Bearer ${tok}` },
+        });
+        assert.equal(me.status, 200, `${label} debe resolver /api/auth/me`);
+        const meJson = (await me.json()) as any;
+        assert.equal(meJson.cuenta?.rol, 'USUARIO', `${label} debe mantener rol USUARIO`);
+        assert.equal(meJson.cuenta?.uid, expectedUid);
+
+        const deniedEstado = await fetch(`${apiBase}/api/admin/cuentas/estado-auth`, {
+          headers: { Authorization: `Bearer ${tok}` },
+        });
+        assert.equal(deniedEstado.status, 403, `${label} NO debe acceder a estado-auth`);
+
+        const deniedProvision = await fetch(`${apiBase}/api/admin/cuentas/provisionar-admin`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${tok}`,
+          },
+          body: JSON.stringify({ username: 'intruso', generateTemporaryPassword: true }),
+        });
+        assert.equal(deniedProvision.status, 403, `${label} NO debe poder crear administradores`);
+      }
     });
   } finally {
     await new Promise<void>((resolve) => apiServer.close(() => resolve()));
