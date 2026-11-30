@@ -1,24 +1,47 @@
 import React from 'react';
 import { Cuenta, Persona } from '../../types';
+import type { CuentaAuthStatusItem } from '../../services/authClientService';
 import { Badge } from '../common/Badge';
 import { formatFecha } from '../../utils/formatters';
 import { getApellidoUG, getRolUG } from '../../utils/ugNomenclatura';
-import { Shield, User, Power, Link, Pencil, Trash2, KeyRound } from 'lucide-react';
+import {
+  Shield,
+  User,
+  Power,
+  Link,
+  Pencil,
+  Trash2,
+  KeyRound,
+  CheckCircle2,
+  Clock,
+  AlertTriangle,
+  HelpCircle,
+} from 'lucide-react';
 
 interface CuentaTableProps {
   cuentas: Cuenta[];
   personas: Persona[];
+  authStatusByUid?: Record<string, CuentaAuthStatusItem>;
+  selectedForBatch?: Set<string>;
+  onToggleSelectForBatch?: (cuentaUid: string) => void;
   onToggleActive: (cuenta: Cuenta) => void;
   onEditCuenta: (cuenta: Cuenta) => void;
   onDeleteCuenta: (cuenta: Cuenta) => void;
+  onActivateAccess?: (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => void;
+  onOpenRecoveryHelp?: (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => void;
 }
 
 export const CuentaTable: React.FC<CuentaTableProps> = ({
   cuentas,
   personas,
+  authStatusByUid = {},
+  selectedForBatch,
+  onToggleSelectForBatch,
   onToggleActive,
   onEditCuenta,
   onDeleteCuenta,
+  onActivateAccess,
+  onOpenRecoveryHelp,
 }) => {
   const getPersonaNombre = (personaId: string | null) => {
     if (!personaId) return null;
@@ -26,32 +49,103 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
     return p ? `${getApellidoUG(p)} (${getRolUG(p.empleo)})` : 'Persona no encontrada';
   };
 
+  const renderAuthStatusBadges = (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => {
+    if (!cuenta.activo) {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+          Cuenta desactivada
+        </span>
+      );
+    }
+
+    if (!authStatus) {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+          Consultando estado...
+        </span>
+      );
+    }
+
+    return (
+      <div className="flex flex-wrap items-center gap-1">
+        {authStatus.passwordAuthStatus === 'ACTIVE' && (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+            <CheckCircle2 className="w-3 h-3" />
+            Usuario + Contraseña activo
+          </span>
+        )}
+        {authStatus.passwordAuthStatus === 'PENDING' && (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+            <Clock className="w-3 h-3" />
+            Pendiente de activar
+          </span>
+        )}
+        {authStatus.passwordAuthStatus === 'LEGACY_UNVERIFIED' && (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-yellow-100 text-yellow-800 dark:bg-yellow-950/60 dark:text-yellow-300">
+            <AlertTriangle className="w-3 h-3" />
+            Vínculo previo sin clasificar
+          </span>
+        )}
+        {authStatus.hasGoogleRecoveryLink && (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300">
+            Google recuperación vinculado
+          </span>
+        )}
+        {authStatus.requiereCambioCredenciales && authStatus.passwordAuthStatus === 'ACTIVE' && (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300">
+            1er acceso pendiente
+          </span>
+        )}
+        {authStatus.hasLegacyEmailFormat && (
+          <span
+            title={`Formato técnico anterior (${authStatus.emailAlmacenado || 'vacío'}) → se unificará a ${authStatus.canonicalTechnicalEmail} al activar`}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-300"
+          >
+            Formato antiguo
+          </span>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div id="cuentas-table-container" className="space-y-4">
       {/* Desktop Table */}
-      <div className="hidden overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900 md:block">
+      <div className="hidden overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900 md:block">
         <table className="w-full text-left text-xs">
           <thead className="border-b border-slate-100 bg-slate-50/75 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-400">
             <tr>
-              <th className="px-5 py-3.5">Cuenta / Usuario</th>
-              <th className="px-4 py-3.5">Rol de Acceso</th>
-              <th className="px-4 py-3.5">Personal Vinculado (Apellido - Rol)</th>
-              <th className="px-4 py-3.5">Estado Cuenta</th>
-              <th className="px-4 py-3.5">Último Acceso</th>
-              <th className="px-5 py-3.5 text-right">Acciones</th>
+              {onToggleSelectForBatch && <th className="pl-4 pr-2 py-3.5 w-8">Lote</th>}
+              <th className="px-4 py-3.5">Cuenta / Usuario</th>
+              <th className="px-3 py-3.5">Rol / Perfil</th>
+              <th className="px-3 py-3.5">Estado de Acceso (Zero-IAM)</th>
+              <th className="px-3 py-3.5">Estado</th>
+              <th className="px-3 py-3.5">Último Acceso</th>
+              <th className="px-4 py-3.5 text-right">Acciones</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
             {cuentas.map((cuenta) => {
               const personaNombre = getPersonaNombre(cuenta.personaId);
-              const pVinculada = cuenta.personaId ? personas.find((x) => x.id === cuenta.personaId) : null;
+              const pVinculada = cuenta.personaId
+                ? personas.find((x) => x.id === cuenta.personaId)
+                : null;
               const displayName = pVinculada
                 ? getApellidoUG(pVinculada)
                 : cuenta.nombre.startsWith('Administrador')
-                ? cuenta.nombre
-                : getApellidoUG(cuenta.nombre);
+                  ? cuenta.nombre
+                  : getApellidoUG(cuenta.nombre);
 
-              const userHandle = cuenta.username || (cuenta.rol === 'ADMIN' ? cuenta.email : `acceso: ${displayName.toLowerCase()}`);
+              const authStatus = authStatusByUid[cuenta.uid];
+              const userHandle = authStatus?.username || cuenta.username || cuenta.uid;
+              const canSelectBatch =
+                Boolean(onToggleSelectForBatch) &&
+                cuenta.activo &&
+                authStatus &&
+                authStatus.passwordAuthStatus !== 'ACTIVE';
+              const isSelected = Boolean(selectedForBatch?.has(cuenta.uid));
+              const needsActivation =
+                cuenta.activo && (!authStatus || authStatus.passwordAuthStatus !== 'ACTIVE');
 
               return (
                 <tr
@@ -59,10 +153,27 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
                   id={`row-cuenta-${cuenta.uid}`}
                   className="transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
                 >
+                  {onToggleSelectForBatch && (
+                    <td className="pl-4 pr-2 py-3.5">
+                      <input
+                        type="checkbox"
+                        disabled={!canSelectBatch}
+                        checked={isSelected}
+                        onChange={() => canSelectBatch && onToggleSelectForBatch(cuenta.uid)}
+                        title={
+                          canSelectBatch
+                            ? 'Seleccionar para activación por lote'
+                            : 'Ya activa o deshabilitada'
+                        }
+                        className="h-4 w-4 rounded border-slate-300 disabled:opacity-30 cursor-pointer"
+                      />
+                    </td>
+                  )}
+
                   {/* Nombre y Usuario */}
-                  <td className="px-5 py-3.5">
+                  <td className="px-4 py-3.5">
                     <div className="flex items-center gap-3">
-                      <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                      <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200 shrink-0">
                         {cuenta.rol === 'ADMIN' ? (
                           <Shield className="h-4 w-4 text-purple-600" />
                         ) : (
@@ -70,79 +181,108 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
                         )}
                       </div>
                       <div>
-                        <p className="font-bold text-slate-900 dark:text-white">
-                          {displayName}
-                        </p>
-                        <p className="text-[11px] text-slate-400 font-mono">
-                          {cuenta.rol === 'ADMIN' ? cuenta.email : userHandle}
+                        <p className="font-bold text-slate-900 dark:text-white">{displayName}</p>
+                        <p className="text-[11px] text-slate-500 font-mono">
+                          usuario: <strong className="text-slate-700 dark:text-slate-300">{userHandle}</strong>
                         </p>
                       </div>
                     </div>
                   </td>
 
-                  {/* Rol */}
-                  <td className="px-4 py-3.5">
-                    <Badge tipo="rol" valor={cuenta.rol} />
-                  </td>
-
-                  {/* Persona Vinculada */}
-                  <td className="px-4 py-3.5">
-                    {personaNombre ? (
-                      <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200 font-medium">
-                        <Link className="h-3.5 w-3.5 text-blue-500 shrink-0" />
-                        <span>{personaNombre}</span>
+                  {/* Rol y Persona */}
+                  <td className="px-3 py-3.5">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-1.5">
+                        <Badge tipo="rol" valor={cuenta.rol} />
+                        {authStatus?.empleo && (
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                            {authStatus.empleo}
+                          </span>
+                        )}
                       </div>
-                    ) : (
-                      <span className="text-slate-400 italic">
-                        Cuenta independiente (Admin)
-                      </span>
-                    )}
+                      {personaNombre ? (
+                        <div className="flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+                          <Link className="h-3 w-3 text-blue-500 shrink-0" />
+                          <span>{personaNombre}</span>
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-slate-400 italic">
+                          Cuenta independiente (Admin)
+                        </span>
+                      )}
+                    </div>
                   </td>
 
-                  {/* Estado */}
-                  <td className="px-4 py-3.5">
+                  {/* Estado de acceso Zero-IAM */}
+                  <td className="px-3 py-3.5">{renderAuthStatusBadges(cuenta, authStatus)}</td>
+
+                  {/* Estado Cuenta */}
+                  <td className="px-3 py-3.5">
                     <Badge tipo="estado" valor={cuenta.activo} />
                   </td>
 
                   {/* Último Acceso */}
-                  <td className="px-4 py-3.5 font-mono text-slate-500 text-[11px]">
+                  <td className="px-3 py-3.5 font-mono text-slate-500 text-[11px]">
                     {formatFecha(cuenta.ultimoAcceso)}
                   </td>
 
                   {/* Acciones */}
-                  <td className="px-5 py-3.5 text-right">
-                    <div className="flex items-center justify-end gap-1.5">
-                      {/* Modificar Cuenta */}
+                  <td className="px-4 py-3.5 text-right">
+                    <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                      {onActivateAccess && needsActivation && (
+                        <button
+                          id={`btn-activar-acceso-${cuenta.uid}`}
+                          type="button"
+                          onClick={() => onActivateAccess(cuenta, authStatus)}
+                          title="Activar acceso ordinario por usuario y contraseña conservando la cuenta histórica"
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-emerald-700 transition cursor-pointer shadow-2xs"
+                        >
+                          <KeyRound className="h-3.5 w-3.5" />
+                          <span>Activar acceso</span>
+                        </button>
+                      )}
+
+                      {onOpenRecoveryHelp && cuenta.activo && !needsActivation && (
+                        <button
+                          id={`btn-recuperar-acceso-${cuenta.uid}`}
+                          type="button"
+                          onClick={() => onOpenRecoveryHelp(cuenta, authStatus)}
+                          title="Guía de recuperación en caso de contraseña olvidada"
+                          className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900 dark:bg-indigo-950/40 dark:text-indigo-300 transition cursor-pointer"
+                        >
+                          <HelpCircle className="h-3.5 w-3.5" />
+                          <span>Recuperar</span>
+                        </button>
+                      )}
+
                       <button
                         id={`btn-edit-cuenta-${cuenta.uid}`}
                         onClick={() => onEditCuenta(cuenta)}
-                        title="Modificar datos o credenciales de la cuenta"
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 transition cursor-pointer shadow-2xs"
+                        title="Modificar metadatos de la cuenta"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 transition cursor-pointer shadow-2xs"
                       >
                         <Pencil className="h-3.5 w-3.5 text-blue-500" />
-                        <span>Modificar</span>
+                        <span>Editar</span>
                       </button>
 
-                      {/* Desactivar / Activar */}
                       <button
                         id={`btn-toggle-cuenta-${cuenta.uid}`}
                         onClick={() => onToggleActive(cuenta)}
                         title={cuenta.activo ? 'Desactivar acceso a la cuenta' : 'Activar cuenta'}
-                        className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition cursor-pointer ${
+                        className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold transition cursor-pointer ${
                           cuenta.activo
                             ? 'bg-amber-50 text-amber-700 hover:bg-amber-100 dark:bg-amber-950/50 dark:text-amber-300'
                             : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:text-emerald-300'
                         }`}
                       >
                         <Power className="h-3.5 w-3.5" />
-                        <span>{cuenta.activo ? 'Desactivar' : 'Activar'}</span>
+                        <span>{cuenta.activo ? 'Desactivar' : 'Reactivar'}</span>
                       </button>
 
-                      {/* Eliminar Cuenta */}
                       <button
                         id={`btn-delete-cuenta-${cuenta.uid}`}
                         onClick={() => onDeleteCuenta(cuenta)}
-                        title="Eliminar cuenta permanentemente"
+                        title="Desactivar / eliminar cuenta"
                         className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50/50 px-2 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-300 dark:hover:bg-rose-950 transition cursor-pointer"
                       >
                         <Trash2 className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400" />
@@ -160,12 +300,18 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
       <div className="grid grid-cols-1 gap-3 md:hidden">
         {cuentas.map((cuenta) => {
           const personaNombre = getPersonaNombre(cuenta.personaId);
-          const pVinculada = cuenta.personaId ? personas.find((x) => x.id === cuenta.personaId) : null;
+          const pVinculada = cuenta.personaId
+            ? personas.find((x) => x.id === cuenta.personaId)
+            : null;
           const displayName = pVinculada
             ? getApellidoUG(pVinculada)
             : cuenta.nombre.startsWith('Administrador')
-            ? cuenta.nombre
-            : getApellidoUG(cuenta.nombre);
+              ? cuenta.nombre
+              : getApellidoUG(cuenta.nombre);
+          const authStatus = authStatusByUid[cuenta.uid];
+          const userHandle = authStatus?.username || cuenta.username || cuenta.uid;
+          const needsActivation =
+            cuenta.activo && (!authStatus || authStatus.passwordAuthStatus !== 'ACTIVE');
 
           return (
             <div
@@ -173,17 +319,15 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
               id={`card-cuenta-mobile-${cuenta.uid}`}
               className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900 space-y-3"
             >
-              <div className="flex items-start justify-between">
+              <div className="flex items-start justify-between gap-2">
                 <div>
-                  <h4 className="font-bold text-slate-900 dark:text-white text-sm">
-                    {displayName}
-                  </h4>
-                  <p className="text-xs text-slate-500 font-mono">
-                    {cuenta.rol === 'ADMIN' ? cuenta.email : `Usuario: ${cuenta.username || displayName.toLowerCase()}`}
-                  </p>
+                  <h4 className="font-bold text-slate-900 dark:text-white text-sm">{displayName}</h4>
+                  <p className="text-xs text-slate-500 font-mono">Usuario: {userHandle}</p>
                 </div>
                 <Badge tipo="rol" valor={cuenta.rol} size="sm" />
               </div>
+
+              <div>{renderAuthStatusBadges(cuenta, authStatus)}</div>
 
               <div className="space-y-1 rounded-xl bg-slate-50 p-2.5 text-xs text-slate-600 dark:bg-slate-800/60 dark:text-slate-300">
                 <div className="flex items-center justify-between">
@@ -194,21 +338,30 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-slate-400">Último acceso:</span>
-                  <span className="font-mono text-[11px]">
-                    {formatFecha(cuenta.ultimoAcceso)}
-                  </span>
+                  <span className="font-mono text-[11px]">{formatFecha(cuenta.ultimoAcceso)}</span>
                 </div>
               </div>
 
-              <div className="flex items-center justify-between pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <Badge tipo="estado" valor={cuenta.activo} size="sm" />
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {onActivateAccess && needsActivation && (
+                    <button
+                      type="button"
+                      onClick={() => onActivateAccess(cuenta, authStatus)}
+                      className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-bold text-white flex items-center gap-1"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>Activar acceso</span>
+                    </button>
+                  )}
+
                   <button
                     onClick={() => onEditCuenta(cuenta)}
                     className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 flex items-center gap-1"
                   >
                     <Pencil className="w-3.5 h-3.5 text-blue-500" />
-                    <span>Modificar</span>
+                    <span>Editar</span>
                   </button>
 
                   <button
@@ -219,14 +372,7 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
                         : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
                     }`}
                   >
-                    {cuenta.activo ? 'Desactivar' : 'Activar'}
-                  </button>
-
-                  <button
-                    onClick={() => onDeleteCuenta(cuenta)}
-                    className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1.5 text-xs font-bold text-rose-700 dark:border-rose-900 dark:bg-rose-950 dark:text-rose-300"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    {cuenta.activo ? 'Desactivar' : 'Reactivar'}
                   </button>
                 </div>
               </div>

@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
-import { Grupo } from '../../types';
-import { createSingleUseInviteViaServer } from '../../services/authClientService';
+import { Empleo, Grupo, Persona } from '../../types';
+import { provisionarCuentaZeroIamAdmin } from '../../services/authClientService';
+import { normalizarApellidoParaLogin, getRolSuffixParaLogin } from '../../utils/credencialesHelper';
+import type { CredencialTemporalItem } from './EntregaCredencialTemporalModal';
 import {
   Link2,
   Copy,
@@ -10,55 +12,111 @@ import {
   KeyRound,
   MessageSquareShare,
   UserPlus,
-  RefreshCw,
   AlertCircle,
 } from 'lucide-react';
 
 interface CompartirEnlaceAltaModalProps {
   isOpen: boolean;
   onClose: () => void;
+  personasSinCuenta?: Persona[];
+  onProvisionedCredential?: (credential: CredencialTemporalItem) => void;
+  onRefreshAfterProvision?: () => Promise<void>;
 }
 
 export const CompartirEnlaceAltaModal: React.FC<CompartirEnlaceAltaModalProps> = ({
   isOpen,
   onClose,
+  personasSinCuenta = [],
+  onProvisionedCredential,
+  onRefreshAfterProvision,
 }) => {
   const [activeTab, setActiveTab] = useState<'acceso' | 'alta'>('acceso');
+  const [selectedPersonaId, setSelectedPersonaId] = useState<string>('');
   const [grupo, setGrupo] = useState<Grupo>('U.G.');
-  const [generatedInviteLink, setGeneratedInviteLink] = useState<string>('');
-  const [inviteExpiry, setInviteExpiry] = useState<string>('');
-  const [generating, setGenerating] = useState<boolean>(false);
-  const [inviteError, setInviteError] = useState<string | null>(null);
+  const [empleo, setEmpleo] = useState<Empleo>('ROL 2');
+  const [nombre, setNombre] = useState<string>('');
+  const [username, setUsername] = useState<string>('');
+  const [provisioning, setProvisioning] = useState<boolean>(false);
+  const [provisionError, setProvisionError] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedMsg, setCopiedMsg] = useState(false);
 
   if (!isOpen) return null;
 
-  const baseUrl = window.location.origin + window.location.pathname;
-  const genericAccessLink = baseUrl;
+  const baseUrl =
+    typeof window !== 'undefined'
+      ? window.location.origin + window.location.pathname
+      : 'https://copia-ug-y-us.vercel.app/';
 
   const mensajeWhatsApp = `PORTAL DE PERSONAL (U.G. / U.S.)
 Accede a tus cuadrantes, guardias e imaginarias en:
-${genericAccessLink}
+${baseUrl}
 
-Inicia sesión con tu usuario y contraseña personal segura.
-Si es tu primera incorporación, solicita a Administración un enlace individual de invitación de un solo uso.`;
+Inicia sesión con tu nombre de usuario y tu contraseña personal.
+Si es tu primer acceso, utiliza la contraseña temporal entregada por Administración y define inmediatamente tu contraseña personal (>=12 caracteres).`;
 
-  const handleGenerateInvite = async () => {
-    setGenerating(true);
-    setInviteError(null);
+  const handleSelectPersona = (personaId: string) => {
+    setSelectedPersonaId(personaId);
+    setProvisionError(null);
+    const p = personasSinCuenta.find((x) => x.id === personaId);
+    if (p) {
+      setNombre(p.nombre);
+      setGrupo(p.grupo || (p.tipoServicio === 'US' ? 'US_SEGURIDAD' : 'U.G.'));
+      setEmpleo(p.empleo || 'ROL 2');
+      const suggested = `${normalizarApellidoParaLogin(p.nombre)}${getRolSuffixParaLogin(p.empleo)}`;
+      setUsername(suggested);
+    }
+  };
+
+  const handleProvisionZeroIam = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setProvisionError(null);
+    const cleanUser = username.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '');
+    if (!cleanUser || cleanUser.length < 4) {
+      setProvisionError('Introduce un nombre de usuario válido (mínimo 4 caracteres).');
+      return;
+    }
+
+    setProvisioning(true);
     try {
-      const res = await createSingleUseInviteViaServer({ grupo, ttlHours: 24 });
-      if (!res.success || !res.token) {
-        setInviteError(res.error || 'No se pudo generar la invitación segura en el servidor.');
+      const res = await provisionarCuentaZeroIamAdmin({
+        username: cleanUser,
+        generateTemporaryPassword: true,
+        nombre: nombre.trim() || undefined,
+        grupo,
+        empleo,
+        personaId: selectedPersonaId || null,
+      });
+
+      if (!res.success || !res.temporaryPassword || !res.cuenta) {
+        setProvisionError(
+          res.error || 'No se pudo dar de alta y activar la cuenta en Firebase Authentication.'
+        );
         return;
       }
-      setGeneratedInviteLink(`${baseUrl}#alta?token=${encodeURIComponent(res.token)}`);
-      setInviteExpiry(res.fechaExpiracion || '');
+
+      if (onRefreshAfterProvision) {
+        await onRefreshAfterProvision().catch(() => {});
+      }
+
+      const credential: CredencialTemporalItem = {
+        cuentaUid: res.cuenta.uid,
+        username: cleanUser,
+        nombre: res.cuenta.nombre || nombre.trim() || cleanUser,
+        rol: 'USUARIO',
+        empleo,
+        temporaryPassword: res.temporaryPassword,
+      };
+
+      setSelectedPersonaId('');
+      setNombre('');
+      setUsername('');
+      onClose();
+      onProvisionedCredential?.(credential);
     } catch (err: any) {
-      setInviteError(err?.message || 'Error conectando con el servidor.');
+      setProvisionError(err?.message || 'Error conectando con el servidor.');
     } finally {
-      setGenerating(false);
+      setProvisioning(false);
     }
   };
 
@@ -67,8 +125,8 @@ Si es tu primera incorporación, solicita a Administración un enlace individual
       await navigator.clipboard.writeText(link);
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 2500);
-    } catch (e) {
-      console.warn('Error al copiar enlace:', e);
+    } catch {
+      // Silencioso
     }
   };
 
@@ -77,8 +135,8 @@ Si es tu primera incorporación, solicita a Administración un enlace individual
       await navigator.clipboard.writeText(mensajeWhatsApp);
       setCopiedMsg(true);
       setTimeout(() => setCopiedMsg(false), 2500);
-    } catch (e) {
-      console.warn('Error al copiar mensaje:', e);
+    } catch {
+      // Silencioso
     }
   };
 
@@ -91,9 +149,9 @@ Si es tu primera incorporación, solicita a Administración un enlace individual
               <Link2 className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-base font-bold">Enlaces de Acceso e Invitaciones Seguras</h3>
+              <h3 className="text-base font-bold">Acceso y Alta Segura de Usuarios (Zero-IAM)</h3>
               <p className="text-xs text-slate-400">
-                Invitaciones de un solo uso firmadas por el servidor (sin contraseñas en claro)
+                Sin enlaces caducables ni contraseñas en URLs · Activación directa con contraseña temporal
               </p>
             </div>
           </div>
@@ -116,7 +174,7 @@ Si es tu primera incorporación, solicita a Administración un enlace individual
             }`}
           >
             <KeyRound className="w-3.5 h-3.5" />
-            <span>Enlace General del Portal</span>
+            <span>Enlace Limpio del Portal</span>
           </button>
 
           <button
@@ -129,7 +187,7 @@ Si es tu primera incorporación, solicita a Administración un enlace individual
             }`}
           >
             <UserPlus className="w-3.5 h-3.5" />
-            <span>Invitación Única (24h)</span>
+            <span>Alta Rápida Zero-IAM</span>
           </button>
         </div>
 
@@ -139,10 +197,12 @@ Si es tu primera incorporación, solicita a Administración un enlace individual
               <div className="p-3.5 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 rounded-2xl text-xs text-blue-950 dark:text-blue-200 space-y-1.5">
                 <div className="font-bold flex items-center gap-1.5 text-blue-900 dark:text-blue-300">
                   <ShieldCheck className="w-4 h-4 text-blue-600" />
-                  <span>Enlace Oficial de Acceso (Sin Credenciales Predecibles)</span>
+                  <span>Enlace Oficial de Acceso (Sin Credenciales en la URL)</span>
                 </div>
                 <p className="text-[11px] leading-relaxed opacity-95">
-                  Comparte este enlace con el personal que ya dispone de cuenta activa. Por protección de acceso, nunca se difunden contraseñas por defecto ni patrones predecibles por mensajería.
+                  Comparte este enlace limpio con el personal. Para cuentas históricas existentes, activa su
+                  acceso desde la tabla principal («Activar acceso» o «Activar pendientes por lote») y entrega
+                  la contraseña temporal únicamente al titular.
                 </p>
               </div>
 
@@ -154,12 +214,12 @@ Si es tu primera incorporación, solicita a Administración un enlace individual
                   <input
                     type="text"
                     readOnly
-                    value={genericAccessLink}
+                    value={baseUrl}
                     className="w-full text-xs font-mono text-slate-800 dark:text-slate-200 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-2.5 select-all"
                   />
                   <button
                     type="button"
-                    onClick={() => handleCopyLink(genericAccessLink)}
+                    onClick={() => handleCopyLink(baseUrl)}
                     className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition shrink-0 shadow-xs cursor-pointer ${
                       copiedLink ? 'bg-emerald-600 text-white' : 'bg-blue-600 hover:bg-blue-700 text-white'
                     }`}
@@ -172,7 +232,7 @@ Si es tu primera incorporación, solicita a Administración un enlace individual
 
               <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                  Mensaje Informativo Seguro:
+                  Mensaje Informativo Seguro (sin contraseñas):
                 </label>
                 <div className="p-3 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-xl text-[11px] font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap leading-relaxed">
                   {mensajeWhatsApp}
@@ -180,104 +240,125 @@ Si es tu primera incorporación, solicita a Administración un enlace individual
                 <button
                   type="button"
                   onClick={handleCopyWhatsAppMessage}
-                  className={`w-full py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer shadow-xs ${
+                  className={`w-full py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer ${
                     copiedMsg
                       ? 'bg-emerald-600 text-white'
-                      : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-950/40 dark:text-emerald-200 dark:border-emerald-800'
+                      : 'bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-700 text-white'
                   }`}
                 >
-                  {copiedMsg ? <Check className="w-4 h-4" /> : <MessageSquareShare className="w-4 h-4 text-emerald-600" />}
-                  <span>{copiedMsg ? '¡Mensaje Copiado!' : 'Copiar Mensaje Informativo'}</span>
+                  {copiedMsg ? <Check className="w-4 h-4" /> : <MessageSquareShare className="w-4 h-4" />}
+                  <span>{copiedMsg ? 'Mensaje copiado' : 'Copiar Mensaje de Acceso'}</span>
                 </button>
               </div>
             </>
           ) : (
-            <>
-              <div className="p-3.5 bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800/60 rounded-2xl text-xs text-purple-950 dark:text-purple-200">
-                <div className="font-bold flex items-center gap-1.5 mb-1 text-purple-900 dark:text-purple-300">
-                  <UserPlus className="w-4 h-4 text-purple-600" />
-                  <span>Invitación Criptográfica de Un Solo Uso (R-03)</span>
-                </div>
-                Cada enlace emitido por el servidor expira a las 24 horas, se consume tras un único registro y asigna estrictamente el rol <strong>USUARIO</strong> en la unidad seleccionada.
+            <form onSubmit={handleProvisionZeroIam} className="space-y-4">
+              <div className="p-3.5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-2xl text-xs text-emerald-950 dark:text-emerald-200 space-y-1">
+                <p className="font-bold">Alta Administrativa Compatible con Zero-IAM (Spark 0 €)</p>
+                <p className="text-[11px] leading-relaxed">
+                  Sustituye los antiguos enlaces de invitación: crea directamente la cuenta operativa, su
+                  identidad en Firebase Auth y su vínculo en <code>/auth_links</code> con una contraseña
+                  temporal aleatoria de 16 caracteres (cambio obligatorio en primer acceso).
+                </p>
               </div>
 
-              {inviteError && (
+              {provisionError && (
                 <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{inviteError}</span>
+                  <span>{provisionError}</span>
                 </div>
               )}
+
+              {personasSinCuenta.length > 0 && (
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Seleccionar persona existente sin cuenta (opcional):
+                  </label>
+                  <select
+                    value={selectedPersonaId}
+                    onChange={(e) => handleSelectPersona(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                  >
+                    <option value="">-- Nueva persona / alta manual --</option>
+                    {personasSinCuenta.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.nombre} ({p.empleo} · {p.grupo === 'US_SEGURIDAD' ? 'U.S.' : 'U.G.'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Unidad:
+                  </label>
+                  <select
+                    value={grupo}
+                    disabled={Boolean(selectedPersonaId)}
+                    onChange={(e) => setGrupo(e.target.value as Grupo)}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white disabled:opacity-70"
+                  >
+                    <option value="U.G.">U.G. (24h)</option>
+                    <option value="US_SEGURIDAD">U.S. (12h)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Rol Operativo:
+                  </label>
+                  <select
+                    value={empleo}
+                    disabled={Boolean(selectedPersonaId)}
+                    onChange={(e) => setEmpleo(e.target.value as Empleo)}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white disabled:opacity-70"
+                  >
+                    <option value="ROL 1">ROL 1</option>
+                    <option value="ROL 2">ROL 2</option>
+                  </select>
+                </div>
+              </div>
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Unidad Destino:
+                  Nombre visible:
                 </label>
-                <select
-                  id="select-grupo-enlace-alta"
-                  value={grupo}
-                  onChange={(e) => {
-                    setGrupo(e.target.value as Grupo);
-                    setGeneratedInviteLink('');
-                  }}
-                  className="w-full text-xs font-semibold text-slate-900 dark:text-slate-100 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl p-2.5"
-                >
-                  <option value="U.G.">U.G. (24 HORAS)</option>
-                  <option value="US_SEGURIDAD">U.S. (12 HORAS)</option>
-                </select>
+                <input
+                  type="text"
+                  required
+                  value={nombre}
+                  onChange={(e) => setNombre(e.target.value)}
+                  placeholder="Ej: GARCÍA"
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Nombre de usuario para login:
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="Ej: garciarol1 o ruizrol2"
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs font-mono text-slate-900 dark:text-white"
+                />
               </div>
 
               <button
-                type="button"
-                onClick={handleGenerateInvite}
-                disabled={generating}
-                className="w-full py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold flex items-center justify-center gap-2 transition disabled:opacity-50 cursor-pointer"
+                type="submit"
+                disabled={provisioning}
+                className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-md transition disabled:opacity-50 cursor-pointer"
               >
-                <RefreshCw className={`w-4 h-4 ${generating ? 'animate-spin' : ''}`} />
-                <span>{generating ? 'Generando token firmado...' : 'Generar Enlace Único de Invitación (24h)'}</span>
+                {provisioning
+                  ? 'Creando y activando cuenta...'
+                  : 'Crear Cuenta y Generar Contraseña Temporal Segura'}
               </button>
-
-              {generatedInviteLink && (
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                    Enlace de Invitación (un solo uso):
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      readOnly
-                      value={generatedInviteLink}
-                      className="w-full text-xs font-mono text-slate-800 dark:text-slate-200 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-2.5 select-all"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => handleCopyLink(generatedInviteLink)}
-                      className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition shrink-0 cursor-pointer ${
-                        copiedLink ? 'bg-emerald-600 text-white' : 'bg-purple-600 hover:bg-purple-700 text-white'
-                      }`}
-                    >
-                      {copiedLink ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                      <span>{copiedLink ? 'Copiado' : 'Copiar'}</span>
-                    </button>
-                  </div>
-                  {inviteExpiry && (
-                    <p className="text-[11px] text-slate-500">
-                      Caduca el: {new Date(inviteExpiry).toLocaleString('es-ES')}
-                    </p>
-                  )}
-                </div>
-              )}
-            </>
+            </form>
           )}
-
-          <div className="pt-2 text-center">
-            <button
-              type="button"
-              onClick={onClose}
-              className="w-full py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold rounded-xl transition cursor-pointer"
-            >
-              Cerrar
-            </button>
-          </div>
         </div>
       </div>
     </div>

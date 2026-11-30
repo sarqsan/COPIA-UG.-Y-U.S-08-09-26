@@ -177,12 +177,12 @@ export const AltaPublicaView: React.FC<AltaPublicaViewProps> = ({ onComplete }) 
             </div>
           ) : !tokenValid ? (
             <div className="space-y-4 text-center">
-              <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 space-y-2">
-                <ShieldAlert className="w-8 h-8 text-rose-600 mx-auto" />
-                <p className="text-sm font-bold text-rose-800 dark:text-rose-200">
-                  Enlace de Invitación No Válido
+              <div className="p-4 rounded-2xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 space-y-2">
+                <ShieldAlert className="w-8 h-8 text-blue-600 dark:text-blue-400 mx-auto" />
+                <p className="text-sm font-bold text-blue-900 dark:text-blue-200">
+                  Acceso mediante Usuario y Contraseña
                 </p>
-                <p className="text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
+                <p className="text-xs text-blue-800 dark:text-blue-300 leading-relaxed">
                   {tokenError}
                 </p>
               </div>
@@ -191,7 +191,7 @@ export const AltaPublicaView: React.FC<AltaPublicaViewProps> = ({ onComplete }) 
                 onClick={handleVolverLogin}
                 className="w-full py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 cursor-pointer"
               >
-                Volver al Inicio de Sesión
+                Ir al Inicio de Sesión
               </button>
             </div>
           ) : success ? (

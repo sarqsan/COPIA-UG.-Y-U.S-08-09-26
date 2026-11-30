@@ -11,6 +11,7 @@ import type { CustomAliasPolicyConfig } from './aliasPolicyService.js';
 import type { SecurityAuditEntry } from './authMiddleware.js';
 import type { AttemptTracker, InvitationRecord } from './securityConfig.js';
 import {
+  AuthLinkConflictError,
   BackupIntegrityError,
   canonicalJsonStringify,
   chunkOperations,
@@ -29,6 +30,8 @@ import {
   validateInlineBackupIntegrity,
   type AdminBackupRestoreOptions,
   type AdminBackupRestoreResult,
+  type AuthLinkMethod,
+  type AuthLinkRecord,
   type PushTargetResolutionResult,
   type ServerDataStore,
   type StoredAccountRecord,
@@ -303,12 +306,81 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
       return account;
     },
 
+    async getAuthLinkByFirebaseUid(firebaseUid: string): Promise<AuthLinkRecord | null> {
+      const ctx = requireAuthCtx();
+      const snap = await rest.getDocument(`auth_links/${firebaseUid}`, ctx.firebaseIdToken);
+      if (!snap.exists || !snap.data) return null;
+      const d = snap.data;
+      return {
+        firebaseUid: typeof d.firebaseUid === 'string' ? d.firebaseUid : snap.id,
+        cuentaUid: typeof d.cuentaUid === 'string' ? d.cuentaUid : '',
+        personaId: typeof d.personaId === 'string' ? d.personaId : null,
+        authMethod: typeof d.authMethod === 'string' ? (d.authMethod as AuthLinkMethod) : undefined,
+        technicalEmail: typeof d.technicalEmail === 'string' ? d.technicalEmail : null,
+        vinculadoPorAdminUid:
+          typeof d.vinculadoPorAdminUid === 'string' ? d.vinculadoPorAdminUid : null,
+        fechaVinculacion: typeof d.fechaVinculacion === 'string' ? d.fechaVinculacion : null,
+      };
+    },
+
+    async listAuthLinksAdmin(): Promise<AuthLinkRecord[]> {
+      const ctx = requireAuthCtx();
+      const docs = await rest.listCollection('auth_links', ctx.firebaseIdToken);
+      return docs.map((doc) => {
+        const d = doc.data || {};
+        return {
+          firebaseUid: typeof d.firebaseUid === 'string' ? d.firebaseUid : doc.id,
+          cuentaUid: typeof d.cuentaUid === 'string' ? d.cuentaUid : '',
+          personaId: typeof d.personaId === 'string' ? d.personaId : null,
+          authMethod: typeof d.authMethod === 'string' ? (d.authMethod as AuthLinkMethod) : undefined,
+          technicalEmail: typeof d.technicalEmail === 'string' ? d.technicalEmail : null,
+          vinculadoPorAdminUid:
+            typeof d.vinculadoPorAdminUid === 'string' ? d.vinculadoPorAdminUid : null,
+          fechaVinculacion: typeof d.fechaVinculacion === 'string' ? d.fechaVinculacion : null,
+        };
+      });
+    },
+
+    async listAccountsAdmin(): Promise<StoredAccountRecord[]> {
+      const ctx = requireAuthCtx();
+      const docs = await rest.listCollection('cuentas', ctx.firebaseIdToken);
+      return docs.map((d) => {
+        const data = d.data as StoredAccountRecord;
+        return { ...data, id: data.id || d.id, uid: data.uid || d.id };
+      });
+    },
+
     async linkLegacyAccountToFirebaseAuth(params) {
       const ctx = requireAuthCtx();
       const targetCuenta = await rest.getDocument(`cuentas/${params.cuentaUid}`, ctx.firebaseIdToken);
       if (!targetCuenta.exists) {
         throw new Error(`La cuenta heredada "${params.cuentaUid}" no existe en Firestore.`);
       }
+
+      // Protección estricta contra colisión de vínculos:
+      // Nunca sobrescribir automáticamente un firebaseUid que ya pertenezca a otra cuenta histórica.
+      try {
+        const existingLink = await rest.getDocument(
+          `auth_links/${params.firebaseUid}`,
+          ctx.firebaseIdToken
+        );
+        if (
+          existingLink.exists &&
+          typeof existingLink.data?.cuentaUid === 'string' &&
+          existingLink.data.cuentaUid.trim() &&
+          existingLink.data.cuentaUid.trim() !== params.cuentaUid
+        ) {
+          throw new AuthLinkConflictError({
+            firebaseUid: params.firebaseUid,
+            existingCuentaUid: existingLink.data.cuentaUid.trim(),
+            requestedCuentaUid: params.cuentaUid,
+          });
+        }
+      } catch (err) {
+        if (err instanceof AuthLinkConflictError) throw err;
+        // Si la lectura falla por inexistencia no bloqueamos; cualquier otro error sube en el setDocument
+      }
+
       const personaId =
         typeof targetCuenta.data?.personaId === 'string' ? targetCuenta.data.personaId : null;
 
@@ -338,21 +410,31 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
         }
       }
 
+      const linkPayload: Record<string, any> = {
+        firebaseUid: params.firebaseUid,
+        cuentaUid: params.cuentaUid,
+        personaId,
+        vinculadoPorAdminUid: params.linkedByAdminUid,
+        fechaVinculacion: new Date().toISOString(),
+      };
+      if (params.authMethod) {
+        linkPayload.authMethod = params.authMethod;
+      }
+      if (params.technicalEmail) {
+        linkPayload.technicalEmail = params.technicalEmail.trim().toLowerCase();
+      }
+
       await rest.setDocument(
         `auth_links/${params.firebaseUid}`,
-        {
-          firebaseUid: params.firebaseUid,
-          cuentaUid: params.cuentaUid,
-          personaId,
-          vinculadoPorAdminUid: params.linkedByAdminUid,
-          fechaVinculacion: new Date().toISOString(),
-        },
+        linkPayload,
         ctx.firebaseIdToken
       );
       return {
         firebaseUid: params.firebaseUid,
         cuentaUid: params.cuentaUid,
         personaId,
+        authMethod: params.authMethod,
+        technicalEmail: params.technicalEmail ?? null,
       };
     },
 

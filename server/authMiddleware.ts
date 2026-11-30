@@ -21,6 +21,8 @@ import {
 export interface AuthenticatedRequest extends Request {
   authUser?: AuthSessionPayload & {
     firebaseUid?: string;
+    firebaseEmail?: string | null;
+    signInProvider?: string | null;
     authTime?: number;
     requiereCambioCredenciales?: boolean;
   };
@@ -36,9 +38,20 @@ const ALLOWED_PATHS_BEFORE_PASSWORD_CHANGE = new Set([
   '/api/proteccion-datos/estado',
 ]);
 
-function isPathAllowedBeforePasswordChange(req: Request): boolean {
+const ALLOWED_ADMIN_RECOVERY_PATHS_BEFORE_PASSWORD_CHANGE = new Set([
+  '/api/admin/cuentas/activar-acceso',
+  '/api/admin/cuentas/estado-auth',
+]);
+
+function isPathAllowedBeforePasswordChange(req: Request, rol?: string): boolean {
   const raw = String(req.path || req.originalUrl || '').split('?')[0].replace(/\/+$/, '');
-  return ALLOWED_PATHS_BEFORE_PASSWORD_CHANGE.has(raw);
+  if (ALLOWED_PATHS_BEFORE_PASSWORD_CHANGE.has(raw)) {
+    return true;
+  }
+  if (rol === 'ADMIN' && ALLOWED_ADMIN_RECOVERY_PATHS_BEFORE_PASSWORD_CHANGE.has(raw)) {
+    return true;
+  }
+  return false;
 }
 
 export interface SecurityAuditEntry {
@@ -317,6 +330,8 @@ export function createRequireAuthMiddleware(deps: AuthMiddlewareDeps = {}) {
           req.authUser = {
             uid: account.uid,
             firebaseUid: verified.uid,
+            firebaseEmail: verified.email ?? null,
+            signInProvider: verified.signInProvider ?? null,
             rol: effectiveRol,
             personaId: account.personaId ?? null,
             tipoServicio: effectiveUnit,
@@ -330,7 +345,7 @@ export function createRequireAuthMiddleware(deps: AuthMiddlewareDeps = {}) {
           };
           req.rawAuthToken = token;
 
-          if (account.requiereCambioCredenciales && !isPathAllowedBeforePasswordChange(req)) {
+          if (account.requiereCambioCredenciales && !isPathAllowedBeforePasswordChange(req, effectiveRol)) {
             recordSecurityAudit(
               req,
               {
@@ -456,7 +471,7 @@ export function createRequireAuthMiddleware(deps: AuthMiddlewareDeps = {}) {
           error: 'Tus credenciales fueron modificadas. Inicia sesión nuevamente.',
         });
       }
-      if (accountState?.requiereCambioCredenciales && !isPathAllowedBeforePasswordChange(req)) {
+      if (accountState?.requiereCambioCredenciales && !isPathAllowedBeforePasswordChange(req, payload.rol)) {
         recordSecurityAudit(
           req,
           {
