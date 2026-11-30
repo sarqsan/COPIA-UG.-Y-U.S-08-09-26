@@ -22,6 +22,8 @@ import {
   Loader2,
 } from 'lucide-react';
 import { descargarCuadranteUSExcel } from '../../services/excelUSCuadranteExport';
+import { useAuth } from '../../firebase/context';
+import { buildCuadranteExportPrivacyOptions } from '../../utils/cuadrantePrivacyMask';
 
 interface CuadranteUSMensualViewProps {
   cuadrante: CuadranteMaestro;
@@ -42,6 +44,10 @@ export const CuadranteUSMensualView: FC<CuadranteUSMensualViewProps> = ({
   isAdmin,
   onEditDia,
 }) => {
+  const { isAdmin: authIsAdmin, currentPersona } = useAuth();
+  const effectiveIsAdminForExport = Boolean(isAdmin && authIsAdmin);
+  const effectivePersonaIdForExport = currentPersonaId ?? currentPersona?.id ?? null;
+
   const [searchTerm, setSearchTerm] = useState('');
   const [filterTipo, setFilterTipo] = useState<'TODOS' | 'DIURNO' | 'NOCTURNO' | 'AUSENCIAS'>('TODOS');
   const [selectedPersonaId, setSelectedPersonaId] = useState<string | null>(null);
@@ -382,11 +388,17 @@ export const CuadranteUSMensualView: FC<CuadranteUSMensualViewProps> = ({
     if (isExportingExcel) return;
     try {
       setIsExportingExcel(true);
+      const privacyOptions = buildCuadranteExportPrivacyOptions({
+        isAdmin: effectiveIsAdminForExport,
+        viewerPersonaId: effectivePersonaIdForExport,
+        viewerAliases: [currentPersona?.alias, currentPersona?.nombre],
+      });
       await descargarCuadranteUSExcel(
         cuadrante,
         serviciosUS,
         personasUS,
-        selectedMesKey
+        selectedMesKey,
+        privacyOptions
       );
     } catch (err) {
       console.error('Error al exportar Excel de U.S.:', err);

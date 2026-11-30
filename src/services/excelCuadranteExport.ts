@@ -4,6 +4,10 @@ import { Patrulla } from '../types/patrullaTypes';
 import { getPatrullas } from './patrullaService';
 import { getDiaEspecialConfig } from './diasEspecialesService';
 import { getRolUG, getApellidoUG, NOMBRE_GRUPO_UG } from '../utils/ugNomenclatura';
+import {
+  CuadranteExportPrivacyOptions,
+  formatAliasForCuadranteExport,
+} from '../utils/cuadrantePrivacyMask';
 
 export const MESES_CICLO = [
   { key: '2026-09', nombre: 'Septiembre 2026', dias: 30, anio: 2026, mes: 9 },
@@ -174,11 +178,37 @@ export const generarWorkbookCuadranteExcel = async (
   cuadrante: CuadranteMaestro,
   servicios: ServicioDia[],
   personas: Persona[],
-  patrullasProp?: Patrulla[]
+  patrullasProp?: Patrulla[],
+  privacyOptions?: CuadranteExportPrivacyOptions
 ): Promise<ExcelJS.Workbook> => {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = `${NOMBRE_GRUPO_UG} - Gestión de Guardias`;
   workbook.created = new Date();
+
+  const personasMap = new Map<string, Persona>();
+  personas.forEach((p) => personasMap.set(p.id, p));
+
+  const formatPersonaAliasUG = (
+    personaOrFallback: Persona | string | null | undefined,
+    targetPersonaId?: string | null
+  ): string => {
+    const resolvedPersona =
+      typeof personaOrFallback === 'object' && personaOrFallback !== null
+        ? personaOrFallback
+        : targetPersonaId
+        ? personasMap.get(targetPersonaId)
+        : undefined;
+    const rawAlias = resolvedPersona
+      ? getApellidoUG(resolvedPersona)
+      : typeof personaOrFallback === 'string' && personaOrFallback.trim().length > 0
+      ? getApellidoUG(personaOrFallback)
+      : 'USUARIO';
+    return formatAliasForCuadranteExport(
+      rawAlias,
+      resolvedPersona?.id ?? targetPersonaId,
+      privacyOptions
+    );
+  };
 
   // 1. Obtener lista completa de patrullas si no se han proporcionado en la llamada
   let patrullas = patrullasProp;
@@ -427,7 +457,7 @@ export const generarWorkbookCuadranteExcel = async (
       row.height = 19;
 
       const rolTexto = getRolUG(persona.empleo);
-      const apellidoTexto = getApellidoUG(persona);
+      const apellidoTexto = formatPersonaAliasUG(persona, persona.id);
       const isRol1 = persona.empleo === 'ROL 1';
 
       // Nº
@@ -865,7 +895,10 @@ export const generarWorkbookCuadranteExcel = async (
 
     // Personal Asignado
     const c7 = wsPatrullas.getCell(rowNum, 7);
-    c7.value = p.personaNombre;
+    c7.value = formatPersonaAliasUG(
+      personasMap.get(p.personaId) || p.personaNombre,
+      p.personaId
+    );
     c7.font = { name: 'Calibri', size: 9, bold: true, color: { argb: 'FF0F172A' } };
     c7.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
     c7.border = BORDER_THIN_GRAY;
@@ -903,7 +936,22 @@ export const generarWorkbookCuadranteExcel = async (
     // Detalle / Sustitución
     const c10 = wsPatrullas.getCell(rowNum, 10);
     if (esSustituida) {
-      c10.value = `${p.personaOriginalNombre || 'Titular'} ➔ ${p.personaSustitutaNombre || p.personaNombre} (${p.motivoSustitucion || 'Sustitución'})`;
+      const origLabel = p.personaOriginalId || p.personaOriginalNombre
+        ? formatPersonaAliasUG(
+            (p.personaOriginalId ? personasMap.get(p.personaOriginalId) : undefined) ||
+              p.personaOriginalNombre ||
+              'Titular',
+            p.personaOriginalId
+          )
+        : 'Titular';
+      const sustId = p.personaSustitutaId || p.personaId;
+      const sustLabel = formatPersonaAliasUG(
+        (sustId ? personasMap.get(sustId) : undefined) ||
+          p.personaSustitutaNombre ||
+          p.personaNombre,
+        sustId
+      );
+      c10.value = `${origLabel} ➔ ${sustLabel} (${p.motivoSustitucion || 'Sustitución'})`;
       c10.font = { name: 'Calibri', size: 8, color: { argb: 'FFB45309' } };
     } else {
       c10.value = p.observaciones || '—';
@@ -998,9 +1046,6 @@ export const generarWorkbookCuadranteExcel = async (
   });
 
   // Filtrar todos los servicios especiales del ciclo
-  const personasMap = new Map<string, Persona>();
-  personas.forEach((p) => personasMap.set(p.id, p));
-
   const serviciosEspeciales = servicios
     .filter((s) => s.esDiaEspecial || Boolean(getDiaEspecialConfig(s.fecha)))
     .sort((a, b) => a.fecha.localeCompare(b.fecha));
@@ -1059,12 +1104,19 @@ export const generarWorkbookCuadranteExcel = async (
     c5.border = BORDER_THIN_GRAY;
 
     // Personal Asignado
-    const tR1_1 = srv.titulares?.rol1?.[0]?.personaIdReal ? personasMap.get(srv.titulares.rol1[0].personaIdReal)?.nombre || srv.titulares.rol1[0].personaIdReal : '—';
-    const tR1_2 = srv.titulares?.rol1?.[1]?.personaIdReal ? personasMap.get(srv.titulares.rol1[1].personaIdReal)?.nombre || srv.titulares.rol1[1].personaIdReal : '—';
-    const tR2_1 = srv.titulares?.rol2?.[0]?.personaIdReal ? personasMap.get(srv.titulares.rol2[0].personaIdReal)?.nombre || srv.titulares.rol2[0].personaIdReal : '—';
-    const tR2_2 = srv.titulares?.rol2?.[1]?.personaIdReal ? personasMap.get(srv.titulares.rol2[1].personaIdReal)?.nombre || srv.titulares.rol2[1].personaIdReal : '—';
-    const iR1 = srv.imaginarias?.rol1?.personaIdReal ? personasMap.get(srv.imaginarias.rol1.personaIdReal)?.nombre || srv.imaginarias.rol1.personaIdReal : '—';
-    const iR2 = srv.imaginarias?.rol2?.personaIdReal ? personasMap.get(srv.imaginarias.rol2.personaIdReal)?.nombre || srv.imaginarias.rol2.personaIdReal : '—';
+    const resolveEspecialSlotLabel = (personaId?: string): string => {
+      if (!personaId) return '—';
+      const pObj = personasMap.get(personaId);
+      if (!pObj) return formatAliasForCuadranteExport(personaId, personaId, privacyOptions);
+      return formatPersonaAliasUG(pObj, personaId);
+    };
+
+    const tR1_1 = resolveEspecialSlotLabel(srv.titulares?.rol1?.[0]?.personaIdReal);
+    const tR1_2 = resolveEspecialSlotLabel(srv.titulares?.rol1?.[1]?.personaIdReal);
+    const tR2_1 = resolveEspecialSlotLabel(srv.titulares?.rol2?.[0]?.personaIdReal);
+    const tR2_2 = resolveEspecialSlotLabel(srv.titulares?.rol2?.[1]?.personaIdReal);
+    const iR1 = resolveEspecialSlotLabel(srv.imaginarias?.rol1?.personaIdReal);
+    const iR2 = resolveEspecialSlotLabel(srv.imaginarias?.rol2?.personaIdReal);
 
     [tR1_1, tR1_2, tR2_1, tR2_2, iR1, iR2].forEach((personaAsignada, eIdx) => {
       const cellE = wsEspeciales.getCell(rowNum, 6 + eIdx);
@@ -1198,7 +1250,7 @@ export const generarWorkbookCuadranteExcel = async (
     c2.border = BORDER_THIN_GRAY;
 
     const c3 = wsResumen.getCell(rowNum, 3);
-    c3.value = getApellidoUG(persona);
+    c3.value = formatPersonaAliasUG(persona, persona.id);
     c3.font = { name: 'Calibri', size: 9, bold: true, color: { argb: 'FF0F172A' } };
     c3.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
     c3.border = BORDER_THIN_GRAY;
@@ -1266,9 +1318,16 @@ export const descargarCuadranteExcel = async (
   cuadrante: CuadranteMaestro,
   servicios: ServicioDia[],
   personas: Persona[],
-  patrullasProp?: Patrulla[]
+  patrullasProp?: Patrulla[],
+  privacyOptions?: CuadranteExportPrivacyOptions
 ) => {
-  const workbook = await generarWorkbookCuadranteExcel(cuadrante, servicios, personas, patrullasProp);
+  const workbook = await generarWorkbookCuadranteExcel(
+    cuadrante,
+    servicios,
+    personas,
+    patrullasProp,
+    privacyOptions
+  );
   const buffer = await workbook.xlsx.writeBuffer();
   const blob = new Blob([buffer], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

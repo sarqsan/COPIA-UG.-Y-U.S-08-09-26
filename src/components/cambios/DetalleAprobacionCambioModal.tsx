@@ -104,6 +104,7 @@ export const DetalleAprobacionCambioModal: React.FC<DetalleAprobacionCambioModal
         await generarYDescargarDocumentoCambioExcel(doc, {
           serviciosProp: srvs,
           personasProp: personas,
+          privacyOptions: { isAdmin: true },
         });
       }
     } catch (err: any) {

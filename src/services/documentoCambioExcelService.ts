@@ -10,6 +10,11 @@ import { Patrulla } from '../types/patrullaTypes';
 import { getEstadoEnDiaUS, calcularMetricasPersonaUS } from './excelUSCuadranteExport';
 import { clasificarDiaUS } from './cuadranteUSCalendarHelper';
 import { getFestivoInfoUS } from './festivosUSService';
+import { getApprovedAliasUS } from '../utils/aliasHelper';
+import {
+  CuadranteExportPrivacyOptions,
+  formatAliasForCuadranteExport,
+} from '../utils/cuadrantePrivacyMask';
 
 const BORDER_THIN_GRAY: Partial<ExcelJS.Borders> = {
   top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
@@ -127,7 +132,8 @@ function generarHojaCuadranteUSParaDocumento(
   servicios: any[],
   personas: Persona[],
   documento: DocumentoCambioFirmado,
-  mesInfo: any
+  mesInfo: any,
+  privacyOptions?: CuadranteExportPrivacyOptions
 ) {
   let personalUS = personas.filter(
     (p) => p.tipoServicio === 'US' || p.grupo === 'US_SEGURIDAD' || p.id === documento.personaA?.id || p.id === documento.personaB?.id
@@ -285,7 +291,11 @@ function generarHojaCuadranteUSParaDocumento(
     cNum.border = BORDER_THIN_GRAY;
 
     const cNom = wsCuadrante.getCell(filaActual, 2);
-    cNom.value = p.nombre;
+    cNom.value = formatAliasForCuadranteExport(
+      getApprovedAliasUS(p),
+      p.id,
+      privacyOptions
+    );
     cNom.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
     cNom.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
     cNom.border = BORDER_THIN_GRAY;
@@ -379,6 +389,7 @@ export const generarDocumentoCambioExcelData = async (
     cuadranteProp?: CuadranteMaestro;
     serviciosProp?: ServicioDia[];
     personasProp?: Persona[];
+    privacyOptions?: CuadranteExportPrivacyOptions;
   }
 ): Promise<{
   success: boolean;
@@ -792,7 +803,15 @@ export const generarDocumentoCambioExcelData = async (
 
     if (isUS) {
       // HOJA 2 PARA U.S.
-      generarHojaCuadranteUSParaDocumento(wsCuadrante, cuadrante, servicios, personas, documento, mesInfo);
+      generarHojaCuadranteUSParaDocumento(
+        wsCuadrante,
+        cuadrante,
+        servicios,
+        personas,
+        documento,
+        mesInfo,
+        opciones?.privacyOptions
+      );
     } else {
       // HOJA 2 PARA UNIDAD DE GESTIÓN (UG) — PRESERVADA ÍNTEGRAMENTE
       // Ancho de columnas para cuadrante: Nº, ROL, APELLIDOS + días + 5 totales
@@ -1040,7 +1059,11 @@ export const generarDocumentoCambioExcelData = async (
 
       // APELLIDOS
       const cellNom = wsCuadrante.getCell(rowNum, 3);
-      cellNom.value = apellidoTexto;
+      cellNom.value = formatAliasForCuadranteExport(
+        apellidoTexto,
+        persona.id,
+        opciones?.privacyOptions
+      );
       cellNom.font = { name: 'Calibri', size: 9, bold: true, color: { argb: 'FF0F172A' } };
       cellNom.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
       cellNom.fill = {
@@ -1234,7 +1257,18 @@ export const generarDocumentoCambioExcelData = async (
     const filaNotaCambio = filaLeyenda + 1;
     wsCuadrante.mergeCells(filaNotaCambio, 1, filaNotaCambio, totalCols);
     const cellNotaCambio = wsCuadrante.getCell(filaNotaCambio, 1);
-    cellNotaCambio.value = `★ NOTA: Este cuadrante refleja la situación vigente tras autorizar el cambio Ref. ${documento.codigoVerificacion} (${documento.personaA.nombre} ➔ ${documento.personaB.nombre}, ${formatearFechaEspanol(documento.fechaServicioA)}). Personal puede utilizar este Excel como sustitución inmediata del cuadrante anterior.`;
+    const personasById = new Map(personas.map((p) => [p.id, p]));
+    const labelPersonaA = formatAliasForCuadranteExport(
+      getApellidoUG(personasById.get(documento.personaA.id) || documento.personaA.nombre),
+      documento.personaA.id,
+      opciones?.privacyOptions
+    );
+    const labelPersonaB = formatAliasForCuadranteExport(
+      getApellidoUG(personasById.get(documento.personaB.id) || documento.personaB.nombre),
+      documento.personaB.id,
+      opciones?.privacyOptions
+    );
+    cellNotaCambio.value = `★ NOTA: Este cuadrante refleja la situación vigente tras autorizar el cambio Ref. ${documento.codigoVerificacion} (${labelPersonaA} ➔ ${labelPersonaB}, ${formatearFechaEspanol(documento.fechaServicioA)}). Personal puede utilizar este Excel como sustitución inmediata del cuadrante anterior.`;
     cellNotaCambio.font = { name: 'Calibri', size: 8, bold: true, color: { argb: 'FF92400E' } };
     cellNotaCambio.alignment = { vertical: 'middle', horizontal: 'center' };
     cellNotaCambio.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF3C7' } };
@@ -1295,6 +1329,7 @@ export const generarYDescargarDocumentoCambioExcel = async (
     cuadranteProp?: CuadranteMaestro;
     serviciosProp?: ServicioDia[];
     personasProp?: Persona[];
+    privacyOptions?: CuadranteExportPrivacyOptions;
   }
 ): Promise<{ success: boolean; message: string; filename?: string }> => {
   const res = await generarDocumentoCambioExcelData(documento, opciones);

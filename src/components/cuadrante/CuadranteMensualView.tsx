@@ -36,6 +36,8 @@ import {
 import { CuadranteImpresionA4Modal } from './CuadranteImpresionA4Modal';
 import { getPatrullas } from '../../services/patrullaService';
 import { Patrulla } from '../../types/patrullaTypes';
+import { useAuth } from '../../firebase/context';
+import { buildCuadranteExportPrivacyOptions } from '../../utils/cuadrantePrivacyMask';
 
 interface CuadranteMensualViewProps {
   cuadrante: CuadranteMaestro;
@@ -57,6 +59,10 @@ export const CuadranteMensualView: React.FC<CuadranteMensualViewProps> = ({
   isAdmin = false,
   onEditSlot,
 }) => {
+  const { isAdmin: authIsAdmin, currentPersona } = useAuth();
+  const effectiveIsAdminForExport = Boolean(isAdmin && authIsAdmin);
+  const effectivePersonaIdForExport = currentPersonaId ?? currentPersona?.id ?? null;
+
   // Mes seleccionado (por defecto Septiembre 2026)
   const [selectedMesKey, setSelectedMesKey] = useState<string>('2026-09');
   const [modoVista, setModoVista] = useState<'PERSONAL' | 'GENERAL'>(
@@ -247,7 +253,12 @@ export const CuadranteMensualView: React.FC<CuadranteMensualViewProps> = ({
   const handleDescargarExcel = async () => {
     try {
       setDescargandoExcel(true);
-      await descargarCuadranteExcel(cuadrante, servicios, personas, patrullas);
+      const privacyOptions = buildCuadranteExportPrivacyOptions({
+        isAdmin: effectiveIsAdminForExport,
+        viewerPersonaId: effectivePersonaIdForExport,
+        viewerAliases: [currentPersona?.alias, currentPersona?.nombre],
+      });
+      await descargarCuadranteExcel(cuadrante, servicios, personas, patrullas, privacyOptions);
     } catch (err) {
       console.error('Error generando archivo Excel:', err);
     } finally {
@@ -1182,6 +1193,8 @@ export const CuadranteMensualView: React.FC<CuadranteMensualViewProps> = ({
         servicios={servicios}
         personas={personas}
         initialMesKey={selectedMesKey}
+        isAdmin={effectiveIsAdminForExport}
+        currentPersonaId={effectivePersonaIdForExport}
       />
     </div>
   );

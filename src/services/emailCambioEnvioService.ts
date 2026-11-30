@@ -59,11 +59,12 @@ export const enviarDocumentoCambioPorGmail = async (params: {
     // 2. Obtener configuración ADMIN vigente
     const config = await getEmailPersonalConfig();
 
-    // 3. Generar el Excel del cambio (con hoja Diligencia y hoja Cuadrante)
+    // 3. Generar el Excel del cambio (con hoja Diligencia y hoja Cuadrante, ámbito administrativo)
     const resExcel = await generarDocumentoCambioExcelData(doc, {
       cuadranteProp,
       serviciosProp,
       personasProp,
+      privacyOptions: { isAdmin: true },
     });
 
     if (!resExcel.success || !resExcel.base64 || !resExcel.filename) {

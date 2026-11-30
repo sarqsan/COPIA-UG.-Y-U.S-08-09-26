@@ -6,6 +6,7 @@ import { enviarDocumentoCambioPorGmail } from '../../services/emailCambioEnvioSe
 import { comprobarEnvioPrevio } from '../../services/emailPersonalConfigService';
 import { useAuth } from '../../firebase/context';
 import { resolveApprovedAliasById } from '../../utils/aliasHelper';
+import { buildCuadranteExportPrivacyOptions } from '../../utils/cuadrantePrivacyMask';
 import {
   FileCheck,
   Printer,
@@ -36,7 +37,7 @@ export const VerDocumentoCambioModal: React.FC<VerDocumentoCambioModalProps> = (
   documentoId,
   documentoDirecto,
 }) => {
-  const { personas: sessionPersonas } = useAuth();
+  const { personas: sessionPersonas, isAdmin: authIsAdmin, currentPersona: authPersona } = useAuth();
   const [doc, setDoc] = useState<DocumentoCambioFirmado | null>(documentoDirecto || null);
   const [loading, setLoading] = useState(false);
   const [descargandoExcel, setDescargandoExcel] = useState(false);
@@ -130,7 +131,12 @@ export const VerDocumentoCambioModal: React.FC<VerDocumentoCambioModalProps> = (
     if (!doc) return;
     setDescargandoExcel(true);
     try {
-      await generarYDescargarDocumentoCambioExcel(doc);
+      const privacyOptions = buildCuadranteExportPrivacyOptions({
+        isAdmin: Boolean(authIsAdmin),
+        viewerPersonaId: authPersona?.id ?? null,
+        viewerAliases: [authPersona?.alias, authPersona?.nombre],
+      });
+      await generarYDescargarDocumentoCambioExcel(doc, { privacyOptions });
     } catch (err) {
       console.error('Error al descargar documento de cambio en Excel:', err);
     } finally {
