@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '../firebase/context';
 import {
+  activarAccesoCuentaAdmin,
   loginViaServer,
   loginWithGoogleViaServer,
   changePasswordViaServer,
+  type AuthSessionInfo,
 } from '../services/authClientService';
 import { validateStrongPassword, MIN_PASSWORD_LENGTH } from '../utils/passwordPolicy';
 import { Cuenta } from '../types';
@@ -33,7 +35,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   onLoginComplete,
   forcedInitialAccount = null,
 }) => {
-  const { completeAuthenticatedSession, logout, authError } = useAuth();
+  const { completeAuthenticatedSession, logout, authError, isGoogleRecoverySession } = useAuth();
 
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -49,10 +51,15 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [pendingAccount, setPendingAccount] = useState<Cuenta | null>(forcedInitialAccount);
   const [pendingCustomToken, setPendingCustomToken] = useState<string | null>(null);
   const [pendingDataProtection, setPendingDataProtection] = useState<any>(null);
+  const [pendingSessionInfo, setPendingSessionInfo] = useState<AuthSessionInfo | null>(null);
   const [isAvisoPrivacidadOpen, setIsAvisoPrivacidadOpen] = useState(false);
   const [nuevoUsername, setNuevoUsername] = useState(forcedInitialAccount?.username || '');
   const [nuevaPassword, setNuevaPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [existingCollisionPassword, setExistingCollisionPassword] = useState('');
+  const [collisionEmailExistsGuidance, setCollisionEmailExistsGuidance] = useState<string | null>(
+    null
+  );
   const [showNewPassword, setShowNewPassword] = useState(false);
 
   useEffect(() => {
@@ -63,15 +70,21 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   }, [forcedInitialAccount]);
 
   const activePendingAccount = pendingAccount || forcedInitialAccount;
+  const activePendingIsGoogleRecovery = Boolean(
+    pendingSessionInfo?.isGoogleRecoverySession || isGoogleRecoverySession
+  );
 
   const finishLoginResponse = async (res: Awaited<ReturnType<typeof loginViaServer>>) => {
     if (res.passwordChangeRequired || res.cuenta?.requiereCambioCredenciales) {
       setPendingAccount(res.cuenta!);
       setPendingCustomToken(res.firebaseCustomToken ?? null);
       setPendingDataProtection(res.proteccionDatos ?? null);
+      setPendingSessionInfo(res.authSessionInfo ?? null);
       setNuevoUsername(res.cuenta!.username || '');
       setNuevaPassword('');
       setConfirmPassword('');
+      setExistingCollisionPassword('');
+      setCollisionEmailExistsGuidance(null);
       setPassword('');
       setPendingGoogleIdToken(null);
       setMfaRequired(false);
@@ -85,7 +98,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     await completeAuthenticatedSession(
       res.cuenta!,
       res.firebaseCustomToken,
-      res.proteccionDatos ?? null
+      res.proteccionDatos ?? null,
+      res.authSessionInfo ?? null
     );
     onLoginComplete?.();
   };
@@ -213,8 +227,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     if (!activePendingAccount) return;
     setError(null);
 
+    const expectedUsername = activePendingAccount.username || activePendingAccount.uid;
     const policy = validateStrongPassword(nuevaPassword, {
-      username: nuevoUsername.trim() || activePendingAccount.username,
+      username: expectedUsername,
       nombre: activePendingAccount.nombre,
     });
     if (!policy.valid) {
@@ -229,10 +244,55 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
     setLoading(true);
     try {
+      // Si un ADMIN accedió por Google (recuperación) con cambio pendiente, JAMÁS modificar
+      // la contraseña de su Gmail: activar/vincular la identidad técnica ordinaria de usuario y contraseña.
+      if (activePendingIsGoogleRecovery && activePendingAccount.rol === 'ADMIN') {
+        const mode = existingCollisionPassword.trim()
+          ? 'LINK_EXISTING_WITH_KNOWN_PASSWORD'
+          : 'ADMIN_SELF_PASSWORD';
+        const actRes = await activarAccesoCuentaAdmin({
+          cuentaUid: activePendingAccount.uid,
+          mode,
+          existingPassword: existingCollisionPassword.trim() || undefined,
+          newPassword: nuevaPassword,
+        });
+
+        if (!actRes.success) {
+          if (actRes.code === 'EMAIL_EXISTS') {
+            setCollisionEmailExistsGuidance(
+              actRes.guidance ||
+                'Ya existe un registro previo en Firebase Authentication para este usuario. Introduce su contraseña anterior si la recuerdas para vincularlo y actualizarlo, o limpia solo esa entrada en Firebase Console sin tocar Firestore ni Google.'
+            );
+          }
+          setError(actRes.error || 'No se pudo activar tu credencial ordinaria de administrador.');
+          return;
+        }
+
+        const updatedCuenta: Cuenta = {
+          ...activePendingAccount,
+          requiereCambioCredenciales: false,
+        };
+        await completeAuthenticatedSession(
+          updatedCuenta,
+          pendingCustomToken,
+          pendingDataProtection,
+          pendingSessionInfo
+        );
+        setPendingAccount(null);
+        setPendingCustomToken(null);
+        setPendingDataProtection(null);
+        setPendingSessionInfo(null);
+        setNuevaPassword('');
+        setConfirmPassword('');
+        setExistingCollisionPassword('');
+        setCollisionEmailExistsGuidance(null);
+        onLoginComplete?.();
+        return;
+      }
+
       const res = await changePasswordViaServer({
         newPassword: nuevaPassword,
-        newUsername:
-          activePendingAccount.rol !== 'ADMIN' ? nuevoUsername.trim() : undefined,
+        expectedUsername,
       });
 
       if (!res.success || !res.cuenta) {
@@ -243,11 +303,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       await completeAuthenticatedSession(
         res.cuenta,
         res.firebaseCustomToken ?? pendingCustomToken,
-        res.proteccionDatos ?? pendingDataProtection
+        res.proteccionDatos ?? pendingDataProtection,
+        pendingSessionInfo
       );
       setPendingAccount(null);
       setPendingCustomToken(null);
       setPendingDataProtection(null);
+      setPendingSessionInfo(null);
       setNuevaPassword('');
       setConfirmPassword('');
       onLoginComplete?.();
@@ -263,8 +325,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     setPendingAccount(null);
     setPendingCustomToken(null);
     setPendingDataProtection(null);
+    setPendingSessionInfo(null);
     setNuevaPassword('');
     setConfirmPassword('');
+    setExistingCollisionPassword('');
+    setCollisionEmailExistsGuidance(null);
     await logout();
   };
 
@@ -303,18 +368,45 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               </div>
             )}
 
-            {activePendingAccount.rol !== 'ADMIN' && (
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Nombre de usuario personal
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={nuevoUsername}
-                  onChange={(e) => setNuevoUsername(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2.5 text-sm text-slate-900 dark:text-white"
-                />
+            {activePendingIsGoogleRecovery && activePendingAccount.rol === 'ADMIN' && (
+              <div className="p-3 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-xl text-xs text-blue-800 dark:text-blue-200 space-y-1">
+                <p className="font-bold">Acceso de recuperación Google detectado</p>
+                <p>
+                  Tu cuenta de Google no será modificada. Esta contraseña se aplicará exclusivamente a
+                  tu usuario ordinario <strong>{activePendingAccount.username || activePendingAccount.uid}</strong>{' '}
+                  conservando tu cuenta histórica y el respaldo de Google.
+                </p>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Nombre de usuario asignado (no modificable)
+              </label>
+              <input
+                type="text"
+                readOnly
+                value={nuevoUsername || activePendingAccount.username || activePendingAccount.uid}
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 px-3 py-2.5 text-sm font-mono font-bold text-slate-700 dark:text-slate-200 cursor-not-allowed"
+              />
+            </div>
+
+            {collisionEmailExistsGuidance && (
+              <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl text-xs text-amber-800 dark:text-amber-200 space-y-2">
+                <p className="font-bold">Identidad previa detectada en Firebase Authentication</p>
+                <p>{collisionEmailExistsGuidance}</p>
+                <div>
+                  <label className="block text-[11px] font-bold mb-1">
+                    Contraseña anterior de {activePendingAccount.username} (opcional, si la recuerdas):
+                  </label>
+                  <input
+                    type="password"
+                    value={existingCollisionPassword}
+                    onChange={(e) => setExistingCollisionPassword(e.target.value)}
+                    placeholder="Introduce la contraseña anterior para vincular y actualizar"
+                    className="w-full rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                  />
+                </div>
               </div>
             )}
 
@@ -520,11 +612,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           </button>
 
           {!pendingGoogleIdToken && (
-            <div className="space-y-3 pt-1">
+            <div className="space-y-2.5 pt-1">
               <div className="relative flex items-center justify-center">
                 <div className="w-full border-t border-slate-200 dark:border-slate-800" />
                 <span className="bg-white dark:bg-slate-900 px-3 text-[11px] font-semibold text-slate-400 whitespace-nowrap">
-                  o acceso con cuenta vinculada
+                  acceso provisional / recuperación administrativa
                 </span>
                 <div className="w-full border-t border-slate-200 dark:border-slate-800" />
               </div>
@@ -554,8 +646,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                     d="M12 4.76c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.61l4 3.1C6.23 6.87 8.88 4.76 12 4.76z"
                   />
                 </svg>
-                <span>{googleLoading ? 'Verificando acceso con Google...' : 'Acceder con Google'}</span>
+                <span>{googleLoading ? 'Verificando acceso con Google...' : 'Acceder con Google (solo recuperación ADMIN)'}</span>
               </button>
+              <p className="text-[11px] text-center text-slate-400">
+                Los usuarios de Rol 1 y Rol 2 acceden siempre con su nombre de usuario y contraseña (no necesitan cuenta de Google).
+              </p>
             </div>
           )}
 

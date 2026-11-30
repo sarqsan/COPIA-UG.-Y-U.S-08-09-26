@@ -63,7 +63,11 @@ const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', {
 });
 const PUBLIC_CERT_PEM = publicKey.export({ type: 'spki', format: 'pem' }).toString();
 
-function buildPayload(uid: string, email: string) {
+function buildPayload(
+  uid: string,
+  email: string,
+  provider: 'google.com' | 'password' = 'google.com'
+) {
   const now = Math.floor(Date.now() / 1000);
   return {
     iss: `https://securetoken.google.com/${PROJECT_ID}`,
@@ -76,24 +80,37 @@ function buildPayload(uid: string, email: string) {
     email,
     email_verified: true,
     firebase: {
-      identities: {
-        'google.com': [`google-${uid}`],
-        email: [email],
-      },
-      sign_in_provider: 'google.com',
+      identities:
+        provider === 'google.com'
+          ? {
+              'google.com': [`google-${uid}`],
+              email: [email],
+            }
+          : {
+              email: [email],
+            },
+      sign_in_provider: provider,
     },
   };
 }
 
-function makeUnsignedEmulatorJwt(uid: string, email: string): string {
+function makeUnsignedEmulatorJwt(
+  uid: string,
+  email: string,
+  provider: 'google.com' | 'password' = 'google.com'
+): string {
   const header = b64url(JSON.stringify({ alg: 'none', typ: 'JWT' }));
-  const payload = b64url(JSON.stringify(buildPayload(uid, email)));
+  const payload = b64url(JSON.stringify(buildPayload(uid, email, provider)));
   return `${header}.${payload}.`;
 }
 
-function makeSignedRs256Jwt(uid: string, email: string): string {
+function makeSignedRs256Jwt(
+  uid: string,
+  email: string,
+  provider: 'google.com' | 'password' = 'google.com'
+): string {
   const header = b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: TEST_KID }));
-  const payload = b64url(JSON.stringify(buildPayload(uid, email)));
+  const payload = b64url(JSON.stringify(buildPayload(uid, email, provider)));
   const unsigned = `${header}.${payload}`;
   const sig = crypto.sign('RSA-SHA256', Buffer.from(unsigned, 'utf8'), privateKey);
   return `${unsigned}.${b64url(sig)}`;
@@ -171,6 +188,7 @@ async function main() {
       const db = ctx.firestore();
       await db.doc('cuentas/admin-legacy-1').set({
         uid: 'admin-legacy-1',
+        username: 'Admin1',
         email: 'admin1@example.com',
         rol: 'ADMIN',
         tipoServicio: 'GUARDIA',
@@ -181,6 +199,7 @@ async function main() {
         firebaseUid: 'fb-google-admin-1',
         cuentaUid: 'admin-legacy-1',
         email: 'admin1@example.com',
+        authMethod: 'GOOGLE_RECOVERY',
       });
 
       await db.doc('cuentas/admin-legacy-v3').set({
@@ -255,6 +274,60 @@ async function main() {
       await db.doc('auth_links/fb-google-admin-nouid').set({
         firebaseUid: 'fb-google-admin-nouid',
         cuentaUid: 'admin-legacy-nouid',
+      });
+
+      // Cuentas históricas Fase 2 (ADMIN 2, Rol 1 y Rol 2) pendientes de vínculo contraseña
+      await db.doc('cuentas/admin-legacy-2').set({
+        uid: 'admin-legacy-2',
+        username: 'Admin2',
+        email: 'admin2@portal.local',
+        rol: 'ADMIN',
+        tipoServicio: 'GUARDIA',
+        activo: true,
+        requiereCambioCredenciales: false,
+        alias: 'ADMIN 2',
+      });
+
+      await db.doc('personas/pers-rol1-emu').set({
+        id: 'pers-rol1-emu',
+        nombre: 'ROL 1 EMU',
+        alias: 'ROL 1 EMU',
+        empleo: 'ROL 1',
+        grupo: 'U.G.',
+        tipoServicio: 'GUARDIA',
+        activo: true,
+      });
+      await db.doc('cuentas/rol1-emu-1').set({
+        uid: 'rol1-emu-1',
+        personaId: 'pers-rol1-emu',
+        username: 'ROL1.EMU',
+        email: 'rol1.emu@portal.local',
+        rol: 'USUARIO',
+        tipoServicio: 'GUARDIA',
+        activo: true,
+        requiereCambioCredenciales: false,
+        alias: 'ROL 1 EMU',
+      });
+
+      await db.doc('personas/pers-rol2-emu').set({
+        id: 'pers-rol2-emu',
+        nombre: 'ROL 2 EMU',
+        alias: 'ROL 2 EMU',
+        empleo: 'ROL 2',
+        grupo: 'US_SEGURIDAD',
+        tipoServicio: 'US',
+        activo: true,
+      });
+      await db.doc('cuentas/rol2-emu-1').set({
+        uid: 'rol2-emu-1',
+        personaId: 'pers-rol2-emu',
+        username: 'ROL2.EMU',
+        email: 'rol2.emu@grupo.local',
+        rol: 'USUARIO',
+        tipoServicio: 'US',
+        activo: true,
+        requiereCambioCredenciales: false,
+        alias: 'ROL 2 EMU',
       });
     });
 
@@ -582,6 +655,179 @@ async function main() {
       }
       assert.ok(caught instanceof FirestoreRestError, 'Debe rechazar sobrescritura manipulada');
       assert.equal(caught.status, 403);
+    });
+
+    // 9. Fase 2 Zero-IAM contra firestore.rules REAL:
+    //    - Sesión Google ADMIN 1 rechaza /api/auth/change-password (409 EXTERNAL_PROVIDER_PASSWORD_MISMATCH)
+    //    - GET /api/admin/cuentas/estado-auth lista cuentas y /auth_links reales en Firestore Emulator
+    //    - Coexistencia Google + PASSWORD_LOCAL para admin-legacy-1 sin modificar firestore.rules
+    await step('Fase 2 Emulador: bloqueo falso positivo Google ADMIN 1 + estado-auth + multi-vínculo Google/Password en /auth_links', async () => {
+      const blockedGoogleChange = await httpJson(
+        baseUrl,
+        'POST',
+        '/api/auth/change-password',
+        { Authorization: `Bearer ${admin1Token}` },
+        { passwordUpdatedInClient: true }
+      );
+      assert.equal(blockedGoogleChange.status, 409);
+      assert.equal(blockedGoogleChange.json?.code, 'EXTERNAL_PROVIDER_PASSWORD_MISMATCH');
+
+      const estado1 = await httpJson(
+        baseUrl,
+        'GET',
+        '/api/admin/cuentas/estado-auth',
+        { Authorization: `Bearer ${admin1Token}` }
+      );
+      assert.equal(estado1.status, 200, `estado-auth falló en emulador: ${estado1.status} ${estado1.text}`);
+      const admin1Row = (estado1.json?.cuentas || []).find((c: any) => c.cuentaUid === 'admin-legacy-1');
+      assert.ok(admin1Row, 'Debe aparecer admin-legacy-1 en estado-auth');
+      assert.equal(admin1Row.hasGoogleRecoveryLink, true);
+      assert.equal(admin1Row.passwordAuthStatus, 'PENDING');
+
+      // Vincular segundo documento /auth_links (PASSWORD_LOCAL) preservando Google
+      const linkPwd = await httpJson(
+        baseUrl,
+        'POST',
+        '/api/admin/cuentas/vincular-firebase-auth',
+        { Authorization: `Bearer ${admin1Token}` },
+        {
+          cuentaUid: 'admin-legacy-1',
+          firebaseUid: 'fb-pwd-admin-1',
+          authMethod: 'PASSWORD_LOCAL',
+          technicalEmail: 'admin1@grupo.local',
+        }
+      );
+      assert.equal(linkPwd.status, 200, `vincular-firebase-auth falló en emulador: ${linkPwd.status} ${linkPwd.text}`);
+
+      // Iniciar sesión con el nuevo token ordinario password (admin1@grupo.local)
+      const admin1PwdToken = makeSignedRs256Jwt('fb-pwd-admin-1', 'admin1@grupo.local', 'password');
+      const pwdLogin = await httpJson(
+        baseUrl,
+        'POST',
+        '/api/auth/login',
+        {},
+        { firebaseIdToken: admin1PwdToken }
+      );
+      assert.equal(pwdLogin.status, 200, `Login password ADMIN 1 falló en emulador: ${pwdLogin.status} ${pwdLogin.text}`);
+      assert.equal(pwdLogin.json?.cuenta?.uid, 'admin-legacy-1');
+      assert.equal(pwdLogin.json?.authSessionInfo?.isCanonicalPasswordIdentity, true);
+      assert.equal(pwdLogin.json?.authSessionInfo?.isGoogleRecoverySession, false);
+
+      // Confirmar que estado-auth ahora refleja ambos vínculos (PASSWORD_LOCAL activo + Google preservado)
+      const estado2 = await httpJson(
+        baseUrl,
+        'GET',
+        '/api/admin/cuentas/estado-auth',
+        { Authorization: `Bearer ${admin1PwdToken}` }
+      );
+      assert.equal(estado2.status, 200);
+      const admin1RowAfter = (estado2.json?.cuentas || []).find((c: any) => c.cuentaUid === 'admin-legacy-1');
+      assert.equal(admin1RowAfter.passwordAuthStatus, 'ACTIVE');
+      assert.equal(admin1RowAfter.hasGoogleRecoveryLink, true);
+    });
+
+    // 10. Fase 2 Emulador: ADMIN 2, Rol 1 y Rol 2 vinculados vía /auth_links reales e inicio de sesión ordinario (sin Google)
+    const rol1PwdToken = makeSignedRs256Jwt('fb-pwd-rol1-emu', 'rol1.emu@grupo.local', 'password');
+    const rol2PwdToken = makeSignedRs256Jwt('fb-pwd-rol2-emu', 'rol2.emu@grupo.local', 'password');
+    await step('Fase 2 Emulador: vinculación y login ordinario (password) de ADMIN 2, Rol 1 y Rol 2 contra firestore.rules real', async () => {
+      const targets = [
+        { cuentaUid: 'admin-legacy-2', firebaseUid: 'fb-pwd-admin-2', email: 'admin2@grupo.local', expectedRol: 'ADMIN' },
+        { cuentaUid: 'rol1-emu-1', firebaseUid: 'fb-pwd-rol1-emu', email: 'rol1.emu@grupo.local', expectedRol: 'USUARIO' },
+        { cuentaUid: 'rol2-emu-1', firebaseUid: 'fb-pwd-rol2-emu', email: 'rol2.emu@grupo.local', expectedRol: 'USUARIO' },
+      ];
+
+      for (const t of targets) {
+        const linked = await httpJson(
+          baseUrl,
+          'POST',
+          '/api/admin/cuentas/vincular-firebase-auth',
+          { Authorization: `Bearer ${admin1Token}` },
+          {
+            cuentaUid: t.cuentaUid,
+            firebaseUid: t.firebaseUid,
+            authMethod: 'PASSWORD_LOCAL',
+            technicalEmail: t.email,
+          }
+        );
+        assert.equal(linked.status, 200, `Vincular ${t.cuentaUid} falló: ${linked.status} ${linked.text}`);
+
+        const tok =
+          t.firebaseUid === 'fb-pwd-rol1-emu'
+            ? rol1PwdToken
+            : t.firebaseUid === 'fb-pwd-rol2-emu'
+              ? rol2PwdToken
+              : makeSignedRs256Jwt(t.firebaseUid, t.email, 'password');
+
+        const loginRes = await httpJson(baseUrl, 'POST', '/api/auth/login', {}, { firebaseIdToken: tok });
+        assert.equal(loginRes.status, 200, `Login password ${t.cuentaUid} falló: ${loginRes.status} ${loginRes.text}`);
+        assert.equal(loginRes.json?.cuenta?.uid, t.cuentaUid);
+        assert.equal(loginRes.json?.cuenta?.rol, t.expectedRol);
+        assert.equal(loginRes.json?.authSessionInfo?.isCanonicalPasswordIdentity, true);
+        assert.equal(loginRes.json?.authSessionInfo?.isGoogleRecoverySession, false);
+      }
+
+      // Aceptar Aviso v4 con Rol 1 y Rol 2 para probar aislamiento post-consentimiento
+      for (const tok of [rol1PwdToken, rol2PwdToken]) {
+        const acc = await httpJson(
+          baseUrl,
+          'POST',
+          '/api/proteccion-datos/aceptar',
+          { Authorization: `Bearer ${tok}` },
+          {
+            version: PROTECCION_DATOS_AVISO_VERSION,
+            textoId: PROTECCION_DATOS_TEXTO_ID,
+            aceptado: true,
+          }
+        );
+        assert.equal(acc.status, 201, `Aceptar v4 falló: ${acc.status} ${acc.text}`);
+      }
+    });
+
+    // 11. Control negativo Fase 2 en firestore.rules REAL:
+    //     - Rol 1 y Rol 2 bloqueados en list/write de /auth_links y en /api/admin/cuentas/estado-auth
+    //     - Ni siquiera ADMIN puede borrar un documento de /auth_links (allow delete: if false)
+    await step('Control negativo Emulador: Rol 1/Rol 2 bloqueados en /auth_links y delete bloqueado incluso para ADMIN', async () => {
+      for (const nonAdminTok of [rol1PwdToken, rol2PwdToken]) {
+        const apiDeny = await httpJson(
+          baseUrl,
+          'GET',
+          '/api/admin/cuentas/estado-auth',
+          { Authorization: `Bearer ${nonAdminTok}` }
+        );
+        assert.equal(apiDeny.status, 403);
+
+        let listDenied: any = null;
+        try {
+          await restForEmulator.listCollection('auth_links', nonAdminTok);
+        } catch (err) {
+          listDenied = err;
+        }
+        assert.ok(listDenied instanceof FirestoreRestError && listDenied.status === 403);
+
+        let writeDenied: any = null;
+        try {
+          await restForEmulator.setDocument(
+            'auth_links/fb-hijack-attempt',
+            { firebaseUid: 'fb-hijack-attempt', cuentaUid: 'admin-legacy-1' },
+            nonAdminTok
+          );
+        } catch (err) {
+          writeDenied = err;
+        }
+        assert.ok(writeDenied instanceof FirestoreRestError && writeDenied.status === 403);
+      }
+
+      // Incluso ADMIN tiene prohibido borrar /auth_links (allow delete: if false en firestore.rules)
+      let adminDeleteDenied: any = null;
+      try {
+        await restForEmulator.deleteDocument('auth_links/fb-google-admin-1', admin1Token);
+      } catch (err) {
+        adminDeleteDenied = err;
+      }
+      assert.ok(
+        adminDeleteDenied instanceof FirestoreRestError && adminDeleteDenied.status === 403,
+        'firestore.rules debe bloquear cualquier borrado físico de /auth_links incluso a ADMIN'
+      );
     });
 
     console.log(`[PASS] Suite oficial Firestore REST Zero-IAM Emulator completada (${checks} verificaciones).`);

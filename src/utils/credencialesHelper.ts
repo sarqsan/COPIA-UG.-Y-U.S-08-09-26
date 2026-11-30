@@ -1,9 +1,12 @@
 import { Persona, Cuenta, Empleo } from '../types';
 import { getApellidoUG } from './ugNomenclatura';
+import { buildCanonicalTechnicalEmail } from './authIdentifierHelper';
 
 /**
  * Normaliza el apellido para sugerencia de identificador de usuario (NUNCA usado como contraseña).
- * Remediación R-13: eliminadas contraseñas predecibles (<apellido><rol>) y credenciales en enlaces WhatsApp.
+ * Remediación R-13 + Unificación Zero-IAM:
+ * - Identificador técnico único: `<username_normalizado>@grupo.local`
+ * - Nunca incrusta contraseñas ni parámetros personales en URLs.
  */
 export const normalizarApellidoParaLogin = (apellidoOrNombre: string): string => {
   if (!apellidoOrNombre) return '';
@@ -35,8 +38,8 @@ export interface CredencialesGeneradas {
 
 /**
  * Genera el mensaje operativo seguro sin contraseñas en claro ni parámetros ?p=<personaId> (R-13).
- * Cuando el administrador genera un token de invitación de un solo uso en el servidor, se incluye
- * el enlace de alta temporal (`#alta?token=...`) con expiración de 24h y sin exponer secretos.
+ * En arquitectura Zero-IAM, la URL de acceso es siempre limpia (`#login`), sin tokens ni contraseñas,
+ * y las credenciales temporales de primer acceso solo se entregan de forma separada y controlada.
  */
 export const getCredencialesParaPersona = (
   persona: Persona,
@@ -45,13 +48,13 @@ export const getCredencialesParaPersona = (
 ): CredencialesGeneradas => {
   const cleanApellido = normalizarApellidoParaLogin(persona.nombre);
   const rolSuffix = getRolSuffixParaLogin(persona.empleo);
-  const usernameInicial = cuenta?.username || `${cleanApellido}${rolSuffix}`;
-  const emailInicial = `${cleanApellido}.${rolSuffix}@portal.local`;
+  const usernameInicial = (cuenta?.username || `${cleanApellido}${rolSuffix}`).trim().toLowerCase();
+  const emailInicial = buildCanonicalTechnicalEmail(usernameInicial);
 
   const baseUrl =
     typeof window !== 'undefined'
       ? window.location.origin + window.location.pathname
-      : 'https://portal.local/';
+      : 'https://copia-ug-y-us.vercel.app/';
 
   // Nunca incrustar ?p=<personaId> ni contraseñas en URLs (R-13)
   const urlAccesoDirecto = inviteToken
@@ -68,12 +71,14 @@ export const getCredencialesParaPersona = (
 Enlace seguro de activación:
 ${urlAccesoDirecto}
 
-Al abrir el enlace podrás elegir tu usuario y definir una contraseña segura personal (mínimo 12 caracteres con mayúsculas, minúsculas, número y símbolo). No compartas este enlace con terceros.`
+Al abrir el enlace podrás definir una contraseña segura personal (mínimo 12 caracteres con mayúsculas, minúsculas, número y símbolo). No compartas este enlace con terceros.`
     : `Hola ${nombreDisplay} (${rolTexto} · ${unidadTexto}), puedes acceder al Portal de Cuadrantes en:
 
 ${urlAccesoDirecto}
 
-Utiliza tu usuario personal y tu contraseña segura. Si todavía no tienes cuenta activada, solicita a Administración un enlace de invitación de un solo uso.`;
+Nombre de usuario: ${usernameInicial}
+
+Introduce tu nombre de usuario y tu contraseña (en tu primer acceso con contraseña temporal, la aplicación te pedirá establecer tu contraseña personal definitiva de al menos 12 caracteres).`;
 
   const requiereCambio = cuenta ? cuenta.requiereCambioCredenciales !== false : true;
 

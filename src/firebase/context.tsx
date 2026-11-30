@@ -24,6 +24,7 @@ import {
   setAuthSessionToken,
   submitAliasDecisionViaServer,
   updateMyAliasViaServer,
+  type AuthSessionInfo,
 } from '../services/authClientService';
 import {
   activateImpersonationMode,
@@ -57,6 +58,8 @@ interface AuthContextType {
   rol: RolUsuario | null;
   isAdmin: boolean;
   isUsuario: boolean;
+  authSessionInfo: AuthSessionInfo | null;
+  isGoogleRecoverySession: boolean;
   loading: boolean;
   authError: string | null;
   isImpersonating: boolean;
@@ -93,7 +96,8 @@ interface AuthContextType {
   completeAuthenticatedSession: (
     cuenta: Cuenta,
     firebaseCustomToken?: string | null,
-    proteccionDatos?: DataProtectionStatus | null
+    proteccionDatos?: DataProtectionStatus | null,
+    authSessionInfo?: AuthSessionInfo | null
   ) => Promise<void>;
   startReadOnlyImpersonation: (targetCuenta: Cuenta, targetPersona?: Persona | null) => void;
   exitReadOnlyImpersonation: () => Promise<void>;
@@ -119,6 +123,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [currentPersona, setCurrentPersona] = useState<Persona | null>(null);
   const [personas, setPersonas] = useState<Persona[]>([]);
   const [dataProtectionStatus, setDataProtectionStatus] = useState<DataProtectionStatus | null>(null);
+  const [authSessionInfo, setAuthSessionInfo] = useState<AuthSessionInfo | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [authError, setAuthError] = useState<string | null>(null);
   const [impersonationState, setImpersonationState] = useState<ImpersonationState>(() =>
@@ -270,6 +275,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           // NC-11: Renovar Firebase Custom Token si el backend opera con Admin SDK
           await syncFirebaseCustomToken(bundle.firebaseCustomToken);
           setDataProtectionStatus(bundle.proteccionDatos || DEFAULT_PENDING_DP_STATUS);
+          setAuthSessionInfo(bundle.authSessionInfo ?? null);
           setCurrentCuenta(bundle.cuenta);
           setAuthError(null);
           if (bundle.proteccionDatos?.aceptadoVigente) {
@@ -333,7 +339,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const completeAuthenticatedSession = async (
     cuenta: Cuenta,
     firebaseCustomToken?: string | null,
-    proteccionDatos?: DataProtectionStatus | null
+    proteccionDatos?: DataProtectionStatus | null,
+    sessionInfo?: AuthSessionInfo | null
   ) => {
     setLoading(true);
     setAuthError(null);
@@ -348,6 +355,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         (await fetchDataProtectionStatusViaServer()) ||
         DEFAULT_PENDING_DP_STATUS;
       setDataProtectionStatus(resolvedDp);
+      if (sessionInfo !== undefined) {
+        setAuthSessionInfo(sessionInfo);
+      }
 
       const { password: _p, passwordHash: _h, passwordSalt: _s, ...safeCuenta } = cuenta;
       setCurrentCuenta(safeCuenta as Cuenta);
@@ -498,7 +508,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await completeAuthenticatedSession(
         res.cuenta,
         res.firebaseCustomToken,
-        res.proteccionDatos ?? null
+        res.proteccionDatos ?? null,
+        res.authSessionInfo ?? {
+          signInProvider: 'google.com',
+          isCanonicalPasswordIdentity: false,
+          isGoogleRecoverySession: true,
+        }
       );
     } catch (error: any) {
       setAuthError(error?.message || 'Error al iniciar sesión con Google.');
@@ -603,6 +618,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setPersonas([]);
       setFirebaseUser(null);
       setDataProtectionStatus(null);
+      setAuthSessionInfo(null);
       setAuthError(null);
     } finally {
       setLoading(false);
@@ -616,6 +632,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await syncFirebaseCustomToken(bundle.firebaseCustomToken);
       setCurrentCuenta(bundle.cuenta);
       setDataProtectionStatus(bundle.proteccionDatos);
+      setAuthSessionInfo(bundle.authSessionInfo ?? null);
       if (bundle.proteccionDatos?.aceptadoVigente) {
         await loadPersonasForSession(bundle.cuenta);
       }
@@ -628,6 +645,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const isAdmin = rol === 'ADMIN' && !impersonationState.active;
   const isUsuario = rol === 'USUARIO' || impersonationState.active;
   const currentAlias = resolveCurrentAlias(currentCuenta, currentPersona);
+  const isGoogleRecoverySession = Boolean(
+    authSessionInfo?.isGoogleRecoverySession ||
+      (firebaseUser?.email && !firebaseUser.email.toLowerCase().endsWith('@grupo.local'))
+  );
 
   return (
     <AuthContext.Provider
@@ -640,6 +661,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         rol,
         isAdmin,
         isUsuario,
+        authSessionInfo,
+        isGoogleRecoverySession,
         loading,
         authError,
         isImpersonating: impersonationState.active,

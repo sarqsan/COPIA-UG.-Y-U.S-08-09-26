@@ -142,6 +142,7 @@ async function run() {
         .map((f) => path.join('server', f)),
       'src/utils/passwordPolicy.ts',
       'src/utils/aliasHelper.ts',
+      'src/utils/authIdentifierHelper.ts',
       'src/utils/ausenciaSobrevenidaValidator.ts',
       'src/constants/proteccionDatosAviso.ts',
     ];
@@ -199,6 +200,7 @@ async function run() {
           .map((f) => path.join('server', f)),
         'src/utils/passwordPolicy.ts',
         'src/utils/aliasHelper.ts',
+        'src/utils/authIdentifierHelper.ts',
         'src/utils/ausenciaSobrevenidaValidator.ts',
         'src/constants/proteccionDatosAviso.ts',
       ];

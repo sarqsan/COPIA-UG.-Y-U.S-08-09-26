@@ -843,3 +843,48 @@ export function isValidEmailAddress(email: string): boolean {
   if (/[\r\n]/.test(email)) return false;
   return /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]{2,}$/.test(email.trim());
 }
+
+// ============================================================
+// 8. GENERADOR CSPRNG DE CONTRASEÑAS TEMPORALES DE ALTA ENTROPÍA
+//    (Nunca se almacena en Firestore, ni en logs, ni en URLs)
+// ============================================================
+
+const TEMP_PWD_UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ'; // sin I ni O ambiguos
+const TEMP_PWD_LOWER = 'abcdefghijkmnopqrstuvwxyz'; // sin l ambiguo
+const TEMP_PWD_DIGITS = '23456789'; // sin 0 ni 1 ambiguos
+const TEMP_PWD_SYMBOLS = '!@#$%&*+=?';
+const TEMP_PWD_ALL = TEMP_PWD_UPPER + TEMP_PWD_LOWER + TEMP_PWD_DIGITS + TEMP_PWD_SYMBOLS;
+
+/**
+ * Genera una contraseña temporal criptográficamente aleatoria (CSPRNG `crypto.randomInt`)
+ * de al menos 16 caracteres (~95+ bits de entropía), garantizando mayúsculas, minúsculas,
+ * dígitos y símbolos especiales para superar siempre la política de contraseñas robustas.
+ */
+export function generateHighEntropyTemporaryPassword(length = 16): string {
+  const targetLen = Math.max(16, Math.min(32, Math.floor(length)));
+  const chars: string[] = [
+    TEMP_PWD_UPPER[crypto.randomInt(0, TEMP_PWD_UPPER.length)],
+    TEMP_PWD_UPPER[crypto.randomInt(0, TEMP_PWD_UPPER.length)],
+    TEMP_PWD_LOWER[crypto.randomInt(0, TEMP_PWD_LOWER.length)],
+    TEMP_PWD_LOWER[crypto.randomInt(0, TEMP_PWD_LOWER.length)],
+    TEMP_PWD_DIGITS[crypto.randomInt(0, TEMP_PWD_DIGITS.length)],
+    TEMP_PWD_DIGITS[crypto.randomInt(0, TEMP_PWD_DIGITS.length)],
+    TEMP_PWD_SYMBOLS[crypto.randomInt(0, TEMP_PWD_SYMBOLS.length)],
+    TEMP_PWD_SYMBOLS[crypto.randomInt(0, TEMP_PWD_SYMBOLS.length)],
+  ];
+
+  while (chars.length < targetLen) {
+    chars.push(TEMP_PWD_ALL[crypto.randomInt(0, TEMP_PWD_ALL.length)]);
+  }
+
+  // Barajado imparcial Fisher-Yates con CSPRNG
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(0, i + 1);
+    const tmp = chars[i];
+    chars[i] = chars[j];
+    chars[j] = tmp;
+  }
+
+  return chars.join('');
+}
+

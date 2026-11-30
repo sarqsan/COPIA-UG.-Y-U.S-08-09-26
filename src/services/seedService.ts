@@ -162,7 +162,7 @@ export const generateInitialMockCuentas = (personas: Persona[]): Cuenta[] => {
     const emp = (p.empleo || '').toUpperCase();
     const rolSuffix = emp.includes('1') ? 'rol1' : 'rol2';
     const defaultUser = `${cleanApellido}${rolSuffix}`;
-    const defaultEmail = `${cleanApellido}.${rolSuffix}@portal.local`;
+    const defaultEmail = `${defaultUser}@grupo.local`;
 
     // SIN contraseña en texto claro ni predecible almacenada en el perfil cliente
     cuentas.push({

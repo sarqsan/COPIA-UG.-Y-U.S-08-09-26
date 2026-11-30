@@ -9,6 +9,12 @@
 
 import type { Cuenta, DocumentoCambioFirmado, Grupo, Persona } from '../types';
 import {
+  CANONICAL_TECHNICAL_AUTH_DOMAIN,
+  buildCanonicalTechnicalEmail,
+  isExternalOrGoogleAuthSession,
+  normalizeAccountUsername,
+} from '../utils/authIdentifierHelper';
+import {
   PROTECCION_DATOS_AVISO_VERSION,
   PROTECCION_DATOS_TEXTO_ID,
   type AliasDecisionOrigin,
@@ -17,6 +23,12 @@ import {
   type AliasProposalRecord,
   type DataProtectionStatus,
 } from '../constants/proteccionDatosAviso';
+
+export interface AuthSessionInfo {
+  signInProvider: string | null;
+  isCanonicalPasswordIdentity: boolean;
+  isGoogleRecoverySession: boolean;
+}
 
 export interface PerfilAliasState {
   aliasActual: string | null;
@@ -62,6 +74,7 @@ export interface ServerLoginResult {
   firebaseIdToken?: string | null;
   firebaseRefreshToken?: string | null;
   firebaseCustomToken?: string | null;
+  authSessionInfo?: AuthSessionInfo | null;
   cuenta?: Cuenta;
   proteccionDatos?: DataProtectionStatus;
   mfaRequired?: boolean;
@@ -72,12 +85,13 @@ export interface ServerLoginResult {
 
 export interface FirebaseClientPasswordChangeAdapter {
   getCurrentUserIdentifier: () => string | null;
+  getCurrentSignInProvider?: () => string | null;
   reauthenticate?: (currentPassword: string) => Promise<void>;
   updatePasswordAndRefreshToken: (newPassword: string) => Promise<string>;
   fetchImpl?: typeof fetch;
 }
 
-const INTERNAL_TECHNICAL_AUTH_DOMAIN = 'grupo.local';
+const INTERNAL_TECHNICAL_AUTH_DOMAIN = CANONICAL_TECHNICAL_AUTH_DOMAIN;
 
 /**
  * Construye el identificador técnico interno requerido por Firebase Auth a partir
@@ -414,6 +428,7 @@ async function exchangeFirebaseIdTokenForSession(params: {
     firebaseIdToken: data.firebaseIdToken ?? params.firebaseIdToken,
     firebaseRefreshToken: null,
     firebaseCustomToken: null,
+    authSessionInfo: (data.authSessionInfo as AuthSessionInfo) ?? null,
     cuenta: data.cuenta,
     proteccionDatos: data.proteccionDatos,
     hashUpgraded: false,
@@ -589,6 +604,7 @@ export async function logoutViaServer(): Promise<void> {
 export interface ServerSessionBundle {
   cuenta: Cuenta;
   persona?: Persona | null;
+  authSessionInfo?: AuthSessionInfo | null;
   proteccionDatos: DataProtectionStatus;
   perfilAlias?: PerfilAliasState | null;
   firebaseCustomToken: string | null;
@@ -611,6 +627,7 @@ export async function fetchCurrentSessionBundleViaServer(): Promise<ServerSessio
     return {
       cuenta: data.cuenta as Cuenta,
       persona: (data.persona as Persona) ?? null,
+      authSessionInfo: (data.authSessionInfo as AuthSessionInfo) ?? null,
       proteccionDatos: data.proteccionDatos as DataProtectionStatus,
       perfilAlias: (data.perfilAlias as PerfilAliasState) ?? null,
       firebaseCustomToken: data.firebaseCustomToken ?? null,
@@ -721,6 +738,7 @@ export async function changePasswordViaServer(params: {
   currentPassword?: string;
   newPassword: string;
   newUsername?: string;
+  expectedUsername?: string;
   clientPasswordAdapter?: FirebaseClientPasswordChangeAdapter;
 }): Promise<{
   success: boolean;
@@ -749,8 +767,14 @@ export async function changePasswordViaServer(params: {
       if (auth.currentUser && auth.currentUser.email) {
         const currentUser = auth.currentUser;
         const technicalId = currentUser.email;
+        const providerIds = (currentUser.providerData || []).map((p) => p?.providerId || '');
+        const hasGoogleProvider = providerIds.includes('google.com');
         adapter = {
           getCurrentUserIdentifier: () => technicalId,
+          getCurrentSignInProvider: () =>
+            hasGoogleProvider && !technicalId.toLowerCase().endsWith(`@${INTERNAL_TECHNICAL_AUTH_DOMAIN}`)
+              ? 'google.com'
+              : 'password',
           reauthenticate: async (currentPassword: string) => {
             const cred = EmailAuthProvider.credential(technicalId, currentPassword);
             await reauthenticateWithCredential(currentUser, cred);
@@ -770,6 +794,50 @@ export async function changePasswordViaServer(params: {
   // MODO ZERO-IAM (navegador): actualización de contraseña directamente en Firebase Auth
   // mediante Firebase Client SDK, sin transmitir jamás contraseñas a nuestro servidor.
   if (adapter && adapter.getCurrentUserIdentifier()) {
+    const currentIdentifier = String(adapter.getCurrentUserIdentifier() || '').trim().toLowerCase();
+    const currentProvider = adapter.getCurrentSignInProvider?.() ?? null;
+    const expectedNorm = normalizeAccountUsername(params.expectedUsername);
+    const requestedNewUsername = normalizeAccountUsername(params.newUsername);
+
+    // Nunca descartar silenciosamente un intento de cambio de nombre de usuario en Zero-IAM
+    if (requestedNewUsername && expectedNorm && requestedNewUsername !== expectedNorm) {
+      return {
+        success: false,
+        code: 'USERNAME_CHANGE_NOT_SUPPORTED_IN_ZERO_IAM',
+        error:
+          'El nombre de usuario histórico no puede modificarse durante el cambio de contraseña para mantener la sincronización del acceso.',
+      };
+    }
+
+    // BLINDAJE ANTI-FALSO POSITIVO:
+    // Si el usuario entró por Google o su email activo en Firebase Auth NO corresponde a
+    // `<username>@grupo.local`, JAMÁS llamar a updatePassword sobre su Gmail.
+    const isExternalOrMismatched = isExternalOrGoogleAuthSession({
+      firebaseEmail: currentIdentifier,
+      signInProvider: currentProvider,
+      account: expectedNorm ? { username: expectedNorm } : null,
+    });
+    if (isExternalOrMismatched) {
+      return {
+        success: false,
+        code: 'EXTERNAL_PROVIDER_PASSWORD_MISMATCH',
+        error:
+          'Tu sesión actual corresponde a un acceso de recuperación externo (Google) y no a tu identidad ordinaria de usuario y contraseña. Para establecer tu contraseña ordinaria sin modificar tu cuenta de Google, utiliza la activación de acceso ordinario.',
+      };
+    }
+
+    if (expectedNorm) {
+      const expectedCanonical = buildCanonicalTechnicalEmail(expectedNorm);
+      if (expectedCanonical && currentIdentifier !== expectedCanonical) {
+        return {
+          success: false,
+          code: 'EXTERNAL_PROVIDER_PASSWORD_MISMATCH',
+          error:
+            'La sesión activa no coincide con la identidad ordinaria de tu usuario. Activa o vincula tu acceso por usuario y contraseña antes de cambiar la clave.',
+        };
+      }
+    }
+
     clientLoginInProgress = true;
     try {
       if (params.currentPassword && adapter.reauthenticate) {
@@ -1483,6 +1551,7 @@ export async function vincularCuentaHeredadaAdmin(params: {
   password?: string;
 }): Promise<{
   success: boolean;
+  code?: string;
   cuentaUidPreservado?: string;
   personaIdPreservado?: string | null;
   error?: string;
@@ -1498,7 +1567,11 @@ export async function vincularCuentaHeredadaAdmin(params: {
     });
     const data = await res.json();
     if (!res.ok || !data?.success) {
-      return { success: false, error: data?.error || 'No se pudo vincular la cuenta heredada.' };
+      return {
+        success: false,
+        code: data?.code,
+        error: data?.error || 'No se pudo vincular la cuenta heredada.',
+      };
     }
     return {
       success: true,
@@ -1509,4 +1582,233 @@ export async function vincularCuentaHeredadaAdmin(params: {
     return { success: false, error: 'Error de conexión al vincular la cuenta heredada.' };
   }
 }
+
+export type AccountAuthGroup = 'ADMIN' | 'ROL_1' | 'ROL_2' | 'OTRO';
+export type AccountPasswordAuthStatus =
+  | 'ACTIVE'
+  | 'LEGACY_UNVERIFIED'
+  | 'PENDING'
+  | 'DISABLED';
+
+export interface CuentaAuthStatusItem {
+  cuentaUid: string;
+  username: string;
+  nombre: string;
+  alias: string | null;
+  rol: 'ADMIN' | 'USUARIO';
+  grupoAcceso: AccountAuthGroup;
+  empleo: string | null;
+  tipoServicio: 'GUARDIA' | 'US';
+  personaId: string | null;
+  activo: boolean;
+  requiereCambioCredenciales: boolean;
+  emailAlmacenado: string;
+  canonicalTechnicalEmail: string;
+  hasLegacyEmailFormat: boolean;
+  passwordAuthStatus: AccountPasswordAuthStatus;
+  hasGoogleRecoveryLink: boolean;
+  linksCount: number;
+  passwordLinks: Array<{
+    firebaseUid: string;
+    technicalEmail: string | null;
+    fechaVinculacion: string | null;
+  }>;
+  googleLinks: Array<{
+    firebaseUid: string;
+    fechaVinculacion: string | null;
+  }>;
+  legacyUnclassifiedLinks: Array<{
+    firebaseUid: string;
+    fechaVinculacion: string | null;
+  }>;
+}
+
+export interface GrupoAuthSummary {
+  total: number;
+  activasPassword: number;
+  pendientes: number;
+  sinClasificar: number;
+  deshabilitadas: number;
+  conGoogle: number;
+  conFormatoAntiguo: number;
+}
+
+export interface EstadoAuthCuentasResponse {
+  success: boolean;
+  currentAdminSession?: {
+    cuentaUid: string;
+    signInProvider: string | null;
+    isGoogleRecoverySession: boolean;
+  };
+  resumen?: {
+    TOTAL: GrupoAuthSummary;
+    ADMIN: GrupoAuthSummary;
+    ROL_1: GrupoAuthSummary;
+    ROL_2: GrupoAuthSummary;
+    OTRO: GrupoAuthSummary;
+  };
+  cuentas?: CuentaAuthStatusItem[];
+  error?: string;
+}
+
+export async function obtenerEstadoAuthCuentasAdmin(): Promise<EstadoAuthCuentasResponse> {
+  if (!getAuthSessionToken()) {
+    return { success: false, error: 'Sesión no autenticada.' };
+  }
+  try {
+    const res = await fetch('/api/admin/cuentas/estado-auth', {
+      method: 'GET',
+      headers: buildAuthenticatedHeaders(),
+      cache: 'no-store',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success) {
+      return {
+        success: false,
+        error: data?.error || 'No se pudo consultar el estado de acceso de las cuentas.',
+      };
+    }
+    return data as EstadoAuthCuentasResponse;
+  } catch {
+    return { success: false, error: 'Error de conexión al consultar el estado de acceso.' };
+  }
+}
+
+export interface ActivarAccesoCuentaResult {
+  success: boolean;
+  status?:
+    | 'ACTIVATED'
+    | 'LINKED_EXISTING'
+    | 'SKIPPED_ALREADY_ACTIVE'
+    | 'SKIPPED_DISABLED'
+    | 'COLLISION_EMAIL_EXISTS'
+    | 'COLLISION_LINK_OTHER_ACCOUNT'
+    | 'ERROR';
+  code?: string;
+  cuentaUid?: string;
+  username?: string;
+  nombre?: string;
+  rol?: 'ADMIN' | 'USUARIO';
+  canonicalEmail?: string;
+  firebaseUid?: string;
+  requiereCambioCredenciales?: boolean;
+  preservedGoogleRecovery?: boolean;
+  normalizedLegacyEmail?: boolean;
+  temporaryPassword?: string;
+  error?: string;
+  guidance?: string;
+}
+
+export async function activarAccesoCuentaAdmin(params: {
+  cuentaUid: string;
+  mode?: 'GENERATE_TEMP' | 'MANUAL_TEMP' | 'ADMIN_SELF_PASSWORD' | 'LINK_EXISTING_WITH_KNOWN_PASSWORD';
+  temporaryPassword?: string;
+  existingPassword?: string;
+  newPassword?: string;
+}): Promise<ActivarAccesoCuentaResult> {
+  if (!getAuthSessionToken()) {
+    return { success: false, error: 'Sesión no autenticada.' };
+  }
+  try {
+    const res = await fetch('/api/admin/cuentas/activar-acceso', {
+      method: 'POST',
+      headers: buildAuthenticatedHeaders(),
+      cache: 'no-store',
+      body: JSON.stringify(params),
+    });
+    const data = await res.json().catch(() => ({}));
+    return {
+      ...(data as ActivarAccesoCuentaResult),
+      success: Boolean(res.ok && data?.success),
+      error: res.ok && data?.success ? undefined : data?.error || 'No se pudo activar el acceso.',
+    };
+  } catch {
+    return { success: false, error: 'Error de conexión al activar las credenciales.' };
+  }
+}
+
+export interface ActivarAccesoLoteResponse {
+  success: boolean;
+  summary?: {
+    total: number;
+    activated: number;
+    skippedAlreadyActive: number;
+    skippedDisabled: number;
+    collisions: number;
+    errors: number;
+  };
+  results?: ActivarAccesoCuentaResult[];
+  error?: string;
+}
+
+export async function activarAccesoLoteAdmin(
+  cuentaUids: string[]
+): Promise<ActivarAccesoLoteResponse> {
+  if (!getAuthSessionToken()) {
+    return { success: false, error: 'Sesión no autenticada.' };
+  }
+  try {
+    const res = await fetch('/api/admin/cuentas/activar-acceso-lote', {
+      method: 'POST',
+      headers: buildAuthenticatedHeaders(),
+      cache: 'no-store',
+      body: JSON.stringify({ cuentaUids }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success) {
+      return {
+        success: false,
+        error: data?.error || 'No se pudo procesar el lote de activación.',
+      };
+    }
+    return data as ActivarAccesoLoteResponse;
+  } catch {
+    return { success: false, error: 'Error de conexión al procesar el lote de activación.' };
+  }
+}
+
+export interface ProvisionarCuentaZeroIamResult {
+  success: boolean;
+  code?: string;
+  cuenta?: Cuenta;
+  firebaseUid?: string;
+  personaId?: string;
+  canonicalEmail?: string;
+  temporaryPassword?: string;
+  error?: string;
+}
+
+export async function provisionarCuentaZeroIamAdmin(params: {
+  username: string;
+  password?: string;
+  generateTemporaryPassword?: boolean;
+  nombre?: string;
+  grupo?: Grupo;
+  empleo?: 'ROL 1' | 'ROL 2';
+  personaId?: string | null;
+}): Promise<ProvisionarCuentaZeroIamResult> {
+  if (!getAuthSessionToken()) {
+    return { success: false, error: 'Sesión no autenticada.' };
+  }
+  try {
+    const res = await fetch('/api/admin/cuentas/provisionar', {
+      method: 'POST',
+      headers: buildAuthenticatedHeaders(),
+      cache: 'no-store',
+      body: JSON.stringify(params),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success) {
+      return {
+        success: false,
+        code: data?.code,
+        error: data?.error || 'No se pudo provisionar la nueva cuenta.',
+      };
+    }
+    return data as ProvisionarCuentaZeroIamResult;
+  } catch {
+    return { success: false, error: 'Error de conexión al provisionar la cuenta.' };
+  }
+}
+
 

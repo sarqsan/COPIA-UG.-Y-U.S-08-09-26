@@ -18,6 +18,17 @@ import {
   eliminarCuenta,
   toggleEstadoCuenta,
 } from '../../services/cuentasService';
+import { provisionarCuentaZeroIamAdmin } from '../../services/authClientService';
+import {
+  normalizarApellidoParaLogin,
+  getRolSuffixParaLogin,
+} from '../../utils/credencialesHelper';
+import { buildCanonicalTechnicalEmail } from '../../utils/authIdentifierHelper';
+import type { CuentaModalSaveData } from '../cuentas/CuentaModal';
+import {
+  EntregaCredencialTemporalModal,
+  type CredencialTemporalItem,
+} from '../cuentas/EntregaCredencialTemporalModal';
 import { getAuditLogs, registrarAccionAudit } from '../../services/auditService';
 import { useAuth } from '../../firebase/context';
 import { PersonaFormModal } from '../personal/PersonaFormModal';
@@ -82,6 +93,8 @@ export const AdminLayout: React.FC = () => {
 
   // Modal for new persona from top action
   const [isNewPersonaModalOpen, setIsNewPersonaModalOpen] = useState(false);
+  const [personaCredentialDelivery, setPersonaCredentialDelivery] =
+    useState<CredencialTemporalItem | null>(null);
 
   // Estado global de aviso programado de envío de cuadrantes (UG + US)
   const [avisoPendiente, setAvisoPendiente] = useState<{
@@ -224,32 +237,53 @@ export const AdminLayout: React.FC = () => {
     await fetchAllData();
   };
 
-  const handleCreateCuenta = async (data: {
-    nombre: string;
-    email: string;
-    username?: string;
-    password?: string;
-    rol: RolUsuario;
-    personaId: string | null;
-    activo?: boolean;
-  }) => {
+  const handleCreateCuenta = async (data: CuentaModalSaveData) => {
+    const linkedPersona = data.personaId
+      ? personas.find((p) => p.id === data.personaId) || null
+      : null;
+    const cleanUsername = (data.username || '').trim().toLowerCase();
+
+    if (data.rol === 'USUARIO' && cleanUsername) {
+      const provRes = await provisionarCuentaZeroIamAdmin({
+        username: cleanUsername,
+        password: data.generateTemporaryPassword ? undefined : data.password,
+        generateTemporaryPassword: data.generateTemporaryPassword !== false && !data.password,
+        nombre: data.nombre,
+        grupo:
+          linkedPersona?.grupo ||
+          data.grupo ||
+          (linkedPersona?.tipoServicio === 'US' ? 'US_SEGURIDAD' : 'U.G.'),
+        empleo: linkedPersona?.empleo || data.empleo || 'ROL 2',
+        personaId: data.personaId,
+      });
+
+      if (!provRes.success || !provRes.cuenta) {
+        throw new Error(
+          provRes.error || 'No se pudo provisionar la nueva cuenta en Firebase Authentication.'
+        );
+      }
+
+      await fetchAllData();
+      return {
+        temporaryPassword: provRes.temporaryPassword,
+        cuenta: provRes.cuenta,
+        empleo: linkedPersona?.empleo || data.empleo || 'ROL 2',
+      };
+    }
+
     const generatedUid = `user-${Date.now()}`;
-    await crearCuenta({ ...data, uid: generatedUid }, adminInfo);
+    await crearCuenta(
+      {
+        ...data,
+        email: cleanUsername ? buildCanonicalTechnicalEmail(cleanUsername) : data.email,
+        uid: generatedUid,
+      },
+      adminInfo
+    );
     await fetchAllData();
   };
 
-  const handleUpdateCuenta = async (
-    uid: string,
-    data: {
-      nombre: string;
-      email: string;
-      username?: string;
-      password?: string;
-      rol: RolUsuario;
-      personaId: string | null;
-      activo?: boolean;
-    }
-  ) => {
+  const handleUpdateCuenta = async (uid: string, data: CuentaModalSaveData) => {
     await modificarCuenta(uid, data, adminInfo);
     await fetchAllData();
   };
@@ -265,21 +299,36 @@ export const AdminLayout: React.FC = () => {
   };
 
   const handleCreateCuentaForPersona = async (persona: Persona) => {
-    const cleanName = persona.nombre.toLowerCase().replace(/[^a-z0-9]/g, '');
-    const email = `${cleanName}@grupo.local`;
-    const uid = `user-${persona.id.substring(0, 8)}`;
-    await crearCuenta(
-      {
-        uid,
-        personaId: persona.id,
-        nombre: persona.nombre,
-        email,
-        rol: 'USUARIO',
-        activo: true,
-      },
-      adminInfo
-    );
+    const cleanApellido = normalizarApellidoParaLogin(persona.nombre);
+    const rolSuffix = getRolSuffixParaLogin(persona.empleo);
+    const username = `${cleanApellido || 'usuario'}${rolSuffix}`;
+
+    const provRes = await provisionarCuentaZeroIamAdmin({
+      username,
+      generateTemporaryPassword: true,
+      nombre: persona.nombre,
+      grupo: persona.grupo || (persona.tipoServicio === 'US' ? 'US_SEGURIDAD' : 'U.G.'),
+      empleo: persona.empleo || 'ROL 2',
+      personaId: persona.id,
+    });
+
+    if (!provRes.success || !provRes.cuenta) {
+      throw new Error(
+        provRes.error || 'No se pudo crear y activar la cuenta de acceso para esta persona.'
+      );
+    }
+
     await fetchAllData();
+    if (provRes.temporaryPassword) {
+      setPersonaCredentialDelivery({
+        cuentaUid: provRes.cuenta.uid,
+        username,
+        nombre: persona.nombre,
+        rol: 'USUARIO',
+        empleo: persona.empleo,
+        temporaryPassword: provRes.temporaryPassword,
+      });
+    }
   };
 
   // Modo Administrador: Ver como usuario (estrictamente SOLO LECTURA y en memoria — R-07)
@@ -305,12 +354,14 @@ export const AdminLayout: React.FC = () => {
       // 2. Obtener cuenta existente o vista simulada sin escribir credenciales inseguras
       let targetCuenta = cuentas.find((c) => c.personaId === persona.id);
       if (!targetCuenta) {
+        const cleanUser = `${normalizarApellidoParaLogin(persona.nombre)}${getRolSuffixParaLogin(persona.empleo)}`;
         targetCuenta = {
           id: `user-${persona.id}`,
           uid: `user-${persona.id}`,
           personaId: persona.id,
+          username: cleanUser,
           nombre: persona.nombre,
-          email: `${persona.nombre.toLowerCase().replace(/[^a-z0-9]/g, '')}@portal.local`,
+          email: buildCanonicalTechnicalEmail(cleanUser),
           rol: 'USUARIO',
           tipoServicio: persona.tipoServicio || (persona.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA'),
           activo: true,
@@ -652,6 +703,13 @@ export const AdminLayout: React.FC = () => {
         isOpen={isNewPersonaModalOpen}
         onClose={() => setIsNewPersonaModalOpen(false)}
         onSave={handleSavePersona}
+      />
+
+      {/* Modal Efímero de Entrega de Credencial Temporal creada desde Ficha de Persona */}
+      <EntregaCredencialTemporalModal
+        isOpen={Boolean(personaCredentialDelivery)}
+        credentials={personaCredentialDelivery ? [personaCredentialDelivery] : []}
+        onCloseAndWipe={() => setPersonaCredentialDelivery(null)}
       />
 
       {/* Modal Global de Aviso Programado de Envío (UG + US Excel .xlsx) */}

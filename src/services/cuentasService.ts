@@ -480,7 +480,7 @@ export const asegurarCuentasParaPersonas = async (
         uid,
         personaId: p.id,
         username,
-        email: `${username}@portal.local`,
+        email: `${username}@grupo.local`,
         nombre: p.nombre,
         rol: 'USUARIO',
         tipoServicio: p.tipoServicio || (p.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA'),
@@ -498,13 +498,14 @@ export const asegurarCuentasParaPersonas = async (
 
 /**
  * Actualiza usuario y contraseña aplicando la política fuerte (>=12 chars).
- * Prioriza el endpoint autenticado del servidor (/api/auth/change-password con scrypt).
+ * Prioriza el endpoint autenticado del servidor (/api/auth/change-password).
  */
 export const actualizarCredencialesUsuario = async (
   uid: string,
   nuevoUsername: string,
   nuevaPassword: string,
-  currentPassword?: string
+  currentPassword?: string,
+  expectedUsername?: string
 ): Promise<Cuenta> => {
   assertNotImpersonating('actualizarCredencialesUsuario');
 
@@ -523,6 +524,7 @@ export const actualizarCredencialesUsuario = async (
       currentPassword,
       newPassword: nuevaPassword,
       newUsername: cleanUser,
+      expectedUsername: expectedUsername || cleanUser,
     });
     if (!serverRes.success || !serverRes.cuenta) {
       throw new Error(serverRes.error || 'No se pudieron actualizar las credenciales en el servidor.');

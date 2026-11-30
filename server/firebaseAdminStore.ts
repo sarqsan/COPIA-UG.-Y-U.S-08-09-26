@@ -540,6 +540,44 @@ import {
   sendWebPushVapidMulticast,
 } from './webPushVapidService.js';
 
+export type AuthLinkMethod =
+  | 'PASSWORD_LOCAL'
+  | 'GOOGLE_RECOVERY'
+  | 'EXTERNAL_EMAIL'
+  | 'LEGACY_UNCLASSIFIED';
+
+export interface AuthLinkRecord {
+  firebaseUid: string;
+  cuentaUid: string;
+  personaId: string | null;
+  authMethod?: AuthLinkMethod;
+  technicalEmail?: string | null;
+  vinculadoPorAdminUid?: string | null;
+  fechaVinculacion?: string | null;
+}
+
+export class AuthLinkConflictError extends Error {
+  readonly code = 'LINK_CONFLICT_OTHER_ACCOUNT' as const;
+  readonly httpStatus = 409 as const;
+  readonly firebaseUid: string;
+  readonly existingCuentaUid: string;
+  readonly requestedCuentaUid: string;
+
+  constructor(params: {
+    firebaseUid: string;
+    existingCuentaUid: string;
+    requestedCuentaUid: string;
+  }) {
+    super(
+      `El identificador de autenticación "${params.firebaseUid}" ya está vinculado a otra cuenta histórica (${params.existingCuentaUid}). Operación detenida sin modificar ningún vínculo.`
+    );
+    this.name = 'AuthLinkConflictError';
+    this.firebaseUid = params.firebaseUid;
+    this.existingCuentaUid = params.existingCuentaUid;
+    this.requestedCuentaUid = params.requestedCuentaUid;
+  }
+}
+
 export interface ServerDataStore extends PersistentLockoutStore {
   isFirebaseAdminReady: boolean;
   isZeroIamMode?: boolean;
@@ -551,7 +589,18 @@ export interface ServerDataStore extends PersistentLockoutStore {
     firebaseUid: string;
     cuentaUid: string;
     linkedByAdminUid: string;
-  }): Promise<{ firebaseUid: string; cuentaUid: string; personaId: string | null }>;
+    authMethod?: AuthLinkMethod;
+    technicalEmail?: string | null;
+  }): Promise<{
+    firebaseUid: string;
+    cuentaUid: string;
+    personaId: string | null;
+    authMethod?: AuthLinkMethod;
+    technicalEmail?: string | null;
+  }>;
+  getAuthLinkByFirebaseUid?(firebaseUid: string): Promise<AuthLinkRecord | null>;
+  listAuthLinksAdmin?(): Promise<AuthLinkRecord[]>;
+  listAccountsAdmin?(): Promise<StoredAccountRecord[]>;
   registerWebPushSubscription?(params: {
     uid: string;
     personaId: string | null;
@@ -848,7 +897,7 @@ export function createInMemoryServerStore(initial?: {
   const compensacionesImaginariasLegacy = new Map<string, Record<string, any>>();
   const fcmTokensByUid = new Map<string, string[]>();
   const webPushByUid = new Map<string, Map<string, WebPushSubscriptionInput>>();
-  const authLinksByFirebaseUid = new Map<string, { firebaseUid: string; cuentaUid: string; personaId: string | null }>();
+  const authLinksByFirebaseUid = new Map<string, AuthLinkRecord>();
   const auditLogs: SecurityAuditEntry[] = [];
 
   (initial?.accounts || []).forEach((a) => accounts.set(a.uid, { ...a }));
@@ -905,6 +954,19 @@ export function createInMemoryServerStore(initial?: {
 
   return {
     isFirebaseAdminReady: false,
+
+    async listAccountsAdmin() {
+      return Array.from(accounts.values()).map((acc) => ({ ...acc }));
+    },
+
+    async getAuthLinkByFirebaseUid(firebaseUid: string) {
+      const link = authLinksByFirebaseUid.get(firebaseUid);
+      return link ? { ...link } : null;
+    },
+
+    async listAuthLinksAdmin() {
+      return Array.from(authLinksByFirebaseUid.values()).map((l) => ({ ...l }));
+    },
 
     async findAccountByIdentifier(identifier: string) {
       const clean = normalize(identifier);
@@ -1825,13 +1887,31 @@ export function createInMemoryServerStore(initial?: {
       if (!target) {
         throw new Error(`La cuenta heredada "${params.cuentaUid}" no existe.`);
       }
-      const entry = {
+      const existing = authLinksByFirebaseUid.get(params.firebaseUid);
+      if (existing && existing.cuentaUid !== params.cuentaUid) {
+        throw new AuthLinkConflictError({
+          firebaseUid: params.firebaseUid,
+          existingCuentaUid: existing.cuentaUid,
+          requestedCuentaUid: params.cuentaUid,
+        });
+      }
+      const entry: AuthLinkRecord = {
         firebaseUid: params.firebaseUid,
         cuentaUid: params.cuentaUid,
         personaId: target.personaId ?? null,
+        authMethod: params.authMethod || 'LEGACY_UNCLASSIFIED',
+        technicalEmail: params.technicalEmail ?? null,
+        vinculadoPorAdminUid: params.linkedByAdminUid,
+        fechaVinculacion: new Date().toISOString(),
       };
       authLinksByFirebaseUid.set(params.firebaseUid, entry);
-      return entry;
+      return {
+        firebaseUid: entry.firebaseUid,
+        cuentaUid: entry.cuentaUid,
+        personaId: entry.personaId,
+        authMethod: entry.authMethod,
+        technicalEmail: entry.technicalEmail,
+      };
     },
 
     async registerWebPushSubscription(params) {

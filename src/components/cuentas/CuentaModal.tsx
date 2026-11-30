@@ -1,23 +1,34 @@
 import React, { useState, useEffect } from 'react';
 import { Modal } from '../common/Modal';
-import { Persona, Cuenta, RolUsuario } from '../../types';
+import { Persona, Cuenta, RolUsuario, Grupo, Empleo } from '../../types';
 import { getApellidoUG, getRolUG } from '../../utils/ugNomenclatura';
-import { Shield, User, Key, Mail, UserCheck } from 'lucide-react';
+import {
+  buildCanonicalTechnicalEmail,
+  normalizeAccountUsername,
+} from '../../utils/authIdentifierHelper';
+import { validateStrongPassword, MIN_PASSWORD_LENGTH } from '../../utils/passwordPolicy';
+import { Shield, User, KeyRound, Lock, Info } from 'lucide-react';
+
+export interface CuentaModalSaveData {
+  nombre: string;
+  email: string;
+  username?: string;
+  password?: string;
+  generateTemporaryPassword?: boolean;
+  rol: RolUsuario;
+  personaId: string | null;
+  grupo?: Grupo;
+  empleo?: Empleo;
+  activo?: boolean;
+}
 
 interface CuentaModalProps {
   isOpen: boolean;
   onClose: () => void;
   personas: Persona[];
   cuentaToEdit?: Cuenta | null;
-  onSave: (data: {
-    nombre: string;
-    email: string;
-    username?: string;
-    password?: string;
-    rol: RolUsuario;
-    personaId: string | null;
-    activo?: boolean;
-  }) => Promise<void>;
+  isPasswordAuthActive?: boolean;
+  onSave: (data: CuentaModalSaveData) => Promise<void>;
 }
 
 export const CuentaModal: React.FC<CuentaModalProps> = ({
@@ -25,38 +36,54 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
   onClose,
   personas,
   cuentaToEdit,
+  isPasswordAuthActive = false,
   onSave,
 }) => {
   const [nombre, setNombre] = useState('');
-  const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [autoGenerateTempPassword, setAutoGenerateTempPassword] = useState(true);
   const [rol, setRol] = useState<RolUsuario>('USUARIO');
   const [personaId, setPersonaId] = useState<string>('');
+  const [grupo, setGrupo] = useState<Grupo>('U.G.');
+  const [empleo, setEmpleo] = useState<Empleo>('ROL 2');
   const [activo, setActivo] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const isEditing = Boolean(cuentaToEdit);
+  const cleanUsername = normalizeAccountUsername(username);
+  const canonicalTechnicalEmail = cleanUsername
+    ? buildCanonicalTechnicalEmail(cleanUsername)
+    : cuentaToEdit?.email || '';
+
   useEffect(() => {
     if (cuentaToEdit) {
       setNombre(cuentaToEdit.nombre || '');
-      setEmail(cuentaToEdit.email || '');
       setUsername(cuentaToEdit.username || '');
-      setPassword(''); // Dejar en blanco si no se desea cambiar
+      setPassword('');
+      setAutoGenerateTempPassword(true);
       setRol(cuentaToEdit.rol || 'USUARIO');
       setPersonaId(cuentaToEdit.personaId || '');
+      const linked = cuentaToEdit.personaId
+        ? personas.find((x) => x.id === cuentaToEdit.personaId)
+        : null;
+      setGrupo(linked?.grupo || (cuentaToEdit.tipoServicio === 'US' ? 'US_SEGURIDAD' : 'U.G.'));
+      setEmpleo(linked?.empleo || 'ROL 2');
       setActivo(cuentaToEdit.activo !== undefined ? cuentaToEdit.activo : true);
     } else {
       setNombre('');
-      setEmail('');
       setUsername('');
       setPassword('');
+      setAutoGenerateTempPassword(true);
       setRol('USUARIO');
       setPersonaId('');
+      setGrupo('U.G.');
+      setEmpleo('ROL 2');
       setActivo(true);
     }
     setError(null);
-  }, [cuentaToEdit, isOpen]);
+  }, [cuentaToEdit, isOpen, personas]);
 
   const handlePersonaSelect = (pId: string) => {
     setPersonaId(pId);
@@ -64,13 +91,15 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
       const p = personas.find((x) => x.id === pId);
       if (p) {
         const apellidoLimpio = getApellidoUG(p);
+        setGrupo(p.grupo || (p.tipoServicio === 'US' ? 'US_SEGURIDAD' : 'U.G.'));
+        setEmpleo(p.empleo || 'ROL 2');
         if (!nombre || !cuentaToEdit) setNombre(apellidoLimpio);
-        if (!email || !cuentaToEdit) {
-          const cleanName = apellidoLimpio.toLowerCase().replace(/[^a-z0-9]/g, '');
-          setEmail(`${cleanName}@grupo.local`);
-        }
         if (!username || !cuentaToEdit) {
-          const cleanName = apellidoLimpio.toLowerCase().replace(/[^a-z0-9]/g, '');
+          const cleanName = apellidoLimpio
+            .toLowerCase()
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[^a-z0-9]/g, '');
           const suffix = p.empleo === 'ROL 1' ? 'rol1' : 'rol2';
           setUsername(`${cleanName}${suffix}`);
         }
@@ -80,9 +109,26 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!nombre.trim() || !email.trim()) {
-      setError('Por favor completa el nombre y el correo electrónico.');
+    if (!nombre.trim()) {
+      setError('Por favor completa el nombre visible de la cuenta.');
       return;
+    }
+
+    const finalUsername = normalizeAccountUsername(username);
+    if (!isEditing && (!finalUsername || finalUsername.length < 4)) {
+      setError('El nombre de usuario debe tener al menos 4 caracteres alfanuméricos.');
+      return;
+    }
+
+    if (!isEditing && !autoGenerateTempPassword) {
+      const policy = validateStrongPassword(password, {
+        username: finalUsername,
+        nombre: nombre.trim(),
+      });
+      if (!policy.valid) {
+        setError(`Contraseña insuficiente: ${policy.errors.join(' ')}`);
+        return;
+      }
     }
 
     setSaving(true);
@@ -90,33 +136,36 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
     try {
       await onSave({
         nombre: nombre.trim(),
-        email: email.trim().toLowerCase(),
-        username: username.trim() || undefined,
-        password: password.trim() || undefined,
+        email: finalUsername
+          ? buildCanonicalTechnicalEmail(finalUsername)
+          : (cuentaToEdit?.email || '').trim().toLowerCase(),
+        username: finalUsername || undefined,
+        password: !isEditing && !autoGenerateTempPassword ? password : undefined,
+        generateTemporaryPassword: !isEditing ? autoGenerateTempPassword : undefined,
         rol,
         personaId: personaId || null,
+        grupo,
+        empleo,
         activo,
       });
       onClose();
     } catch (err: any) {
-      setError(err.message || 'Error al guardar la cuenta de acceso');
+      setError(err?.message || 'Error al guardar la cuenta de acceso.');
     } finally {
       setSaving(false);
     }
   };
-
-  const isEditing = Boolean(cuentaToEdit);
 
   return (
     <Modal
       id="modal-cuenta-form"
       isOpen={isOpen}
       onClose={onClose}
-      title={isEditing ? 'Modificar Cuenta de Acceso' : 'Crear Nueva Cuenta de Acceso'}
+      title={isEditing ? 'Modificar Cuenta de Acceso' : 'Crear Nueva Cuenta de Acceso (Zero-IAM)'}
       subtitle={
         isEditing
-          ? `Editando los datos y credenciales para ${cuentaToEdit?.nombre || 'la cuenta'}`
-          : 'Firebase Auth gestionará las credenciales y Firestore la vinculación con el personal.'
+          ? `Editando metadatos de ${cuentaToEdit?.nombre || 'la cuenta'} (sin alterar el UID histórico)`
+          : 'Crea automáticamente la identidad en Firebase Auth, el vínculo /auth_links y exige cambio de contraseña en el primer acceso.'
       }
     >
       <form onSubmit={handleSubmit} className="space-y-4">
@@ -129,18 +178,22 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
         {/* Vincular a Persona existente */}
         <div>
           <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-            Vincular a Personal del Grupo <span className="text-slate-400 font-normal">(Opcional para Administradores)</span>
+            Vincular a Personal del Grupo{' '}
+            <span className="text-slate-400 font-normal">
+              ({isEditing ? 'preservando relación histórica' : 'recomendado para Rol 1 y Rol 2'})
+            </span>
           </label>
           <select
             id="select-vincular-persona"
             value={personaId}
             onChange={(e) => handlePersonaSelect(e.target.value)}
-            className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-xs font-medium text-slate-900 focus:outline-none dark:border-slate-800 dark:bg-slate-800 dark:text-white"
+            disabled={isEditing && Boolean(cuentaToEdit?.personaId)}
+            className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-xs font-medium text-slate-900 focus:outline-none dark:border-slate-800 dark:bg-slate-800 dark:text-white disabled:opacity-70"
           >
-            <option value="">-- Sin vinculación / Cuenta Administrativa independiente --</option>
+            <option value="">-- Sin vinculación / Nueva ficha operativa --</option>
             {personas.map((p) => (
               <option key={p.id} value={p.id}>
-                {getApellidoUG(p)} ({getRolUG(p.empleo)})
+                {getApellidoUG(p)} ({getRolUG(p.empleo)} · {p.grupo === 'US_SEGURIDAD' ? 'U.S.' : 'U.G.'})
               </option>
             ))}
           </select>
@@ -155,61 +208,129 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
             id="input-cuenta-nombre"
             type="text"
             required
-            placeholder="Ej: GARCÍA o Administrador 1"
+            placeholder="Ej: GARCÍA o Administrador 2"
             value={nombre}
             onChange={(e) => setNombre(e.target.value)}
             className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-400 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-800 dark:text-white"
           />
         </div>
 
-        {/* Email */}
+        {/* Unidad y Empleo si es alta nueva sin persona seleccionada */}
+        {!isEditing && !personaId && rol === 'USUARIO' && (
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Unidad
+              </label>
+              <select
+                value={grupo}
+                onChange={(e) => setGrupo(e.target.value as Grupo)}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3 py-2 text-xs font-medium text-slate-900 dark:border-slate-800 dark:bg-slate-800 dark:text-white"
+              >
+                <option value="U.G.">U.G. (Guardia 24h)</option>
+                <option value="US_SEGURIDAD">U.S. (Turnos 12h)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Empleo / Rol Operativo
+              </label>
+              <select
+                value={empleo}
+                onChange={(e) => setEmpleo(e.target.value as Empleo)}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3 py-2 text-xs font-medium text-slate-900 dark:border-slate-800 dark:bg-slate-800 dark:text-white"
+              >
+                <option value="ROL 1">ROL 1</option>
+                <option value="ROL 2">ROL 2</option>
+              </select>
+            </div>
+          </div>
+        )}
+
+        {/* Usuario (username) */}
         <div>
           <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-            Correo Electrónico / Identificador <span className="text-rose-500">*</span>
+            Nombre de Usuario para Login <span className="text-rose-500">*</span>
           </label>
           <input
-            id="input-cuenta-email"
-            type="email"
+            id="input-cuenta-username"
+            type="text"
             required
-            placeholder="usuario@grupo.local"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-400 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-800 dark:text-white"
+            disabled={isEditing && isPasswordAuthActive}
+            placeholder="Ej: garciarol1 o ruizrol2"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-400 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-800 dark:text-white font-mono disabled:opacity-70 disabled:cursor-not-allowed"
           />
+          <p className="mt-1 text-[11px] text-slate-500">
+            El usuario solo escribirá este nombre y su contraseña (nunca correos). Identificador técnico interno:{' '}
+            <code className="font-mono font-semibold text-slate-700 dark:text-slate-300">
+              {canonicalTechnicalEmail || '—'}
+            </code>
+          </p>
+          {isEditing && isPasswordAuthActive && (
+            <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">
+              Bloqueado porque esta cuenta ya tiene credenciales activas en Firebase Auth; cambiar el usuario desincronizaría su acceso.
+            </p>
+          )}
         </div>
 
-        {/* Usuario (username) y Contraseña */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Usuario de Acceso <span className="text-slate-400 font-normal">(Login)</span>
-            </label>
-            <input
-              id="input-cuenta-username"
-              type="text"
-              placeholder="Ej: garciarol1 o admin1"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-400 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-800 dark:text-white font-mono"
-            />
-          </div>
+        {/* Contraseña inicial en creación / Aviso en edición */}
+        {!isEditing ? (
+          <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 bg-slate-50/60 dark:bg-slate-800/40">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-200">
+                <KeyRound className="w-4 h-4 text-blue-600" />
+                <span>Contraseña Temporal de Primer Acceso</span>
+              </div>
+              <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoGenerateTempPassword}
+                  onChange={(e) => setAutoGenerateTempPassword(e.target.checked)}
+                  className="rounded border-slate-300"
+                />
+                <span>Generar automáticamente (recomendado)</span>
+              </label>
+            </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              {isEditing ? 'Nueva Contraseña' : 'Contraseña Inicial'}
-            </label>
-            <input
-              id="input-cuenta-password"
-              type="text"
-              placeholder={isEditing ? 'Dejar en blanco para mantener' : 'Ej: garciarol1 o arquero1234'}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-400 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-800 dark:text-white font-mono"
-            />
+            {autoGenerateTempPassword ? (
+              <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                El servidor generará una contraseña temporal criptográficamente aleatoria de 16 caracteres
+                (sin almacenarla en Firestore ni en logs) y te la mostrará una sola vez para su entrega controlada.
+              </p>
+            ) : (
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Contraseña temporal manual (mínimo {MIN_PASSWORD_LENGTH} caracteres con complejidad):
+                </label>
+                <div className="relative">
+                  <Lock className="absolute left-3 top-2.5 w-3.5 h-3.5 text-slate-400" />
+                  <input
+                    id="input-cuenta-password"
+                    type="password"
+                    required
+                    placeholder="Mayúscula, minúscula, número y símbolo"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-white pl-9 pr-3 py-2 text-xs font-mono text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                  />
+                </div>
+              </div>
+            )}
           </div>
-        </div>
+        ) : (
+          <div className="rounded-xl border border-blue-200 bg-blue-50/70 dark:border-blue-900 dark:bg-blue-950/30 p-3 text-[11px] text-blue-900 dark:text-blue-200 flex items-start gap-2">
+            <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+            <span>
+              En arquitectura Zero-IAM, las contraseñas no se editan directamente en Firestore. Para
+              activar o recuperar el acceso de esta cuenta utiliza el botón{' '}
+              <strong>«Activar acceso»</strong> o <strong>«Recuperación»</strong> en la tabla de cuentas.
+            </span>
+          </div>
+        )}
 
-        {/* Rol */}
+        {/* Rol (solo lectura en edición de cuentas existentes si se quiere preservar; o botón seleccionable) */}
         <div>
           <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
             Rol de Acceso <span className="text-rose-500">*</span>
@@ -230,51 +351,54 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
                 <span>USUARIO</span>
               </div>
               <span className="text-[10px] font-normal text-slate-500">
-                Personal del grupo (Portal)
+                Personal del grupo (Rol 1 / Rol 2)
               </span>
             </button>
 
             <button
               type="button"
               id="btn-rol-admin"
-              onClick={() => setRol('ADMIN')}
-              className={`flex flex-col items-center gap-1 rounded-xl border p-3 text-xs font-bold transition-all cursor-pointer ${
+              disabled={!isEditing}
+              onClick={() => isEditing && setRol('ADMIN')}
+              title={!isEditing ? 'Las cuentas operativas nuevas se crean con rol USUARIO por protección Zero-IAM.' : undefined}
+              className={`flex flex-col items-center gap-1 rounded-xl border p-3 text-xs font-bold transition-all ${
+                !isEditing ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+              } ${
                 rol === 'ADMIN'
-                  ? 'border-purple-500 bg-purple-50 text-purple-950 dark:border-purple-400 dark:bg-purple-950/50 dark:text-purple-200'
+                  ? 'border-purple-600 bg-purple-50 text-purple-900 dark:border-purple-400 dark:bg-purple-950/40 dark:text-purple-200'
                   : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900'
               }`}
             >
               <div className="flex items-center gap-1.5">
-                <Shield className="w-4 h-4 text-purple-600" />
-                <span>ADMINISTRADOR</span>
+                <Shield className="w-4 h-4" />
+                <span>ADMIN</span>
               </div>
               <span className="text-[10px] font-normal text-slate-500">
-                Gestión total y cuadrantes
+                Administración (solo cuentas existentes)
               </span>
             </button>
           </div>
         </div>
 
-        {/* Estado activo/inactivo si se está editando */}
-        {isEditing && (
-          <div className="pt-2">
-            <label className="flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-700 dark:text-slate-300">
-              <input
-                id="checkbox-cuenta-activa"
-                type="checkbox"
-                checked={activo}
-                onChange={(e) => setActivo(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-              />
-              <span>Cuenta Activa (permite inicio de sesión en el sistema)</span>
-            </label>
+        {/* Estado activo */}
+        <div className="flex items-center justify-between rounded-xl border border-slate-200 dark:border-slate-800 px-3.5 py-2.5">
+          <div>
+            <p className="text-xs font-bold text-slate-800 dark:text-slate-200">Cuenta Activa</p>
+            <p className="text-[11px] text-slate-500">
+              Si está desactivada, el usuario no podrá acceder a la plataforma.
+            </p>
           </div>
-        )}
+          <input
+            type="checkbox"
+            checked={activo}
+            onChange={(e) => setActivo(e.target.checked)}
+            className="h-4 w-4 rounded border-slate-300"
+          />
+        </div>
 
-        {/* Action buttons */}
-        <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+        {/* Botones */}
+        <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
           <button
-            id="btn-cancel-cuenta-form"
             type="button"
             onClick={onClose}
             disabled={saving}
@@ -283,12 +407,16 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
             Cancelar
           </button>
           <button
-            id="btn-submit-cuenta-form"
+            id="btn-save-cuenta"
             type="submit"
             disabled={saving}
-            className="rounded-xl bg-slate-900 px-5 py-2 text-xs font-bold text-white shadow-xs hover:bg-slate-800 disabled:opacity-50 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white cursor-pointer"
+            className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
           >
-            {saving ? (isEditing ? 'Guardando...' : 'Creando...') : (isEditing ? 'Guardar Cambios' : 'Crear Cuenta')}
+            {saving
+              ? 'Guardando...'
+              : isEditing
+                ? 'Guardar Cambios'
+                : 'Crear y Activar Cuenta'}
           </button>
         </div>
       </form>
