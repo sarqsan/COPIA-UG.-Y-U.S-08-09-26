@@ -12,8 +12,13 @@ import { auth, db } from './config';
 import { Cuenta, Persona, RolUsuario } from '../types';
 import { getCuentaByUid, registrarAccesoCuenta } from '../services/cuentasService';
 import { getPersonas } from '../services/personasService';
-import { initFCMClient } from '../services/pushNotificationService';
+import {
+  initFCMClient,
+  desregistrarSuscripcionWebPushVapid,
+} from '../services/pushNotificationService';
 import { desregistrarDispositivoFCM } from '../services/fcmTokenService';
+import { subscribeNotificaciones } from '../services/notificacionesService';
+import { BrowserNotificationDispatcher } from '../services/browserNotificationDeliveryService';
 import {
   acceptDataProtectionNoticeViaServer,
   fetchCurrentSessionBundleViaServer,
@@ -252,6 +257,52 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       initFCMClient(currentCuenta.uid).catch(() => {});
     }
   }, [currentCuenta?.uid, dataProtectionAccepted, impersonationState.active]);
+
+  // Receptor centralizado de notificaciones de navegador/Chrome del lado DESTINATARIO:
+  // solo proyecta notificaciones cuya sesión autenticada coincida exactamente con el destinatario
+  // real (nunca dispara avisos destinados a terceros en el navegador del administrador emisor).
+  const activeNotifPersonaId = currentPersona?.id || currentCuenta?.personaId || null;
+  const activeNotifTipoServicio =
+    currentPersona?.grupo === 'US_SEGURIDAD' || currentCuenta?.tipoServicio === 'US'
+      ? 'US'
+      : 'GUARDIA';
+
+  useEffect(() => {
+    if (!currentCuenta?.uid || !dataProtectionAccepted || impersonationState.active) {
+      return;
+    }
+
+    const sessionIsAdmin = currentCuenta.rol === 'ADMIN';
+    const dispatcher = new BrowserNotificationDispatcher({
+      uid: currentCuenta.uid,
+      personaId: activeNotifPersonaId,
+      rol: currentCuenta.rol,
+      tipoServicio: activeNotifTipoServicio,
+      isImpersonating: impersonationState.active,
+    });
+
+    const unsubscribe = subscribeNotificaciones(
+      (notifs) => {
+        dispatcher.processIncomingNotifications(notifs).catch(() => {});
+      },
+      activeNotifPersonaId,
+      currentCuenta.uid,
+      sessionIsAdmin,
+      sessionIsAdmin ? undefined : activeNotifTipoServicio
+    );
+
+    return () => {
+      unsubscribe();
+      dispatcher.reset(false);
+    };
+  }, [
+    currentCuenta?.uid,
+    currentCuenta?.rol,
+    activeNotifPersonaId,
+    activeNotifTipoServicio,
+    dataProtectionAccepted,
+    impersonationState.active,
+  ]);
 
   // Restaurar sesión mediante token verificado del servidor o Firebase Auth nativo (Zero-IAM)
   useEffect(() => {
@@ -602,10 +653,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
       }
 
-      // 2. NC-14: Desregistrar dispositivo FCM antes de revocar la sesión
+      // 2. NC-14: Desregistrar dispositivo FCM y suscripción Web Push VAPID antes de revocar la sesión
       if (uidActual) {
         await desregistrarDispositivoFCM(uidActual).catch(() => {});
       }
+      await desregistrarSuscripcionWebPushVapid().catch(() => {});
 
       // 3. Limpiar simulación, desconectar Gmail OAuth en memoria y revocar sesión en servidor
       clearImpersonationMode();

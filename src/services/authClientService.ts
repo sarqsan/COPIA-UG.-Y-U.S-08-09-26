@@ -1549,6 +1549,34 @@ export async function registerWebPushSubscriptionViaServer(
 }
 
 /**
+ * Revoca una suscripción Web Push VAPID del buzón cifrado del usuario actual al cerrar sesión.
+ */
+export async function unregisterWebPushSubscriptionViaServer(
+  subscriptionId: string
+): Promise<{ success: boolean; removed?: boolean; error?: string }> {
+  if (!getAuthSessionToken() || !subscriptionId.trim()) {
+    return { success: false, error: 'Sesión no autenticada o subscriptionId vacío.' };
+  }
+  try {
+    const res = await fetch('/api/push/unsubscribe', {
+      method: 'POST',
+      headers: buildAuthenticatedHeaders(),
+      body: JSON.stringify({ subscriptionId: subscriptionId.trim() }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data?.success) {
+      return {
+        success: false,
+        error: data?.error || 'No se pudo revocar la suscripción Web Push.',
+      };
+    }
+    return { success: true, removed: Boolean(data.removed) };
+  } catch {
+    return { success: false, error: 'Error de conexión al revocar suscripción Web Push.' };
+  }
+}
+
+/**
  * ADMIN Zero-IAM: sincroniza las proyecciones operativas mínimas desde los datos maestros.
  */
 export async function sincronizarIndicesZeroIamAdmin(): Promise<{
