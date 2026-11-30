@@ -4487,6 +4487,161 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
   );
 
   /**
+   * Alta administrativa Zero-IAM de una nueva cuenta de Administrador (p. ej. `Arquero`),
+   * estrictamente reservada a un ADMIN autenticado con Aviso vigente y sin suplantación.
+   * - Crea la identidad técnica `<username_normalizado>@grupo.local` en Firebase Auth (coste 0 €).
+   * - Crea `/cuentas/{firebaseUid}` con `rol: 'ADMIN'`, `personaId: null` y `requiereCambioCredenciales: true`.
+   * - Nunca modifica ni elimina cuentas históricas (ADMIN1/ADMIN2) ni duplica fichas en `/personas`.
+   * - Nunca almacena contraseñas en texto claro en Firestore ni en logs de auditoría.
+   */
+  app.post(
+    '/api/admin/cuentas/provisionar-admin',
+    requireAuth,
+    requireAdmin,
+    requireDataProtection,
+    rejectIfImpersonating,
+    async (req: AuthenticatedRequest, res: Response) => {
+      setNoStoreSensitiveHeaders(res);
+      try {
+        const body = (req.body || {}) as Record<string, unknown>;
+        const rawUsername = String(body.username || '').trim();
+        const cleanUsername = rawUsername
+          .toLowerCase()
+          .replace(/[^a-z0-9._-]/g, '');
+        const cleanEmail = buildCanonicalTechnicalEmail(cleanUsername);
+        const shouldGenerateTemp = body.generateTemporaryPassword === true || !body.password;
+        const rawPassword = shouldGenerateTemp
+          ? generateHighEntropyTemporaryPassword(16)
+          : String(body.password || '');
+        const cleanNombre =
+          typeof body.nombre === 'string' && body.nombre.trim()
+            ? body.nombre.trim().slice(0, 80)
+            : rawUsername || cleanUsername;
+        const cleanAlias =
+          typeof body.alias === 'string' && body.alias.trim()
+            ? body.alias.trim().slice(0, 40)
+            : cleanNombre.slice(0, 40);
+
+        if (!cleanUsername || cleanUsername.length < 4) {
+          return res.status(400).json({
+            success: false,
+            error: 'El nombre de usuario del administrador debe tener al menos 4 caracteres alfanuméricos.',
+          });
+        }
+        if (!isValidEmailAddress(cleanEmail)) {
+          return res.status(400).json({
+            success: false,
+            error: 'El identificador técnico generado para el administrador no es válido.',
+          });
+        }
+
+        const policy = validateStrongPassword(rawPassword, {
+          username: cleanUsername,
+          nombre: cleanNombre,
+        });
+        if (!policy.valid) {
+          return res.status(400).json({
+            success: false,
+            error: `Contraseña insuficiente: ${policy.errors.join(' ')}`,
+            validationErrors: policy.errors,
+          });
+        }
+
+        const existingUser = await store.findAccountByIdentifier(cleanUsername);
+        if (existingUser) {
+          return res.status(409).json({
+            success: false,
+            code: 'USERNAME_ALREADY_EXISTS',
+            error: 'Ese nombre de usuario ya está registrado. No se ha modificado ninguna cuenta histórica.',
+          });
+        }
+
+        const nowIso = new Date().toISOString();
+        let firebaseUid: string;
+        if (isZeroIamMode) {
+          const createdAuth = await signUpWithEmailPasswordRest(cleanEmail, rawPassword, {
+            fetchImpl: options.authRestFetchImpl,
+          });
+          firebaseUid = createdAuth.localId;
+        } else {
+          firebaseUid = `admin-${cleanUsername}-${crypto.randomBytes(4).toString('hex')}`;
+        }
+
+        const scryptCreds = isZeroIamMode ? null : hashPasswordScrypt(rawPassword);
+        const newAdminAccount: StoredAccountRecord = {
+          id: firebaseUid,
+          uid: firebaseUid,
+          personaId: null,
+          username: cleanUsername,
+          email: cleanEmail,
+          nombre: cleanNombre,
+          alias: cleanAlias,
+          rol: 'ADMIN',
+          tipoServicio: 'GUARDIA',
+          activo: true,
+          ...(scryptCreds
+            ? {
+                passwordHash: scryptCreds.hash,
+                passwordSalt: scryptCreds.salt,
+                hashAlgorithm: 'scrypt-v1' as const,
+              }
+            : {}),
+          requiereCambioCredenciales: true,
+          fechaCreacion: nowIso,
+          ultimoAcceso: nowIso,
+        };
+        await store.saveAccount(newAdminAccount);
+
+        if (isZeroIamMode && store.linkLegacyAccountToFirebaseAuth) {
+          await store.linkLegacyAccountToFirebaseAuth({
+            firebaseUid,
+            cuentaUid: firebaseUid,
+            linkedByAdminUid: req.authUser!.uid,
+            authMethod: 'PASSWORD_LOCAL',
+            technicalEmail: cleanEmail,
+          });
+        }
+
+        recordSecurityAudit(
+          req,
+          {
+            event: 'PROVISIONAR_ADMIN_ZERO_IAM',
+            actorUid: req.authUser!.uid,
+            actorRol: req.authUser!.rol,
+            outcome: 'SUCCESS',
+            detail: `Cuenta de Administrador ${firebaseUid} (username=${cleanUsername}, personaId=null, requiereCambioCredenciales=true) provisionada sin alterar cuentas históricas.`,
+          },
+          persistAudit
+        );
+
+        return res.status(201).json({
+          success: true,
+          cuenta: sanitizeAccountForClient(newAdminAccount),
+          firebaseUid,
+          canonicalEmail: cleanEmail,
+          requiereCambioCredenciales: true,
+          temporaryPassword: rawPassword,
+        });
+      } catch (err: any) {
+        const status =
+          err instanceof FirebaseAuthRestError
+            ? err.httpStatus
+            : err instanceof AuthLinkConflictError
+              ? err.httpStatus
+              : 500;
+        return res.status(status).json({
+          success: false,
+          code: err?.code,
+          error:
+            err instanceof FirebaseAuthRestError || err instanceof AuthLinkConflictError
+              ? err.message
+              : 'No se pudo provisionar la nueva cuenta de administrador.',
+        });
+      }
+    }
+  );
+
+  /**
    * Sincroniza las proyecciones Zero-IAM de mínimo privilegio (`/directorio_operativo`,
    * `/ausencias_us_cupos`) a partir de los datos maestros.
    */

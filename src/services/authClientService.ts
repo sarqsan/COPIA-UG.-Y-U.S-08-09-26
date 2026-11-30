@@ -1809,4 +1809,36 @@ export async function provisionarCuentaZeroIamAdmin(params: {
   }
 }
 
+export async function provisionarAdminZeroIam(params: {
+  username: string;
+  nombre?: string;
+  alias?: string;
+  password?: string;
+  generateTemporaryPassword?: boolean;
+}): Promise<ProvisionarCuentaZeroIamResult> {
+  if (!getAuthSessionToken()) {
+    return { success: false, error: 'Sesión no autenticada.' };
+  }
+  try {
+    const res = await fetch('/api/admin/cuentas/provisionar-admin', {
+      method: 'POST',
+      headers: buildAuthenticatedHeaders(),
+      cache: 'no-store',
+      body: JSON.stringify(params),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success) {
+      return {
+        success: false,
+        code: data?.code,
+        error: data?.error || 'No se pudo provisionar la nueva cuenta de administrador.',
+      };
+    }
+    return data as ProvisionarCuentaZeroIamResult;
+  } catch {
+    return { success: false, error: 'Error de conexión al provisionar la cuenta de administrador.' };
+  }
+}
+
+
 

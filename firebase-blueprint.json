@@ -144,20 +144,6 @@
       },
       "required": ["id", "tipo", "titulo", "mensaje", "fechaCreacion", "leida"]
     },
-    "MensajeChat": {
-      "title": "MensajeChat",
-      "description": "Mensajes del canal general, privados o directivas administrativas",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string" },
-        "tipo": { "type": "string", "enum": ["PRIVADO", "GRUPO", "ADMINISTRATIVO"] },
-        "autorUid": { "type": "string" },
-        "autorNombre": { "type": "string", "maxLength": 150 },
-        "contenido": { "type": "string", "maxLength": 2000 },
-        "fechaHora": { "type": "string" }
-      },
-      "required": ["id", "tipo", "autorUid", "autorNombre", "contenido", "fechaHora"]
-    },
     "FCMToken": {
       "title": "FCMToken",
       "description": "Tokens de dispositivo para notificaciones push móviles y web (FCM)",
@@ -173,44 +159,6 @@
         "estado": { "type": "string", "enum": ["ACTIVO", "REVOCADO", "EXPIRADO"] }
       },
       "required": ["id", "uid", "token", "plataforma", "fechaRegistro", "ultimaActividad", "estado"]
-    },
-    "MatriculaAutorizada": {
-      "title": "MatriculaAutorizada",
-      "description": "Catálogo de vehículos autorizados para acceso al recinto",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string" },
-        "matriculaOriginal": { "type": "string", "maxLength": 50 },
-        "valorLimpio": { "type": "string", "maxLength": 50 },
-        "matriculaNormalizada": { "type": "string", "maxLength": 20 },
-        "formatoDetectado": { "type": "string" },
-        "estadoValidacion": { "type": "string", "enum": ["VALIDA", "DUDOSA", "INVALIDA"] },
-        "titular": { "type": "string", "maxLength": 150 },
-        "tipoVehiculo": { "type": "string" },
-        "marcaModelo": { "type": "string", "maxLength": 100 },
-        "color": { "type": "string", "maxLength": 50 },
-        "observaciones": { "type": "string", "maxLength": 500 },
-        "activo": { "type": "boolean" },
-        "origen": { "type": "string" },
-        "fechaAlta": { "type": "string" },
-        "usuarioAltaUid": { "type": "string" }
-      },
-      "required": ["id", "matriculaOriginal", "matriculaNormalizada", "activo", "fechaAlta", "usuarioAltaUid"]
-    },
-    "MatriculaAuditoria": {
-      "title": "MatriculaAuditoria",
-      "description": "Registro inmutable de trazabilidad y auditoría del módulo de matrículas",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string" },
-        "timestamp": { "type": "string" },
-        "usuarioUid": { "type": "string" },
-        "usuarioRol": { "type": "string" },
-        "accion": { "type": "string" },
-        "matriculaIdAfectada": { "type": "string" },
-        "matriculaNormalizada": { "type": "string" }
-      },
-      "required": ["id", "timestamp", "usuarioUid", "accion", "matriculaNormalizada"]
     }
   },
   "firestore": {
@@ -249,18 +197,6 @@
     "/notificaciones/{notificacionId}": {
       "schema": "Notificacion",
       "description": "Colección de notificaciones operativas"
-    },
-    "/mensajes_chat/{mensajeId}": {
-      "schema": "MensajeChat",
-      "description": "Colección de mensajería interna, canal de grupo y avisos administrativos"
-    },
-    "/matriculas_autorizadas/{matriculaNormalizada}": {
-      "schema": "MatriculaAutorizada",
-      "description": "Catálogo maestro de vehículos autorizados con Document ID canónico"
-    },
-    "/matriculas_auditoria/{logId}": {
-      "schema": "MatriculaAuditoria",
-      "description": "Registro inmutable de trazabilidad y auditoría de matrículas"
     }
   }
 }

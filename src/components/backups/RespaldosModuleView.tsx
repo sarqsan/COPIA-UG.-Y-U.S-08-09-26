@@ -13,6 +13,8 @@ import {
   obtenerRespaldoDiaAnterior,
   getRespaldoById,
   eliminarRespaldo,
+  descargarRespaldoExternoJson,
+  verificarRespaldoExternoJson,
 } from '../../services/backupRestoreService';
 import {
   esRespaldoHistoricoV1NoRestaurable,
@@ -37,6 +39,8 @@ import {
   Layers,
   Calendar,
   Lock,
+  Download,
+  FileCheck2,
 } from 'lucide-react';
 
 interface RespaldosModuleViewProps {
@@ -226,6 +230,52 @@ export const RespaldosModuleView: React.FC<RespaldosModuleViewProps> = ({
     }
   };
 
+  // Exportar copia externa verificada en JSON (fuera de Firestore, coste 0 €)
+  const handleExportarExterno = async (id: string) => {
+    if (!isAdmin) return;
+    setProcesando(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await descargarRespaldoExternoJson(id, adminInfo);
+      setSuccessMsg(
+        `✓ Copia externa verificada descargada: "${res.filename}" (${(res.bytes / 1024).toFixed(1)} KB, SHA-256: ${res.checksumSha256.slice(0, 16)}…). Consérvala en almacenamiento seguro fuera de Firestore.`
+      );
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'No se pudo exportar la copia externa del respaldo.');
+    } finally {
+      setProcesando(false);
+    }
+  };
+
+  // Verificar localmente la integridad SHA-256 de una copia externa JSON
+  const handleVerificarArchivoExterno = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setProcesando(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const raw = await file.text();
+      const check = await verificarRespaldoExternoJson(raw);
+      if (check.valido && check.resumen) {
+        setSuccessMsg(
+          `✓ Copia externa "${file.name}" ÍNTEGRA y VÁLIDA (ID: ${check.resumen.backupId}, unidad: ${check.resumen.tipoServicio === 'US' ? 'U.S.' : 'U.G.'}, ${check.resumen.totalRegistros} registros, SHA-256 verificado).`
+        );
+      } else {
+        setErrorMsg(
+          `La copia externa "${file.name}" NO superó la verificación de integridad:\n• ${check.errores.join('\n• ')}`
+        );
+      }
+    } catch (err: any) {
+      setErrorMsg(`Error leyendo la copia externa: ${err?.message || err}`);
+    } finally {
+      setProcesando(false);
+    }
+  };
+
   return (
     <div id="respaldos-module-view" className="space-y-6">
       {/* Banner de Cabecera */}
@@ -274,6 +324,21 @@ export const RespaldosModuleView: React.FC<RespaldosModuleViewProps> = ({
                 <PlusCircle className="w-4 h-4" />
                 Crear backup ahora
               </button>
+
+              <label
+                className="flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 shadow-xs transition cursor-pointer"
+                title="Comprueba el sello criptográfico SHA-256 de una copia externa JSON descargada"
+              >
+                <FileCheck2 className="w-4 h-4 text-emerald-600" />
+                Verificar copia externa (.json)
+                <input
+                  type="file"
+                  accept="application/json,.json"
+                  onChange={handleVerificarArchivoExterno}
+                  disabled={procesando}
+                  className="hidden"
+                />
+              </label>
             </div>
           ) : (
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-500 bg-slate-100 dark:bg-slate-800 px-3 py-2 rounded-xl">
@@ -538,6 +603,17 @@ export const RespaldosModuleView: React.FC<RespaldosModuleViewProps> = ({
                           >
                             <Eye className="w-4 h-4" />
                           </button>
+
+                          {isAdmin && respaldo.almacenamiento !== 'FRAGMENTADO' && (
+                            <button
+                              onClick={() => handleExportarExterno(respaldo.id)}
+                              disabled={procesando}
+                              className="p-1.5 text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-950/50 transition cursor-pointer disabled:opacity-50"
+                              title="Descargar copia externa verificada (.json con SHA-256)"
+                            >
+                              <Download className="w-4 h-4" />
+                            </button>
+                          )}
 
                           {isAdmin &&
                             (esHistoricoV1 ? (

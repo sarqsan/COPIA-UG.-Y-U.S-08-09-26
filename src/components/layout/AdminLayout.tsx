@@ -18,7 +18,10 @@ import {
   eliminarCuenta,
   toggleEstadoCuenta,
 } from '../../services/cuentasService';
-import { provisionarCuentaZeroIamAdmin } from '../../services/authClientService';
+import {
+  provisionarAdminZeroIam,
+  provisionarCuentaZeroIamAdmin,
+} from '../../services/authClientService';
 import {
   normalizarApellidoParaLogin,
   getRolSuffixParaLogin,
@@ -241,6 +244,30 @@ export const AdminLayout: React.FC = () => {
       ? personas.find((p) => p.id === data.personaId) || null
       : null;
     const cleanUsername = (data.username || '').trim().toLowerCase();
+
+    if (data.rol === 'ADMIN' && cleanUsername) {
+      const provAdminRes = await provisionarAdminZeroIam({
+        username: cleanUsername,
+        nombre: data.nombre,
+        alias: data.nombre,
+        password: data.generateTemporaryPassword ? undefined : data.password,
+        generateTemporaryPassword: data.generateTemporaryPassword !== false && !data.password,
+      });
+
+      if (!provAdminRes.success || !provAdminRes.cuenta) {
+        throw new Error(
+          provAdminRes.error ||
+            'No se pudo provisionar la nueva cuenta de administrador en Firebase Authentication.'
+        );
+      }
+
+      await fetchAllData();
+      return {
+        temporaryPassword: provAdminRes.temporaryPassword,
+        cuenta: provAdminRes.cuenta,
+        empleo: 'ADMIN',
+      };
+    }
 
     if (data.rol === 'USUARIO' && cleanUsername) {
       const provRes = await provisionarCuentaZeroIamAdmin({
