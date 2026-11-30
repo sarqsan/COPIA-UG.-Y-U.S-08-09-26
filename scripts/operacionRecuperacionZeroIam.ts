@@ -2072,6 +2072,514 @@ export async function runFaseEjecutarB1(
   return summary;
 }
 
+function stableCanonicalStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((v) => stableCanonicalStringify(v)).join(',')}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableCanonicalStringify(obj[k])}`).join(',')}}`;
+}
+
+function countCollectionDocDifferences(
+  baselineDocs: Array<Record<string, any>>,
+  liveDocs: Array<Record<string, any>>,
+  idExtractor: (doc: Record<string, any>) => string
+): number {
+  const baseMap = new Map<string, string>();
+  for (const d of baselineDocs || []) {
+    const id = idExtractor(d);
+    if (!id) continue;
+    baseMap.set(id, crypto.createHash('sha256').update(stableCanonicalStringify(d), 'utf8').digest('hex'));
+  }
+  const liveMap = new Map<string, string>();
+  for (const d of liveDocs || []) {
+    const id = idExtractor(d);
+    if (!id) continue;
+    liveMap.set(id, crypto.createHash('sha256').update(stableCanonicalStringify(d), 'utf8').digest('hex'));
+  }
+  let diffs = 0;
+  const allIds = new Set<string>([...baseMap.keys(), ...liveMap.keys()]);
+  for (const id of allIds) {
+    if (baseMap.get(id) !== liveMap.get(id)) diffs += 1;
+  }
+  return diffs;
+}
+
+export interface B1StatusAuditReport {
+  estadoB1: 'COMPLETADA' | 'INTERRUMPIDA_PARCIAL' | 'NO_INICIADA';
+  probeValidatedPresent: boolean;
+  b1SummaryPresent: boolean;
+  cuentasActivasTotal: number;
+  cuentasRecuperadasEnAuth: number;
+  cuentasPendientesEnAuth: number;
+  pendientesPorAlgoritmo: Record<string, number>;
+  vinculosCreados: number;
+  vinculosPendientes: number;
+  vinculosConflicto: number;
+  identidadesPreviasTotal: number;
+  identidadesPreviasPreservadas: number;
+  identidadesPreviasFaltantes: number;
+  identidadesPreviasAlteradas: number;
+  totalFirebaseAuthActual: number;
+  cuentasModificadasVsBackup: number;
+  personasModificadasVsBackup: number;
+  datosOperativosModificados: boolean;
+  anonymizedReport: string;
+}
+
+/**
+ * Auditoría 100 % SOLO LECTURA del estado real de B1 comparando el estado vivo
+ * de Firebase Auth y Firestore contra la copia privada verificada previa a B1.
+ */
+export async function runFaseEstadoB1(
+  cfg: FirebaseProjectRuntimeConfig,
+  backupDir: string,
+  options?: { accessToken?: string; fetchImpl?: typeof fetch; outputWriter?: (text: string) => void }
+): Promise<B1StatusAuditReport> {
+  assertPathOutsideGitRepository(backupDir);
+  const integrity = verifyBackupManifestIntegrity(backupDir, {
+    enforcePosixPermissions: true,
+    requireCompleteDiagnosticSet: true,
+  });
+  if (!integrity.valid) {
+    throw new Error(`Validación de copia previa fallida:\n- ${integrity.errors.join('\n- ')}`);
+  }
+
+  const resolvedBackupDir = path.resolve(backupDir);
+  const baselineAuthRaw = JSON.parse(
+    fs.readFileSync(path.join(resolvedBackupDir, 'firebase_auth_export_previo.json'), 'utf8')
+  );
+  const baselineCuentasRaw = JSON.parse(
+    fs.readFileSync(path.join(resolvedBackupDir, 'firestore_cuentas_previo.json'), 'utf8')
+  );
+  const baselinePersonasRaw = JSON.parse(
+    fs.readFileSync(path.join(resolvedBackupDir, 'firestore_personas_previo.json'), 'utf8')
+  );
+
+  const baselineAuthUsers: ExistingFirebaseAuthUserSummary[] = Array.isArray(baselineAuthRaw?.users)
+    ? baselineAuthRaw.users
+    : [];
+  const baselineCuentas: Array<Record<string, any>> = Array.isArray(baselineCuentasRaw?.cuentas)
+    ? baselineCuentasRaw.cuentas
+    : [];
+  const baselinePersonas: Array<Record<string, any>> = Array.isArray(baselinePersonasRaw?.personas)
+    ? baselinePersonasRaw.personas
+    : [];
+
+  const probeValidatedPresent = fs.existsSync(path.join(resolvedBackupDir, 'PROBE_VALIDATED.json'));
+  const b1SummaryPresent = fs.existsSync(path.join(resolvedBackupDir, 'B1_EXECUTION_SUMMARY.json'));
+
+  const accessToken = String(options?.accessToken || '').trim() || getOwnerOAuthAccessToken();
+  const readOnlyFetch = createReadOnlyFetch(options?.fetchImpl || fetch);
+
+  const [liveAuthUsers, rawLiveCuentas, rawLiveAuthLinks, rawLivePersonas] = await Promise.all([
+    fetchAllFirebaseAuthUsers(cfg, accessToken, readOnlyFetch),
+    fetchAllFirestoreCollectionDocs(cfg, 'cuentas', accessToken, readOnlyFetch),
+    fetchAllFirestoreCollectionDocs(cfg, 'auth_links', accessToken, readOnlyFetch),
+    fetchAllFirestoreCollectionDocs(cfg, 'personas', accessToken, readOnlyFetch),
+  ]);
+
+  const liveCuentas = normalizeCuentasDocs(rawLiveCuentas);
+  const liveAuthLinks = normalizeAuthLinkDocs(rawLiveAuthLinks);
+  const livePersonasFlat = rawLivePersonas.map((d) => ({ id: d.id, ...d.data }));
+
+  const liveAuthByLocalId = new Map<string, ExistingFirebaseAuthUserSummary>();
+  for (const u of liveAuthUsers) {
+    const lid = String(u.localId || '').trim();
+    if (lid) liveAuthByLocalId.set(lid, u);
+  }
+  const liveAuthLinkByFbUid = new Map<string, AuthLinkRecord>();
+  for (const l of liveAuthLinks) {
+    if (l.firebaseUid) liveAuthLinkByFbUid.set(l.firebaseUid, l);
+  }
+
+  const activeCuentas = liveCuentas.filter((c) => c.activo !== false);
+  let cuentasRecuperadasEnAuth = 0;
+  let cuentasPendientesEnAuth = 0;
+  let vinculosCreados = 0;
+  let vinculosPendientes = 0;
+  let vinculosConflicto = 0;
+  const pendientesPorAlgoritmo: Record<string, number> = {};
+
+  for (const acc of activeCuentas) {
+    const uid = String(acc.uid || acc.id || '').trim();
+    const expectedEmail = buildCanonicalTechnicalEmailForAccount(acc).toLowerCase();
+    const fbUser = liveAuthByLocalId.get(uid);
+    const hasPasswordDirect = Boolean(
+      fbUser &&
+        String(fbUser.email || '').trim().toLowerCase() === expectedEmail &&
+        ((typeof fbUser.passwordHash === 'string' && fbUser.passwordHash.trim().length > 0) ||
+          (Array.isArray(fbUser.providerUserInfo) &&
+            fbUser.providerUserInfo.some((p) => String(p?.providerId || '').toLowerCase() === 'password')))
+    );
+
+    if (hasPasswordDirect) {
+      cuentasRecuperadasEnAuth += 1;
+    } else {
+      cuentasPendientesEnAuth += 1;
+      const cls = classifyHistoricalPasswordHash(acc);
+      pendientesPorAlgoritmo[cls.kind] = (pendientesPorAlgoritmo[cls.kind] || 0) + 1;
+    }
+
+    const link = liveAuthLinkByFbUid.get(uid);
+    if (link) {
+      if (typeof link.cuentaUid === 'string' && link.cuentaUid.trim() === uid) {
+        vinculosCreados += 1;
+      } else {
+        vinculosConflicto += 1;
+      }
+    } else {
+      vinculosPendientes += 1;
+    }
+  }
+
+  const preservation = comparePreExistingFirebaseAuthIdentities(baselineAuthUsers, liveAuthUsers);
+  const cuentasModificadasVsBackup = countCollectionDocDifferences(
+    baselineCuentas,
+    liveCuentas as Array<Record<string, any>>,
+    (d) => String(d.uid || d.id || '')
+  );
+  const personasModificadasVsBackup = countCollectionDocDifferences(
+    baselinePersonas,
+    livePersonasFlat,
+    (d) => String(d.id || '')
+  );
+  const datosOperativosModificados =
+    cuentasModificadasVsBackup > 0 || personasModificadasVsBackup > 0;
+
+  let estadoB1: B1StatusAuditReport['estadoB1'];
+  if (
+    activeCuentas.length > 0 &&
+    cuentasRecuperadasEnAuth === activeCuentas.length &&
+    vinculosPendientes === 0 &&
+    vinculosConflicto === 0
+  ) {
+    estadoB1 = 'COMPLETADA';
+  } else if (cuentasRecuperadasEnAuth === 0 && vinculosCreados === 0 && !b1SummaryPresent) {
+    estadoB1 = 'NO_INICIADA';
+  } else {
+    estadoB1 = 'INTERRUMPIDA_PARCIAL';
+  }
+
+  const pendingAlgoSummary = Object.keys(pendientesPorAlgoritmo).length
+    ? Object.entries(pendientesPorAlgoritmo)
+        .map(([k, v]) => `${k}=${v}`)
+        .join(', ')
+    : '(ninguna)';
+
+  const lines = [
+    '=== COMPROBACIÓN REAL DEL ESTADO DE B1 (100 % SOLO LECTURA — CERO CAMBIOS) ===',
+    `  - Estado B1: ${estadoB1}`,
+    `  - Evidencia local en respaldo privado: PROBE_VALIDATED.json=${probeValidatedPresent ? 'PRESENTE' : 'AUSENTE'} | B1_EXECUTION_SUMMARY.json=${b1SummaryPresent ? 'PRESENTE' : 'AUSENTE'}`,
+    `  - Cuentas recuperadas en Firebase Auth (UID directo): ${cuentasRecuperadasEnAuth} de ${activeCuentas.length}`,
+    `  - Cuentas pendientes en Firebase Auth: ${cuentasPendientesEnAuth} de ${activeCuentas.length} (${pendingAlgoSummary})`,
+    `  - Vínculos /auth_links directos: creados ${vinculosCreados} de ${activeCuentas.length} | pendientes ${vinculosPendientes} | conflictos ${vinculosConflicto}`,
+    `  - Identidades anteriores preservadas vs copia previa: ${preservation.preservedIntactCount} de ${preservation.preExistingCount} (faltantes=${preservation.missingCount}, alteradas=${preservation.alteredCount})`,
+    `  - Total identidades actuales en Firebase Auth: ${liveAuthUsers.length}`,
+    `  - Datos operativos modificados (/cuentas=${cuentasModificadasVsBackup} dif., /personas=${personasModificadasVsBackup} dif.): ${datosOperativosModificados ? 'SÍ' : 'NO'}`,
+    '  - Modificaciones realizadas durante esta comprobación: 0 (SOLO LECTURA)',
+  ];
+  const fullOutput = lines.join('\n');
+
+  assertAnonymizedDiagnosticOutput(fullOutput, {
+    accessToken,
+    cuentas: liveCuentas,
+    firebaseUsers: liveAuthUsers,
+    rawPersonas: rawLivePersonas,
+    projectId: cfg.projectId,
+  });
+
+  const writeOut = options?.outputWriter || ((text: string) => console.log(text));
+  writeOut(fullOutput);
+
+  return {
+    estadoB1,
+    probeValidatedPresent,
+    b1SummaryPresent,
+    cuentasActivasTotal: activeCuentas.length,
+    cuentasRecuperadasEnAuth,
+    cuentasPendientesEnAuth,
+    pendientesPorAlgoritmo,
+    vinculosCreados,
+    vinculosPendientes,
+    vinculosConflicto,
+    identidadesPreviasTotal: preservation.preExistingCount,
+    identidadesPreviasPreservadas: preservation.preservedIntactCount,
+    identidadesPreviasFaltantes: preservation.missingCount,
+    identidadesPreviasAlteradas: preservation.alteredCount,
+    totalFirebaseAuthActual: liveAuthUsers.length,
+    cuentasModificadasVsBackup,
+    personasModificadasVsBackup,
+    datosOperativosModificados,
+    anonymizedReport: fullOutput,
+  };
+}
+
+export interface B1ContinuationSummary {
+  schemaVersion: 1;
+  executedAtIso: string;
+  projectId: string;
+  alreadyRecoveredBeforeContinuation: number;
+  newlyImportedInAuth: number;
+  importErrors: number;
+  totalRecoveredDirectUidAfter: number;
+  authLinksCreated: number;
+  authLinksAlreadyPresentSkipped: number;
+  authLinksSkippedConflict: number;
+  preExistingOriginalPreserved: number;
+  preExistingOriginalTotal: number;
+  postFirebaseAuthCount: number;
+  firestoreCuentasModified: 0;
+  firestorePersonasModified: 0;
+}
+
+/**
+ * Continuación 100 % idempotente de B1 si una ejecución previa quedó interrumpida:
+ * - Importa EXCLUSIVAMENTE las cuentas activas que aún falten en Firebase Auth (allowOverwrite=false, 0 duplicados).
+ * - Crea EXCLUSIVAMENTE los vínculos /auth_links/{uid} que falten para cuentas directas recuperadas
+ *   (currentDocument.exists=false, 0 sobrescrituras).
+ * - Preserva 100 % intactas las 14 identidades previas (verificadas contra firebase_auth_export_previo.json),
+ *   no toca /cuentas ni /personas, no ejecuta B2 ni crea Arquero.
+ */
+export async function runFaseContinuarB1(
+  cfg: FirebaseProjectRuntimeConfig,
+  backupDir: string,
+  confirmed: boolean,
+  options?: { accessToken?: string; fetchImpl?: typeof fetch; outputWriter?: (text: string) => void }
+): Promise<B1ContinuationSummary> {
+  if (!confirmed) {
+    throw new Error('Continuación B1 detenida: requiere confirmación explícita --confirmar-b1.');
+  }
+  assertPathOutsideGitRepository(backupDir);
+  const integrity = verifyBackupManifestIntegrity(backupDir, {
+    enforcePosixPermissions: true,
+    requireCompleteDiagnosticSet: true,
+  });
+  if (!integrity.valid) {
+    throw new Error(`Copia previa no verificada:\n- ${integrity.errors.join('\n- ')}`);
+  }
+
+  const resolvedBackupDir = path.resolve(backupDir);
+  const probeMarkerPath = path.join(resolvedBackupDir, 'PROBE_VALIDATED.json');
+  if (!fs.existsSync(probeMarkerPath)) {
+    throw new Error('Continuación B1 bloqueada: falta PROBE_VALIDATED.json.');
+  }
+  const probeMarker = JSON.parse(fs.readFileSync(probeMarkerPath, 'utf8')) as Partial<ProbeValidationMarker>;
+  if (!probeMarker.realSignInVerified || !probeMarker.cleanupVerified) {
+    throw new Error('Continuación B1 bloqueada: la sonda dual no consta completada.');
+  }
+
+  const baselineAuthRaw = JSON.parse(
+    fs.readFileSync(path.join(resolvedBackupDir, 'firebase_auth_export_previo.json'), 'utf8')
+  );
+  const baselineAuthUsers: ExistingFirebaseAuthUserSummary[] = Array.isArray(baselineAuthRaw?.users)
+    ? baselineAuthRaw.users
+    : [];
+
+  const accessToken = String(options?.accessToken || '').trim() || getOwnerOAuthAccessToken();
+  const fetchImpl = options?.fetchImpl || fetch;
+
+  const [fbUsersLive, rawCuentas, rawAuthLinks] = await Promise.all([
+    fetchAllFirebaseAuthUsers(cfg, accessToken, fetchImpl),
+    fetchAllFirestoreCollectionDocs(cfg, 'cuentas', accessToken, fetchImpl),
+    fetchAllFirestoreCollectionDocs(cfg, 'auth_links', accessToken, fetchImpl),
+  ]);
+
+  const cuentas = normalizeCuentasDocs(rawCuentas);
+  const authLinks = normalizeAuthLinkDocs(rawAuthLinks);
+  const activeCuentas = cuentas.filter((c) => c.activo !== false);
+
+  // Planificar estrictamente SOLO las cuentas pendientes en Firebase Auth (strict direct UID)
+  const plan = buildSafeB1MigrationPlan({
+    cuentas,
+    authLinks,
+    existingFirebaseUsers: fbUsersLive,
+    projectId: cfg.projectId,
+    allowLinkedUidWhenLocalIdHasNoPassword: false,
+  });
+
+  if (plan.collisions.length > 0) {
+    throw new Error(
+      `Continuación B1 detenida: ${plan.collisions.length} colisión(es) interna(s) detectadas.`
+    );
+  }
+
+  const validatedAlgorithms = new Set<string>(
+    Array.isArray(probeMarker.validatedAlgorithms) ? probeMarker.validatedAlgorithms : []
+  );
+  const validatedPbkdf2Rounds = new Set<number>(
+    Array.isArray(probeMarker.validatedPbkdf2Rounds) ? probeMarker.validatedPbkdf2Rounds : []
+  );
+  for (const batch of plan.batches) {
+    if (!validatedAlgorithms.has(batch.hashKind)) {
+      throw new Error(`Continuación B1 bloqueada: el algoritmo ${batch.hashKind} no fue validado por la sonda.`);
+    }
+    if (batch.hashKind === 'PBKDF2_SHA256') {
+      const m = batch.batchKey.match(/pbkdf2_sha256_(\d+)/);
+      const rounds = m ? Number.parseInt(m[1], 10) : 100000;
+      if (!validatedPbkdf2Rounds.has(rounds)) {
+        throw new Error(`Continuación B1 bloqueada: rondas PBKDF2_SHA256 (${rounds}) no validadas por la sonda.`);
+      }
+    }
+  }
+
+  // Guardia absoluta anti-colisión contra las identidades previas originales (las 14) y actuales
+  const existingLocalIds = new Set(fbUsersLive.map((u) => String(u.localId || '').trim()).filter(Boolean));
+  const existingEmails = new Set(fbUsersLive.map((u) => String(u.email || '').trim().toLowerCase()).filter(Boolean));
+  for (const batch of plan.batches) {
+    for (const u of batch.users) {
+      if (existingLocalIds.has(u.localId) || existingEmails.has(u.email.toLowerCase())) {
+        throw new Error('Continuación B1 detenida: colisión contra identidad existente en Firebase Auth.');
+      }
+    }
+  }
+
+  // Contar cuántas cuentas activas ya estaban recuperadas antes de continuar
+  const alreadyRecoveredSet = new Set<string>();
+  const fbByLocalIdBefore = new Map(fbUsersLive.map((u) => [String(u.localId || '').trim(), u]));
+  for (const acc of activeCuentas) {
+    const uid = String(acc.uid || acc.id || '').trim();
+    const expectedEmail = buildCanonicalTechnicalEmailForAccount(acc).toLowerCase();
+    const u = fbByLocalIdBefore.get(uid);
+    if (
+      u &&
+      String(u.email || '').trim().toLowerCase() === expectedEmail &&
+      ((typeof u.passwordHash === 'string' && u.passwordHash.trim().length > 0) ||
+        (Array.isArray(u.providerUserInfo) &&
+          u.providerUserInfo.some((p) => String(p?.providerId || '').toLowerCase() === 'password')))
+    ) {
+      alreadyRecoveredSet.add(uid);
+    }
+  }
+
+  // 1. Importar EXCLUSIVAMENTE las cuentas pendientes
+  let newlyImportedInAuth = 0;
+  let importErrors = 0;
+  const newlyImportedLocalIds = new Set<string>();
+
+  for (const batch of plan.batches) {
+    for (let i = 0; i < batch.users.length; i += 100) {
+      const slice = batch.users.slice(i, i + 100);
+      const payload = buildBatchCreatePayload({ ...batch, users: slice });
+      if (payload.allowOverwrite !== false) {
+        throw new Error('Fallo de guardia interna: allowOverwrite debe ser false.');
+      }
+      const res = await identityToolkitBatchCreate(cfg, payload, accessToken, fetchImpl);
+      const failedIndices = new Set(
+        res.errors.map((e) => (typeof e.index === 'number' ? e.index : -1)).filter((n) => n >= 0)
+      );
+      importErrors += res.errors.length;
+      slice.forEach((u, idx) => {
+        if (!failedIndices.has(idx)) {
+          newlyImportedInAuth += 1;
+          newlyImportedLocalIds.add(u.localId);
+        }
+      });
+    }
+  }
+
+  // 2. Crear EXCLUSIVAMENTE los /auth_links/{uid} faltantes para todas las cuentas directas ya presentes en Auth
+  const recoveredAllSet = new Set<string>([...alreadyRecoveredSet, ...newlyImportedLocalIds]);
+  const existingLinkByFbUid = new Map<string, AuthLinkRecord>();
+  for (const l of authLinks) {
+    if (l.firebaseUid) existingLinkByFbUid.set(l.firebaseUid, l);
+  }
+
+  const nowIso = new Date().toISOString();
+  let authLinksCreated = 0;
+  let authLinksAlreadyPresentSkipped = 0;
+  let authLinksSkippedConflict = 0;
+
+  for (const acc of activeCuentas) {
+    const uid = String(acc.uid || acc.id || '').trim();
+    if (!recoveredAllSet.has(uid)) continue;
+    const prev = existingLinkByFbUid.get(uid);
+    if (prev) {
+      if (typeof prev.cuentaUid === 'string' && prev.cuentaUid.trim() === uid) {
+        authLinksAlreadyPresentSkipped += 1;
+      } else {
+        authLinksSkippedConflict += 1;
+      }
+      continue;
+    }
+    const personaId =
+      typeof acc.personaId === 'string' && acc.personaId.trim() ? acc.personaId.trim() : null;
+    await patchFirestoreDocument(
+      cfg,
+      `auth_links/${encodeURIComponent(uid)}`,
+      {
+        firebaseUid: uid,
+        cuentaUid: uid,
+        personaId,
+        authMethod: 'PASSWORD_LOCAL',
+        technicalEmail: buildCanonicalTechnicalEmailForAccount(acc),
+        vinculadoPorAdminUid: 'recuperacion-b1-propietario',
+        fechaVinculacion: nowIso,
+      },
+      accessToken,
+      { mustNotExist: true, fetchImpl }
+    );
+    authLinksCreated += 1;
+  }
+
+  // 3. Verificación post-continuación contra instantánea original previa (las 14) y total exacto
+  const fbUsersAfter = await fetchAllFirebaseAuthUsers(cfg, accessToken, fetchImpl);
+  const preservationOriginal = comparePreExistingFirebaseAuthIdentities(baselineAuthUsers, fbUsersAfter);
+  if (!preservationOriginal.allPreservedIntact) {
+    throw new Error(
+      `ALERTA POST-CONTINUACIÓN B1: identidades originales preservadas=${preservationOriginal.preservedIntactCount}/${preservationOriginal.preExistingCount}, faltantes=${preservationOriginal.missingCount}, alteradas=${preservationOriginal.alteredCount}.`
+    );
+  }
+  const expectedPostCount = fbUsersLive.length + newlyImportedInAuth;
+  if (fbUsersAfter.length !== expectedPostCount) {
+    throw new Error(
+      `ALERTA POST-CONTINUACIÓN B1: total Auth (${fbUsersAfter.length}) != esperado (${expectedPostCount}).`
+    );
+  }
+
+  const summary: B1ContinuationSummary = {
+    schemaVersion: 1,
+    executedAtIso: nowIso,
+    projectId: cfg.projectId,
+    alreadyRecoveredBeforeContinuation: alreadyRecoveredSet.size,
+    newlyImportedInAuth,
+    importErrors,
+    totalRecoveredDirectUidAfter: recoveredAllSet.size,
+    authLinksCreated,
+    authLinksAlreadyPresentSkipped,
+    authLinksSkippedConflict,
+    preExistingOriginalPreserved: preservationOriginal.preservedIntactCount,
+    preExistingOriginalTotal: preservationOriginal.preExistingCount,
+    postFirebaseAuthCount: fbUsersAfter.length,
+    firestoreCuentasModified: 0,
+    firestorePersonasModified: 0,
+  };
+
+  writePrivateFile(
+    path.join(resolvedBackupDir, 'B1_CONTINUATION_SUMMARY.json'),
+    JSON.stringify(summary, null, 2),
+    { forbiddenSubstrings: [accessToken] }
+  );
+
+  const outLines = [
+    '=== CONTINUACIÓN IDEMPOTENTE B1 COMPLETADA ===',
+    `  - Cuentas ya recuperadas antes de continuar (respetadas sin duplicar): ${alreadyRecoveredSet.size}`,
+    `  - Cuentas pendientes importadas ahora (allowOverwrite=false): ${newlyImportedInAuth} (errores: ${importErrors})`,
+    `  - Total cuentas activas recuperadas en Firebase Auth: ${recoveredAllSet.size} de ${activeCuentas.length}`,
+    `  - Vínculos /auth_links creados ahora (currentDocument.exists=false): ${authLinksCreated} (ya presentes: ${authLinksAlreadyPresentSkipped}, conflictos omitidos: ${authLinksSkippedConflict})`,
+    `  - Identidades originales preservadas intactas: ${preservationOriginal.preservedIntactCount}/${preservationOriginal.preExistingCount}`,
+    `  - Total identidades en Firebase Auth: ${fbUsersAfter.length}`,
+    '  - Documentos /cuentas y /personas modificados: 0',
+  ];
+  const writeOut = options?.outputWriter || ((text: string) => console.log(text));
+  writeOut(outLines.join('\n'));
+  return summary;
+}
+
 async function runFaseActivarB2(
   cfg: FirebaseProjectRuntimeConfig,
   backupDir: string,
@@ -2370,6 +2878,12 @@ if (isDirectCli) {
     } else if (fase === 'ejecutar-b1') {
       if (!backupDir) throw new Error('Debes indicar --backup-dir=<ruta_del_respaldo>');
       await runFaseEjecutarB1(cfg, backupDir, args.includes('--confirmar-b1'));
+    } else if (fase === 'estado-b1') {
+      if (!backupDir) throw new Error('Debes indicar --backup-dir=<ruta_del_respaldo>');
+      await runFaseEstadoB1(cfg, backupDir);
+    } else if (fase === 'continuar-b1') {
+      if (!backupDir) throw new Error('Debes indicar --backup-dir=<ruta_del_respaldo>');
+      await runFaseContinuarB1(cfg, backupDir, args.includes('--confirmar-b1'));
     } else if (fase === 'activar-b2') {
       if (!backupDir) throw new Error('Debes indicar --backup-dir=<ruta_del_respaldo>');
       await runFaseActivarB2(cfg, backupDir, args.includes('--confirmar-b2'));
@@ -2385,6 +2899,8 @@ if (isDirectCli) {
       console.log('  npx --yes tsx@4.23.15 scripts/operacionRecuperacionZeroIam.ts --fase=precheck-b1 --backup-dir=<dir>');
       console.log('  npx --yes tsx@4.23.15 scripts/operacionRecuperacionZeroIam.ts --fase=validar-sonda --backup-dir=<dir>');
       console.log('  npx --yes tsx@4.23.15 scripts/operacionRecuperacionZeroIam.ts --fase=ejecutar-b1 --backup-dir=<dir> --confirmar-b1');
+      console.log('  npx --yes tsx@4.23.15 scripts/operacionRecuperacionZeroIam.ts --fase=estado-b1 --backup-dir=<dir>');
+      console.log('  npx --yes tsx@4.23.15 scripts/operacionRecuperacionZeroIam.ts --fase=continuar-b1 --backup-dir=<dir> --confirmar-b1');
       console.log('  npx --yes tsx@4.23.15 scripts/operacionRecuperacionZeroIam.ts --fase=activar-b2 --backup-dir=<dir> --confirmar-b2');
       console.log('  npx --yes tsx@4.23.15 scripts/operacionRecuperacionZeroIam.ts --fase=crear-arquero --backup-dir=<dir> --confirmar-arquero');
       console.log('  npx --yes tsx@4.23.15 scripts/operacionRecuperacionZeroIam.ts --fase=verificar-prod --url=https://copia-ug-y-us.vercel.app');

@@ -56,8 +56,10 @@ import {
   encodeFirestoreFields as encodeOpFirestoreFields,
   generateSafeTemporaryPassword,
   redactHomePath,
+  runFaseContinuarB1,
   runFaseDiagnostico,
   runFaseEjecutarB1,
+  runFaseEstadoB1,
   runFasePrecheckB1,
   runFaseValidarSonda,
   verifyBackupManifestIntegrity,
@@ -2765,6 +2767,255 @@ async function run() {
         assert.deepEqual(createdAuthLinks, ['uid-ok-01'], 'Jamás crear /auth_links para una cuenta que falló en batchCreate');
         assert.equal(authUsers.has('uid-ok-01'), true);
         assert.equal(authUsers.has('uid-fail-02'), false);
+      } finally {
+        fs.rmSync(baseTmp, { recursive: true, force: true });
+      }
+    });
+
+    await test('R-19 y R-20: Auditoría estado-b1 (solo lectura) y continuación idempotente continuar-b1 tras interrupción parcial (41/42 Auth, 20/42 links -> 42/42 sin duplicar)', async () => {
+      const baseTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'b1_estado_continuar_'));
+      const backupDir = path.join(baseTmp, 'respaldo_partial_42');
+      const canaryToken = `ya29.ESTADO_CONT_TOKEN_${crypto.randomBytes(6).toString('hex')}`;
+
+      try {
+        // 14 identidades previas (1 Google + 13 sin proveedor)
+        const authUsers = new Map<string, any>();
+        authUsers.set('prev-google-01', {
+          localId: 'prev-google-01',
+          email: 'owner.priv@gmail.com',
+          providerUserInfo: [{ providerId: 'google.com' }],
+          disabled: false,
+        });
+        for (let i = 1; i <= 13; i++) {
+          const lid = `prev-noprov-${String(i).padStart(2, '0')}`;
+          authUsers.set(lid, { localId: lid, providerUserInfo: [], disabled: false });
+        }
+
+        // 42 cuentas activas (41 SHA256_V1 + 1 PBKDF2_SHA256)
+        const cuentasDocs: Array<{ id: string; data: Record<string, any> }> = [];
+        const personasDocs: Array<{ id: string; data: Record<string, any> }> = [];
+        for (let i = 1; i <= 42; i++) {
+          const uid = `hist-cont-uid-${String(i).padStart(3, '0')}`;
+          const isAdmin = i <= 3;
+          const personaId = isAdmin ? null : `pers-cont-${String(i).padStart(3, '0')}`;
+          const username = isAdmin ? `admcont${i}` : `usrcont${i}`;
+          const salt = crypto.randomBytes(16).toString('hex');
+          const pwd = `ClaveCont#${i}!2026`;
+          const passwordHash =
+            i === 42
+              ? `pbkdf2_sha256$100000$${crypto.pbkdf2Sync(pwd, salt, 100000, 32, 'sha256').toString('hex')}`
+              : crypto.createHash('sha256').update(`${salt}:${pwd}`, 'utf8').digest('hex');
+
+          if (personaId) {
+            personasDocs.push({
+              id: personaId,
+              data: { id: personaId, empleo: i <= 21 ? 'Rol 1' : 'Rol 2', tipoServicio: i % 2 === 0 ? 'US' : 'GUARDIA', activo: true },
+            });
+          }
+          cuentasDocs.push({
+            id: uid,
+            data: {
+              id: uid,
+              uid,
+              personaId,
+              username,
+              email: `${username}@portal.es`,
+              nombre: `Usuario ${i}`,
+              rol: isAdmin ? 'ADMIN' : 'USUARIO',
+              tipoServicio: i % 2 === 0 ? 'US' : 'GUARDIA',
+              activo: true,
+              passwordHash,
+              passwordSalt: salt,
+            },
+          });
+        }
+
+        const authLinksDocs = new Map<string, Record<string, any>>();
+        authLinksDocs.set('prev-google-01', {
+          firebaseUid: 'prev-google-01',
+          cuentaUid: 'hist-cont-uid-001',
+          authMethod: 'GOOGLE_RECOVERY',
+          activo: true,
+        });
+
+        let batchCreateCalls = 0;
+        let authLinkPatchCalls = 0;
+        const mockFetch = (async (input: any, init?: RequestInit) => {
+          const url = String(input);
+          const method = String(init?.method || 'GET').toUpperCase();
+          if (url.includes('/accounts:batchGet') && method === 'GET') {
+            return new Response(JSON.stringify({ users: Array.from(authUsers.values()) }), { status: 200 });
+          }
+          if (url.includes('/accounts:batchCreate') && method === 'POST') {
+            batchCreateCalls += 1;
+            const body = JSON.parse(String(init?.body || '{}'));
+            assert.equal(body.allowOverwrite, false);
+            for (const u of body.users || []) {
+              assert.equal(authUsers.has(u.localId), false, `Jamás reimportar ${u.localId}`);
+              authUsers.set(u.localId, { ...u, providerUserInfo: [{ providerId: 'password' }] });
+            }
+            return new Response(JSON.stringify({}), { status: 200 });
+          }
+          if (url.includes('/documents/cuentas') && method === 'GET') {
+            return new Response(
+              JSON.stringify({
+                documents: cuentasDocs.map((d) => ({
+                  name: `projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents/cuentas/${d.id}`,
+                  fields: encodeOpFirestoreFields(d.data),
+                })),
+              }),
+              { status: 200 }
+            );
+          }
+          if (url.includes('/documents/personas') && method === 'GET') {
+            return new Response(
+              JSON.stringify({
+                documents: personasDocs.map((d) => ({
+                  name: `projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents/personas/${d.id}`,
+                  fields: encodeOpFirestoreFields(d.data),
+                })),
+              }),
+              { status: 200 }
+            );
+          }
+          if (url.includes('/documents/aceptaciones_proteccion_datos') && method === 'GET') {
+            return new Response(JSON.stringify({ documents: [] }), { status: 200 });
+          }
+          if (url.includes('/documents/auth_links') && method === 'GET') {
+            return new Response(
+              JSON.stringify({
+                documents: Array.from(authLinksDocs.entries()).map(([id, data]) => ({
+                  name: `projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents/auth_links/${id}`,
+                  fields: encodeOpFirestoreFields(data),
+                })),
+              }),
+              { status: 200 }
+            );
+          }
+          if (url.includes('/documents/auth_links/') && method === 'PATCH') {
+            authLinkPatchCalls += 1;
+            const parsedUrl = new URL(url);
+            assert.equal(parsedUrl.searchParams.get('currentDocument.exists'), 'false');
+            const docId = decodeURIComponent(parsedUrl.pathname.split('/documents/auth_links/')[1]);
+            assert.equal(authLinksDocs.has(docId), false, `Jamás sobrescribir /auth_links/${docId}`);
+            const body = JSON.parse(String(init?.body || '{}'));
+            authLinksDocs.set(docId, decodeFirestoreDocument({ name: `.../auth_links/${docId}`, fields: body.fields }).data);
+            return new Response(JSON.stringify({}), { status: 200 });
+          }
+          throw new Error(`Llamada inesperada: ${method} ${url}`);
+        }) as typeof fetch;
+
+        // 1. Copia previa verificada (14 identidades previas)
+        await runFaseDiagnostico(
+          { projectId: PROJECT_ID, firestoreDatabaseId: DATABASE_ID, apiKey: 'test-key' },
+          { workDir: backupDir, accessToken: canaryToken, fetchImpl: mockFetch, outputWriter: () => {} }
+        );
+        writePrivateFile(
+          path.join(backupDir, 'PROBE_VALIDATED.json'),
+          JSON.stringify({
+            schemaVersion: 2,
+            hashAlgorithm: 'SHA256',
+            rounds: 1,
+            validatedAlgorithms: ['SHA256_V1', 'PBKDF2_SHA256'],
+            validatedPbkdf2Rounds: [100000],
+            realSignInVerified: true,
+            cleanupVerified: true,
+          })
+        );
+
+        // 2. Estado inicial ANTES de B1 -> NO_INICIADA
+        const estado0 = await runFaseEstadoB1(
+          { projectId: PROJECT_ID, firestoreDatabaseId: DATABASE_ID, apiKey: 'test-key' },
+          backupDir,
+          { accessToken: canaryToken, fetchImpl: mockFetch, outputWriter: () => {} }
+        );
+        assert.equal(estado0.estadoB1, 'NO_INICIADA');
+        assert.equal(estado0.cuentasRecuperadasEnAuth, 0);
+        assert.equal(estado0.cuentasPendientesEnAuth, 42);
+        assert.equal(estado0.identidadesPreviasPreservadas, 14);
+        assert.equal(estado0.datosOperativosModificados, false);
+
+        // 3. Simular interrupción parcial: 41 cuentas SHA256 importadas en Auth, pero solo 20 /auth_links creados y la #42 (PBKDF2) pendiente
+        for (let i = 1; i <= 41; i++) {
+          const uid = `hist-cont-uid-${String(i).padStart(3, '0')}`;
+          const username = i <= 3 ? `admcont${i}` : `usrcont${i}`;
+          authUsers.set(uid, {
+            localId: uid,
+            email: `${username}@grupo.local`,
+            passwordHash: 'BASE64_IMPORTED',
+            providerUserInfo: [{ providerId: 'password' }],
+            disabled: false,
+          });
+          if (i <= 20) {
+            authLinksDocs.set(uid, {
+              firebaseUid: uid,
+              cuentaUid: uid,
+              authMethod: 'PASSWORD_LOCAL',
+              technicalEmail: `${username}@grupo.local`,
+            });
+          }
+        }
+
+        // 4. Comprobar estado-b1 (100 % solo lectura) -> INTERRUMPIDA_PARCIAL
+        const estadoParcial = await runFaseEstadoB1(
+          { projectId: PROJECT_ID, firestoreDatabaseId: DATABASE_ID, apiKey: 'test-key' },
+          backupDir,
+          { accessToken: canaryToken, fetchImpl: mockFetch, outputWriter: () => {} }
+        );
+        assert.equal(estadoParcial.estadoB1, 'INTERRUMPIDA_PARCIAL');
+        assert.equal(estadoParcial.cuentasRecuperadasEnAuth, 41);
+        assert.equal(estadoParcial.cuentasPendientesEnAuth, 1);
+        assert.equal(estadoParcial.pendientesPorAlgoritmo.PBKDF2_SHA256, 1);
+        assert.equal(estadoParcial.vinculosCreados, 20);
+        assert.equal(estadoParcial.vinculosPendientes, 22);
+        assert.equal(estadoParcial.identidadesPreviasPreservadas, 14);
+        assert.equal(estadoParcial.datosOperativosModificados, false);
+        assert.equal(batchCreateCalls, 0, 'estado-b1 es 100 % solo lectura');
+        assert.equal(authLinkPatchCalls, 0, 'estado-b1 es 100 % solo lectura');
+
+        // 5. Ejecutar continuación idempotente continuar-b1 -> importa SOLO la #42 y crea SOLO los 22 /auth_links faltantes
+        const cont = await runFaseContinuarB1(
+          { projectId: PROJECT_ID, firestoreDatabaseId: DATABASE_ID, apiKey: 'test-key' },
+          backupDir,
+          true,
+          { accessToken: canaryToken, fetchImpl: mockFetch, outputWriter: () => {} }
+        );
+        assert.equal(cont.alreadyRecoveredBeforeContinuation, 41);
+        assert.equal(cont.newlyImportedInAuth, 1);
+        assert.equal(cont.importErrors, 0);
+        assert.equal(cont.totalRecoveredDirectUidAfter, 42);
+        assert.equal(cont.authLinksCreated, 22);
+        assert.equal(cont.authLinksAlreadyPresentSkipped, 20);
+        assert.equal(cont.preExistingOriginalPreserved, 14);
+        assert.equal(cont.postFirebaseAuthCount, 56);
+        assert.equal(batchCreateCalls, 1);
+        assert.equal(authLinkPatchCalls, 22);
+
+        // 6. Re-verificar estado-b1 -> COMPLETADA 42/42, 42/42 links, 14/14 previas intactas, 0 cambios operativos
+        const estadoFinal = await runFaseEstadoB1(
+          { projectId: PROJECT_ID, firestoreDatabaseId: DATABASE_ID, apiKey: 'test-key' },
+          backupDir,
+          { accessToken: canaryToken, fetchImpl: mockFetch, outputWriter: () => {} }
+        );
+        assert.equal(estadoFinal.estadoB1, 'COMPLETADA');
+        assert.equal(estadoFinal.cuentasRecuperadasEnAuth, 42);
+        assert.equal(estadoFinal.cuentasPendientesEnAuth, 0);
+        assert.equal(estadoFinal.vinculosCreados, 42);
+        assert.equal(estadoFinal.vinculosPendientes, 0);
+        assert.equal(estadoFinal.identidadesPreviasPreservadas, 14);
+        assert.equal(estadoFinal.datosOperativosModificados, false);
+
+        // 7. Re-ejecutar continuar-b1 una segunda vez demuestra idempotencia total (0 escrituras adicionales)
+        const contNoop = await runFaseContinuarB1(
+          { projectId: PROJECT_ID, firestoreDatabaseId: DATABASE_ID, apiKey: 'test-key' },
+          backupDir,
+          true,
+          { accessToken: canaryToken, fetchImpl: mockFetch, outputWriter: () => {} }
+        );
+        assert.equal(contNoop.newlyImportedInAuth, 0);
+        assert.equal(contNoop.authLinksCreated, 0);
+        assert.equal(batchCreateCalls, 1);
+        assert.equal(authLinkPatchCalls, 22);
       } finally {
         fs.rmSync(baseTmp, { recursive: true, force: true });
       }
