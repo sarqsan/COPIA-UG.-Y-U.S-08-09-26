@@ -11,6 +11,7 @@ import {
   assertProductionSecurityConfig,
   checkLoginLockoutPersistent,
   clearLoginAttemptsPersistent,
+  computeNextTokenValidAfterValue,
   computeSha256Utf8,
   generateHighEntropyTemporaryPassword,
   generateInvitationTokenPair,
@@ -21,7 +22,9 @@ import {
   hashPasswordScrypt,
   INVITE_DEFAULT_TTL_MS,
   isStrictProductionEnv,
+  isTokenBeforeValidAfter,
   isValidEmailAddress,
+  normalizeOriginUrl,
   recordFailedLoginAttemptPersistent,
   revokeSessionToken,
   sanitizeEmailHeaderValue,
@@ -61,6 +64,7 @@ import {
   hasLegacyTechnicalEmailFormat,
   isCanonicalTechnicalEmailForAccount,
   isExternalOrGoogleAuthSession,
+  isInternalTechnicalEmailForAccount,
   normalizeAccountUsername,
   resolveHistoricalAccountUsername,
 } from './src/utils/authIdentifierHelper.js';
@@ -212,7 +216,9 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
   const store = options.store || (await createDefaultServerStore());
   const isZeroIamMode = Boolean(store.isZeroIamMode);
-  const allowedOrigins = options.allowedOrigins ?? getAllowedCorsOrigins();
+  const allowedOrigins = (options.allowedOrigins ?? getAllowedCorsOrigins()).map((o) =>
+    normalizeOriginUrl(o)
+  );
 
   const persistAudit = (entry: Parameters<ServerDataStore['persistSecurityAudit']>[0]) =>
     store.persistSecurityAudit(entry);
@@ -281,13 +287,14 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     cors({
       origin: (origin, callback) => {
         if (!origin) return callback(null, true);
-        if (allowedOrigins.includes(origin)) {
+        const normalizedOrigin = normalizeOriginUrl(origin);
+        if (allowedOrigins.includes(normalizedOrigin)) {
           return callback(null, true);
         }
         if (
           !IS_PRODUCTION &&
           allowedOrigins.length === 0 &&
-          /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)
+          /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalizedOrigin)
         ) {
           return callback(null, true);
         }
@@ -688,6 +695,25 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
                     'Actualización de reglas de acceso de Firestore en curso. Reintenta en unos segundos.',
                 });
               }
+              if (resolveErr?.code === 'AUTH_LINK_INVALID') {
+                recordSecurityAudit(
+                  req,
+                  {
+                    event: 'AUTH_LINK_INVALIDO',
+                    actorUid: verified.uid,
+                    outcome: 'DENIED',
+                    detail: `Vínculo /auth_links inconsistente en login (${String(resolveErr?.reason || 'INVALID')}).`,
+                  },
+                  persistAudit
+                );
+                return res.status(403).json({
+                  success: false,
+                  code: 'AUTH_LINK_INVALID',
+                  error:
+                    resolveErr.message ||
+                    'La vinculación técnica de tu cuenta presenta un formato inconsistente. Contacta con los administradores.',
+                });
+              }
               throw resolveErr;
             }
             if (!account) {
@@ -736,9 +762,11 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             const revoked = await store.isSessionJtiRevoked(verified.tokenHash).catch(() => false);
             if (
               revoked ||
-              (typeof account.tokenValidAfter === 'number' &&
-                (verified.iat < account.tokenValidAfter ||
-                  verified.authTime < account.tokenValidAfter))
+              isTokenBeforeValidAfter({
+                iat: verified.iat,
+                authTime: verified.authTime,
+                tokenValidAfter: account.tokenValidAfter,
+              })
             ) {
               recordSecurityAudit(
                 req,
@@ -1327,7 +1355,10 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
             const nowIso = new Date().toISOString();
             const tokenAnchorSec = Math.min(req.authUser!.iat, authTimeSec);
-            const newValidAfterSec = Math.max(Number(account.tokenValidAfter || 0), tokenAnchorSec);
+            const newValidAfterSec = computeNextTokenValidAfterValue(
+              account.tokenValidAfter,
+              tokenAnchorSec
+            );
 
             await store.updateAccountFields(account.uid, {
               ultimoAcceso: nowIso,
@@ -1386,6 +1417,10 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
               });
             }
             const verifyEmail =
+              (req.authUser?.firebaseEmail &&
+              isInternalTechnicalEmailForAccount(req.authUser.firebaseEmail, account)
+                ? req.authUser.firebaseEmail.trim().toLowerCase()
+                : null) ||
               buildCanonicalTechnicalEmailForAccount(account) ||
               (account.email && account.email.includes('@') ? account.email : null) ||
               `${account.username || account.uid}@grupo.local`;
@@ -1429,8 +1464,8 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           }
 
           const nowIso = new Date().toISOString();
-          const newValidAfterSec = Math.max(
-            Number(account.tokenValidAfter || 0),
+          const newValidAfterSec = computeNextTokenValidAfterValue(
+            account.tokenValidAfter,
             Math.floor(Date.now() / 1000)
           );
           if (req.rawAuthToken && req.authUser) {
@@ -3742,10 +3777,10 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       requiereCambioCredenciales: requiereCambio,
     };
     // Si activamos la cuenta de un tercero (no la propia sesión en curso del admin),
-    // invalidamos tokens previos anteriores a esta activación.
+    // invalidamos tokens previos anteriores a esta activación preservando compatibilidad ms/s.
     if (account.uid !== actorUid) {
-      fieldsToUpdate.tokenValidAfter = Math.max(
-        Number(account.tokenValidAfter || 0),
+      fieldsToUpdate.tokenValidAfter = computeNextTokenValidAfterValue(
+        account.tokenValidAfter,
         Math.floor(Date.now() / 1000)
       );
     }
@@ -3890,6 +3925,21 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           ) {
             googleLinks.push({
               firebaseUid: req.authUser.firebaseUid || acc.uid,
+              fechaVinculacion: null,
+            });
+          }
+
+          // Caso en el que el admin actual accedió directamente por contraseña con localId === cuentaUid
+          // (p. ej. cuenta importada vía B1 o creada directamente en /cuentas/{firebaseUid})
+          if (
+            acc.uid === req.authUser?.uid &&
+            req.authUser?.signInProvider === 'password' &&
+            isInternalTechnicalEmailForAccount(req.authUser?.firebaseEmail, acc) &&
+            passwordLinks.length === 0
+          ) {
+            passwordLinks.push({
+              firebaseUid: req.authUser.firebaseUid || acc.uid,
+              technicalEmail: req.authUser.firebaseEmail ?? canonicalTechnicalEmail,
               fechaVinculacion: null,
             });
           }

@@ -178,17 +178,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const resolveAccountByUid = async (uid: string) => {
     try {
       let cuenta = await getCuentaByUid(uid).catch(() => null);
+      let invalidAuthLinkMessage: string | null = null;
 
       if (!cuenta) {
         try {
           const linkSnap = await getDoc(doc(db, 'auth_links', uid));
           if (linkSnap.exists()) {
             const linkData = linkSnap.data() as Record<string, any>;
-            const linkedUid = String(
-              linkData.cuentaUid || linkData.accountUid || linkData.targetUid || ''
-            ).trim();
-            if (linkedUid && linkData.activo !== false) {
-              cuenta = await getCuentaByUid(linkedUid).catch(() => null);
+            if (linkData.activo === false) {
+              invalidAuthLinkMessage =
+                'Tu vinculación de acceso se encuentra desactivada. Contacta con los administradores.';
+            } else if (
+              typeof linkData.cuentaUid !== 'string' ||
+              !linkData.cuentaUid.trim() ||
+              linkData.cuentaUid !== linkData.cuentaUid.trim()
+            ) {
+              invalidAuthLinkMessage =
+                'La vinculación técnica de tu cuenta (auth_links.cuentaUid) presenta un formato inconsistente. Contacta con los administradores.';
+            } else {
+              cuenta = await getCuentaByUid(linkData.cuentaUid).catch(() => null);
             }
           }
         } catch {
@@ -218,7 +226,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAuthSessionToken(null);
       await signOut(auth).catch(() => {});
       setAuthError(
-        'Tu usuario no está vinculado a ninguna cuenta operativa. Contacta con los administradores.'
+        invalidAuthLinkMessage ||
+          'Tu usuario no está vinculado a ninguna cuenta operativa. Contacta con los administradores.'
       );
       setCurrentCuenta(null);
       setCurrentPersona(null);
@@ -306,6 +315,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             const bundle = await fetchCurrentSessionBundleViaServer();
             if (active && bundle && bundle.cuenta.activo) {
               setDataProtectionStatus(bundle.proteccionDatos || DEFAULT_PENDING_DP_STATUS);
+              setAuthSessionInfo(bundle.authSessionInfo ?? null);
               setCurrentCuenta(bundle.cuenta);
               setAuthError(null);
               if (bundle.proteccionDatos?.aceptadoVigente) {

@@ -11,7 +11,9 @@ import type { Cuenta, DocumentoCambioFirmado, Grupo, Persona } from '../types';
 import {
   CANONICAL_TECHNICAL_AUTH_DOMAIN,
   buildCanonicalTechnicalEmail,
+  buildLoginTechnicalIdentifierCandidates,
   isExternalOrGoogleAuthSession,
+  isInternalTechnicalEmailForAccount,
   normalizeAccountUsername,
 } from '../utils/authIdentifierHelper';
 import {
@@ -96,30 +98,21 @@ const INTERNAL_TECHNICAL_AUTH_DOMAIN = CANONICAL_TECHNICAL_AUTH_DOMAIN;
 /**
  * Construye el identificador técnico interno requerido por Firebase Auth a partir
  * del nombre de usuario, manteniendo oculto el sufijo técnico al usuario final.
+ * Normaliza tildes/diacríticos (NFD), mayúsculas y espacios internos, y proporciona
+ * candidatos heredados de solo lectura para compatibilidad con cuentas históricas.
  */
 export function resolveTechnicalAuthIdentifier(username: string): {
   valid: boolean;
   technicalId: string;
   normalizedUsername: string;
+  fallbackTechnicalIds: string[];
 } {
-  const cleanId = String(username || '').trim().toLowerCase();
-  if (!cleanId) {
-    return { valid: false, technicalId: '', normalizedUsername: '' };
-  }
-  if (cleanId.includes('@')) {
-    const validInternal = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanId);
-    const localUser = cleanId.split('@')[0] || '';
-    return {
-      valid: validInternal,
-      technicalId: validInternal ? cleanId : '',
-      normalizedUsername: localUser,
-    };
-  }
-  const validUsername = /^[a-z0-9._-]+$/.test(cleanId);
+  const resolved = buildLoginTechnicalIdentifierCandidates(username);
   return {
-    valid: validUsername,
-    technicalId: validUsername ? `${cleanId}@${INTERNAL_TECHNICAL_AUTH_DOMAIN}` : '',
-    normalizedUsername: cleanId,
+    valid: resolved.valid,
+    technicalId: resolved.primaryTechnicalId,
+    normalizedUsername: resolved.normalizedUsername,
+    fallbackTechnicalIds: resolved.fallbackTechnicalIds,
   };
 }
 
@@ -232,6 +225,14 @@ export function mapFirebaseClientAuthError(
       code: 'ACCOUNT_NOT_LINKED',
       message:
         'Tu usuario no está vinculado a ninguna cuenta operativa. Contacta con los administradores.',
+    };
+  }
+
+  if (upperCode === 'AUTH_LINK_INVALID') {
+    return {
+      code: 'AUTH_LINK_INVALID',
+      message:
+        'La vinculación técnica de tu cuenta presenta un formato inconsistente. Contacta con los administradores para revisarla.',
     };
   }
 
@@ -440,6 +441,8 @@ export async function loginViaServer(params: {
   password: string;
   totpCode?: string;
   clientAuthAdapter?: FirebaseClientAuthAdapter;
+  /** Permite habilitar en tests el respaldo de solo lectura a dominios técnicos heredados (activo por defecto en navegador real). */
+  enableLegacyDomainFallback?: boolean;
 }): Promise<ServerLoginResult> {
   const normalized = resolveTechnicalAuthIdentifier(params.identifier);
   const rawPassword = String(params.password || '');
@@ -454,6 +457,10 @@ export async function loginViaServer(params: {
 
   clientLoginInProgress = true;
   let activeAdapter: FirebaseClientAuthAdapter | null = params.clientAuthAdapter || null;
+  const allowLegacyFallback =
+    params.enableLegacyDomainFallback !== undefined
+      ? params.enableLegacyDomainFallback
+      : !params.clientAuthAdapter;
 
   try {
     if (!activeAdapter) {
@@ -473,24 +480,53 @@ export async function loginViaServer(params: {
     }
 
     // 1) Autenticación exclusivamente en el navegador contra Firebase Authentication
-    //    usando el identificador técnico oculto (la contraseña nunca se envía al servidor).
-    let firebaseIdToken: string;
-    try {
-      const firebaseUser = await activeAdapter.signInWithEmailAndPassword(
-        normalized.technicalId,
-        rawPassword
-      );
-      firebaseIdToken = await firebaseUser.getIdToken(true);
-      if (!firebaseIdToken) {
-        await activeAdapter.signOut().catch(() => {});
-        return {
-          success: false,
-          code: 'TOKEN_INVALID',
-          error: 'No se pudo obtener una sesión válida del sistema de autenticación.',
-        };
+    //    usando el identificador técnico canónico (`@grupo.local`) y, solo si falla por
+    //    credencial inexistente y el respaldo histórico está habilitado, probando
+    //    dominios técnicos heredados en modo solo lectura (la contraseña nunca se envía al servidor).
+    const candidates = allowLegacyFallback
+      ? [normalized.technicalId, ...normalized.fallbackTechnicalIds]
+      : [normalized.technicalId];
+
+    let firebaseIdToken = '';
+    let lastClientErr: any = null;
+
+    for (let i = 0; i < candidates.length; i++) {
+      const candidateTechnicalId = candidates[i];
+      try {
+        const firebaseUser = await activeAdapter.signInWithEmailAndPassword(
+          candidateTechnicalId,
+          rawPassword
+        );
+        firebaseIdToken = await firebaseUser.getIdToken(true);
+        if (!firebaseIdToken) {
+          await activeAdapter.signOut().catch(() => {});
+          return {
+            success: false,
+            code: 'TOKEN_INVALID',
+            error: 'No se pudo obtener una sesión válida del sistema de autenticación.',
+          };
+        }
+        lastClientErr = null;
+        break;
+      } catch (clientAuthErr: any) {
+        lastClientErr = clientAuthErr;
+        const mapped = mapFirebaseClientAuthError(clientAuthErr);
+        const rawCodeLower = String(clientAuthErr?.code || '').trim().toLowerCase();
+        const isNotFoundOrInvalidCred =
+          mapped.code === 'INVALID_CREDENTIALS' && rawCodeLower !== 'auth/wrong-password';
+        if (!isNotFoundOrInvalidCred) {
+          return {
+            success: false,
+            code: mapped.code,
+            networkUnavailable: mapped.networkUnavailable,
+            error: mapped.message,
+          };
+        }
       }
-    } catch (clientAuthErr: any) {
-      const mapped = mapFirebaseClientAuthError(clientAuthErr);
+    }
+
+    if (lastClientErr || !firebaseIdToken) {
+      const mapped = mapFirebaseClientAuthError(lastClientErr);
       return {
         success: false,
         code: mapped.code,
@@ -828,7 +864,11 @@ export async function changePasswordViaServer(params: {
 
     if (expectedNorm) {
       const expectedCanonical = buildCanonicalTechnicalEmail(expectedNorm);
-      if (expectedCanonical && currentIdentifier !== expectedCanonical) {
+      const isAllowedInternalIdentity =
+        (expectedCanonical && currentIdentifier === expectedCanonical) ||
+        (currentProvider === 'password' &&
+          isInternalTechnicalEmailForAccount(currentIdentifier, { username: expectedNorm }));
+      if (!isAllowedInternalIdentity) {
         return {
           success: false,
           code: 'EXTERNAL_PROVIDER_PASSWORD_MISMATCH',

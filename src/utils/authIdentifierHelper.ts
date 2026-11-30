@@ -11,7 +11,7 @@
  */
 
 export const CANONICAL_TECHNICAL_AUTH_DOMAIN = 'grupo.local' as const;
-export const LEGACY_TECHNICAL_AUTH_DOMAINS = ['portal.local'] as const;
+export const LEGACY_TECHNICAL_AUTH_DOMAINS = ['portal.local', 'portal.es'] as const;
 
 export interface AccountIdentifierFields {
   uid?: string | null;
@@ -21,11 +21,14 @@ export interface AccountIdentifierFields {
 
 /**
  * Normaliza un nombre de usuario conservando sus caracteres históricos
- * (sin eliminar sufijos `rol1`/`rol2` ni renombrar identificadores).
+ * (elimina tildes/diacríticos NFD, mayúsculas y espacios internos, sin eliminar
+ * sufijos `rol1`/`rol2` ni renombrar identificadores).
  */
 export function normalizeAccountUsername(raw: string | null | undefined): string {
   return String(raw || '')
     .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/\s+/g, '');
 }
@@ -67,8 +70,126 @@ export function buildCanonicalTechnicalEmailForAccount(account: AccountIdentifie
 }
 
 /**
+ * Genera los identificadores técnicos heredados de solo lectura que pudo usar
+ * una cuenta antes de la unificación canónica en `@grupo.local`
+ * (dominios técnicos internos históricos y variante con punto `<apellido>.<rol>`).
+ * Nunca se usan para crear nuevas cuentas; únicamente para compatibilidad de acceso
+ * con identidades existentes en Firebase Authentication.
+ */
+export function buildLegacyTechnicalEmailCandidates(
+  usernameOrRaw: string | null | undefined
+): string[] {
+  const clean = normalizeAccountUsername(usernameOrRaw);
+  if (!clean) return [];
+  const localPart = clean.includes('@') ? clean.split('@')[0] : clean;
+  if (!localPart || !/^[a-z0-9._-]+$/.test(localPart)) return [];
+
+  const canonical = `${localPart}@${CANONICAL_TECHNICAL_AUTH_DOMAIN}`;
+  const candidates: string[] = [];
+  const pushUnique = (email: string) => {
+    if (email && email !== canonical && !candidates.includes(email)) {
+      candidates.push(email);
+    }
+  };
+
+  for (const domain of LEGACY_TECHNICAL_AUTH_DOMAINS) {
+    pushUnique(`${localPart}@${domain}`);
+  }
+
+  // Variante histórica de 6c17fe0 / seedService: `<apellido>.<rol1|rol2>@portal.es` / `.local`
+  const rolMatch = localPart.match(/^([a-z0-9_-]+?)(rol1|rol2)$/);
+  if (rolMatch && rolMatch[1] && !rolMatch[1].endsWith('.')) {
+    const dottedLocal = `${rolMatch[1]}.${rolMatch[2]}`;
+    for (const domain of LEGACY_TECHNICAL_AUTH_DOMAINS) {
+      pushUnique(`${dottedLocal}@${domain}`);
+    }
+  }
+
+  return candidates;
+}
+
+/**
+ * Normaliza lo que teclea el usuario en el formulario de inicio de sesión y construye
+ * el identificador canónico primario (`@grupo.local`) más los candidatos heredados de
+ * solo lectura para compatibilidad con cuentas históricas ya existentes en Firebase Auth.
+ */
+export function buildLoginTechnicalIdentifierCandidates(rawIdentifier: string): {
+  valid: boolean;
+  rawInput: string;
+  normalizedUsername: string;
+  primaryTechnicalId: string;
+  fallbackTechnicalIds: string[];
+  usedInternalDomain: boolean;
+} {
+  const rawInput = String(rawIdentifier || '').trim();
+  if (!rawInput) {
+    return {
+      valid: false,
+      rawInput: '',
+      normalizedUsername: '',
+      primaryTechnicalId: '',
+      fallbackTechnicalIds: [],
+      usedInternalDomain: false,
+    };
+  }
+
+  if (rawInput.includes('@')) {
+    const parts = rawInput.split('@');
+    if (parts.length !== 2) {
+      return {
+        valid: false,
+        rawInput,
+        normalizedUsername: '',
+        primaryTechnicalId: '',
+        fallbackTechnicalIds: [],
+        usedInternalDomain: false,
+      };
+    }
+    const domainPart = parts[1].trim().toLowerCase();
+    const isInternalDomain =
+      domainPart === CANONICAL_TECHNICAL_AUTH_DOMAIN ||
+      (LEGACY_TECHNICAL_AUTH_DOMAINS as readonly string[]).includes(domainPart);
+    const localPart = isInternalDomain
+      ? normalizeAccountUsername(parts[0])
+      : parts[0].trim().toLowerCase();
+    const fullEmail = `${localPart}@${domainPart}`;
+    const validInternal = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(fullEmail);
+    return {
+      valid: validInternal,
+      rawInput,
+      normalizedUsername: validInternal ? localPart : '',
+      primaryTechnicalId: validInternal ? fullEmail : '',
+      fallbackTechnicalIds: [],
+      usedInternalDomain: validInternal && domainPart === CANONICAL_TECHNICAL_AUTH_DOMAIN,
+    };
+  }
+
+  const normalizedUsername = normalizeAccountUsername(rawInput);
+  const validUsername = /^[a-z0-9._-]+$/.test(normalizedUsername);
+  if (!validUsername) {
+    return {
+      valid: false,
+      rawInput,
+      normalizedUsername: '',
+      primaryTechnicalId: '',
+      fallbackTechnicalIds: [],
+      usedInternalDomain: false,
+    };
+  }
+
+  return {
+    valid: true,
+    rawInput,
+    normalizedUsername,
+    primaryTechnicalId: `${normalizedUsername}@${CANONICAL_TECHNICAL_AUTH_DOMAIN}`,
+    fallbackTechnicalIds: buildLegacyTechnicalEmailCandidates(normalizedUsername),
+    usedInternalDomain: true,
+  };
+}
+
+/**
  * Normaliza lo que teclea el usuario en el formulario de inicio de sesión:
- * - Si escribe un nombre de usuario ordinario (`Admin1`, `garciarol1`, `ruizrol2`)
+ * - Si escribe un nombre de usuario ordinario (`Admin1`, `Admin 1`, `GarcíaRol1`, `ruizrol2`)
  *   -> `<username_normalizado>@grupo.local`.
  * - Si escribe explícitamente una dirección con `@` -> se normaliza a minúsculas.
  */
@@ -78,30 +199,24 @@ export function resolveLoginTechnicalIdentifier(rawIdentifier: string): {
   technicalId: string;
   usedInternalDomain: boolean;
 } {
-  const rawInput = String(rawIdentifier || '').trim();
-  const normalizedInput = rawInput.toLowerCase();
-  if (!normalizedInput) {
+  const resolved = buildLoginTechnicalIdentifierCandidates(rawIdentifier);
+  if (!resolved.valid) {
+    const rawInput = String(rawIdentifier || '').trim();
+    const fallbackNorm = normalizeAccountUsername(rawInput);
     return {
       rawInput,
-      normalizedInput: '',
-      technicalId: '',
-      usedInternalDomain: false,
+      normalizedInput: fallbackNorm,
+      technicalId: fallbackNorm ? `${fallbackNorm}@${CANONICAL_TECHNICAL_AUTH_DOMAIN}` : '',
+      usedInternalDomain: Boolean(fallbackNorm && !rawInput.includes('@')),
     };
   }
-  if (normalizedInput.includes('@')) {
-    return {
-      rawInput,
-      normalizedInput,
-      technicalId: normalizedInput,
-      usedInternalDomain: normalizedInput.endsWith(`@${CANONICAL_TECHNICAL_AUTH_DOMAIN}`),
-    };
-  }
-  const cleanLocal = normalizedInput.replace(/\s+/g, '');
   return {
-    rawInput,
-    normalizedInput: cleanLocal,
-    technicalId: `${cleanLocal}@${CANONICAL_TECHNICAL_AUTH_DOMAIN}`,
-    usedInternalDomain: true,
+    rawInput: resolved.rawInput,
+    normalizedInput: resolved.rawInput.includes('@')
+      ? resolved.primaryTechnicalId
+      : resolved.normalizedUsername,
+    technicalId: resolved.primaryTechnicalId,
+    usedInternalDomain: resolved.usedInternalDomain,
   };
 }
 
@@ -120,8 +235,45 @@ export function isCanonicalTechnicalEmailForAccount(
 }
 
 /**
+ * Comprueba si el email de Firebase Auth pertenece a un dominio técnico interno
+ * heredado válido para esa misma cuenta (solo lectura / compatibilidad histórica).
+ */
+export function isLegacyInternalTechnicalEmailForAccount(
+  firebaseEmail: string | null | undefined,
+  account: AccountIdentifierFields
+): boolean {
+  const cleanEmail = normalizeAccountUsername(firebaseEmail);
+  if (!cleanEmail || !cleanEmail.includes('@')) return false;
+  const domain = cleanEmail.split('@')[1] || '';
+  if (!(LEGACY_TECHNICAL_AUTH_DOMAINS as readonly string[]).includes(domain)) {
+    return false;
+  }
+  const username = resolveHistoricalAccountUsername(account);
+  const candidates = buildLegacyTechnicalEmailCandidates(username);
+  if (candidates.includes(cleanEmail)) {
+    return true;
+  }
+  const storedEmail = normalizeAccountUsername(account.email);
+  return Boolean(storedEmail && storedEmail === cleanEmail);
+}
+
+/**
+ * Comprueba si el email de Firebase Auth corresponde a una identidad técnica interna
+ * de contraseña de la propia cuenta (canónica `@grupo.local` o dominio interno heredado).
+ */
+export function isInternalTechnicalEmailForAccount(
+  firebaseEmail: string | null | undefined,
+  account: AccountIdentifierFields
+): boolean {
+  return (
+    isCanonicalTechnicalEmailForAccount(firebaseEmail, account) ||
+    isLegacyInternalTechnicalEmailForAccount(firebaseEmail, account)
+  );
+}
+
+/**
  * Determina si una sesión de Firebase Auth corresponde a un proveedor externo (p. ej. Google)
- * o a un correo no canónico distinto de `<username>@grupo.local`.
+ * o a un correo no técnico distinto de las identidades internas de la cuenta.
  */
 export function isExternalOrGoogleAuthSession(params: {
   firebaseEmail?: string | null;
@@ -136,21 +288,37 @@ export function isExternalOrGoogleAuthSession(params: {
   if (!email) {
     return false;
   }
-  if (!email.endsWith(`@${CANONICAL_TECHNICAL_AUTH_DOMAIN}`)) {
+
+  const isCanonicalDomain = email.endsWith(`@${CANONICAL_TECHNICAL_AUTH_DOMAIN}`);
+  const isLegacyInternalDomain = LEGACY_TECHNICAL_AUTH_DOMAINS.some((d) =>
+    email.endsWith(`@${d}`)
+  );
+
+  if (params.account) {
+    if (isCanonicalTechnicalEmailForAccount(email, params.account)) {
+      return false;
+    }
+    if (
+      provider === 'password' &&
+      isLegacyInternalTechnicalEmailForAccount(email, params.account)
+    ) {
+      return false;
+    }
     return true;
   }
-  if (params.account) {
-    const expected = buildCanonicalTechnicalEmailForAccount(params.account);
-    if (expected && email !== expected) {
-      return true;
-    }
+
+  if (isCanonicalDomain) {
+    return false;
   }
-  return false;
+  if (provider === 'password' && isLegacyInternalDomain) {
+    return false;
+  }
+  return true;
 }
 
 /**
  * Detecta si una cuenta histórica tenía un formato de correo técnico antiguo o desalineado
- * (`@portal.local`, formato con punto como `garcia.rol1@portal.local` o sin sufijo `rol1`/`rol2`).
+ * (`@portal.local`, `@portal.es`, formato con punto como `garcia.rol1@portal.local` o sin sufijo `rol1`/`rol2`).
  */
 export function hasLegacyTechnicalEmailFormat(account: AccountIdentifierFields): boolean {
   const currentEmail = normalizeAccountUsername(account.email);

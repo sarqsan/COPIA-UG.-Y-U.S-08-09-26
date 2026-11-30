@@ -107,6 +107,21 @@ export class ZeroIamRulesTransitionPendingError extends Error {
   }
 }
 
+export class ZeroIamAuthLinkInvalidError extends Error {
+  readonly code = 'AUTH_LINK_INVALID';
+  readonly httpStatus = 403;
+  readonly reason: string;
+
+  constructor(
+    reason: string,
+    message = 'La vinculación técnica de tu cuenta presenta un formato inconsistente. Contacta con los administradores.'
+  ) {
+    super(message);
+    this.name = 'ZeroIamAuthLinkInvalidError';
+    this.reason = reason;
+  }
+}
+
 function hashKeyShort(key: string): string {
   return crypto.createHash('sha256').update(key, 'utf8').digest('hex').slice(0, 40);
 }
@@ -220,12 +235,12 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
   const resolveAccountUidForFirebaseUid = async (
     firebaseUid: string,
     idToken: string
-  ): Promise<string> => {
+  ): Promise<{ targetUid: string; viaAuthLink: boolean }> => {
     // 1. Comprobar cuenta directa /cuentas/{firebaseUid}
     try {
       const direct = await rest.getDocument(`cuentas/${firebaseUid}`, idToken);
       if (direct.exists) {
-        return firebaseUid;
+        return { targetUid: firebaseUid, viaAuthLink: false };
       }
     } catch (err: any) {
       if (!(err instanceof FirestoreRestError && err.status === 403)) {
@@ -236,10 +251,32 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
     // 2. Comprobar vínculo administrativo de cuenta heredada /auth_links/{firebaseUid}
     try {
       const link = await rest.getDocument(`auth_links/${firebaseUid}`, idToken);
-      if (link.exists && typeof link.data?.cuentaUid === 'string' && link.data.cuentaUid.trim()) {
-        return link.data.cuentaUid.trim();
+      if (link.exists) {
+        if (link.data?.activo === false) {
+          throw new ZeroIamAuthLinkInvalidError(
+            'AUTH_LINK_DISABLED',
+            'Tu vinculación de acceso se encuentra desactivada. Contacta con los administradores.'
+          );
+        }
+        const rawCuentaUid = link.data?.cuentaUid;
+        if (typeof rawCuentaUid !== 'string' || !rawCuentaUid.trim()) {
+          throw new ZeroIamAuthLinkInvalidError(
+            'MISSING_CUENTA_UID',
+            'El documento de vinculación auth_links no contiene un campo cuentaUid válido. Contacta con los administradores.'
+          );
+        }
+        if (rawCuentaUid !== rawCuentaUid.trim()) {
+          throw new ZeroIamAuthLinkInvalidError(
+            'WHITESPACE_CUENTA_UID',
+            'El campo cuentaUid de auth_links contiene espacios sobrantes incompatibles con las reglas de acceso. Contacta con los administradores.'
+          );
+        }
+        return { targetUid: rawCuentaUid, viaAuthLink: true };
       }
     } catch (err: any) {
+      if (err instanceof ZeroIamAuthLinkInvalidError) {
+        throw err;
+      }
       // Bajo las reglas Zero-IAM, todo usuario autenticado tiene permiso `allow get`
       // sobre su propio /auth_links/{request.auth.uid} (404 si no existe, nunca 403).
       // Un 403 aquí indica de forma determinista que las reglas Zero-IAM todavía no están
@@ -250,7 +287,7 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
       throw err;
     }
 
-    return firebaseUid;
+    return { targetUid: firebaseUid, viaAuthLink: false };
   };
 
   const readBackupPayloadWithIntegrity = async (
@@ -279,8 +316,22 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
 
     async resolveAuthenticatedAccountByFirebaseUid(firebaseUid: string) {
       const ctx = requireAuthCtx();
-      const targetUid = await resolveAccountUidForFirebaseUid(firebaseUid, ctx.firebaseIdToken);
-      const doc = await rest.getDocument(`cuentas/${targetUid}`, ctx.firebaseIdToken);
+      const { targetUid, viaAuthLink } = await resolveAccountUidForFirebaseUid(
+        firebaseUid,
+        ctx.firebaseIdToken
+      );
+      let doc;
+      try {
+        doc = await rest.getDocument(`cuentas/${targetUid}`, ctx.firebaseIdToken);
+      } catch (err: any) {
+        if (viaAuthLink && err instanceof FirestoreRestError && err.status === 403) {
+          throw new ZeroIamAuthLinkInvalidError(
+            'LINKED_ACCOUNT_PERMISSION_DENIED',
+            'El vínculo auth_links apunta a una cuenta que no pudo leerse bajo las reglas de acceso. Contacta con los administradores.'
+          );
+        }
+        throw err;
+      }
       if (!doc.exists) return null;
       const account: StoredAccountRecord = {
         ...(doc.data as StoredAccountRecord),
@@ -433,7 +484,9 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
       const clean = identifier.trim().toLowerCase();
       // Solo ADMIN puede listar /cuentas; para usuario normal solo resuelve su propia cuenta
       if (ctx.rol !== 'ADMIN') {
-        const ownUid = ctx.cuentaUid || (await resolveAccountUidForFirebaseUid(ctx.firebaseUid, ctx.firebaseIdToken));
+        const ownUid =
+          ctx.cuentaUid ||
+          (await resolveAccountUidForFirebaseUid(ctx.firebaseUid, ctx.firebaseIdToken)).targetUid;
         const own = await rest.getDocument(`cuentas/${ownUid}`, ctx.firebaseIdToken);
         if (!own.exists) return null;
         const data = own.data as StoredAccountRecord;
