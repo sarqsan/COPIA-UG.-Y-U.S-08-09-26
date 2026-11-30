@@ -8,7 +8,6 @@ import {
   History,
   Settings,
   FileCheck,
-  Car,
   Database,
 } from 'lucide-react';
 import { AdminTab } from './Sidebar';
@@ -22,7 +21,6 @@ export const MobileNav: React.FC<MobileNavProps> = ({ activeTab, onSelectTab }) 
   const items = [
     { id: 'inicio', label: 'Inicio', icon: LayoutDashboard },
     { id: 'cuadrantes', label: 'Cuadrante', icon: CalendarDays },
-    { id: 'matriculas', label: 'Matrículas', icon: Car },
     { id: 'patrullas', label: 'Patrullas', icon: Shield },
     { id: 'documentos', label: 'Diligencias', icon: FileCheck },
     { id: 'personal', label: 'Personal', icon: Users },

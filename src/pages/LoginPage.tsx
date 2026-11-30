@@ -3,7 +3,6 @@ import { useAuth } from '../firebase/context';
 import {
   activarAccesoCuentaAdmin,
   loginViaServer,
-  loginWithGoogleViaServer,
   changePasswordViaServer,
   type AuthSessionInfo,
 } from '../services/authClientService';
@@ -41,10 +40,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [password, setPassword] = useState('');
   const [totpCode, setTotpCode] = useState('');
   const [mfaRequired, setMfaRequired] = useState(false);
-  const [pendingGoogleIdToken, setPendingGoogleIdToken] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Flujo obligatorio de actualización de credenciales para primer acceso
@@ -86,13 +83,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       setExistingCollisionPassword('');
       setCollisionEmailExistsGuidance(null);
       setPassword('');
-      setPendingGoogleIdToken(null);
       setMfaRequired(false);
       setTotpCode('');
       return;
     }
 
-    setPendingGoogleIdToken(null);
     setMfaRequired(false);
     setTotpCode('');
     await completeAuthenticatedSession(
@@ -107,44 +102,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-
-    if (pendingGoogleIdToken) {
-      if (!totpCode.trim()) {
-        setError('Introduce el código de verificación en dos pasos (TOTP).');
-        return;
-      }
-      setGoogleLoading(true);
-      try {
-        const res = await loginWithGoogleViaServer({
-          existingIdToken: pendingGoogleIdToken,
-          totpCode: totpCode.trim(),
-        });
-
-        if (res.mfaRequired && !res.success) {
-          setMfaRequired(true);
-          setError(res.error || 'Código de verificación en dos pasos incorrecto o caducado.');
-          return;
-        }
-
-        if (!res.success || !res.cuenta) {
-          setPendingGoogleIdToken(null);
-          setMfaRequired(false);
-          setTotpCode('');
-          setError(res.error || 'No se pudo completar el acceso con Google.');
-          return;
-        }
-
-        await finishLoginResponse(res);
-      } catch (err: any) {
-        setPendingGoogleIdToken(null);
-        setMfaRequired(false);
-        setTotpCode('');
-        setError(err?.message || 'Error verificando la sesión con el servidor.');
-      } finally {
-        setGoogleLoading(false);
-      }
-      return;
-    }
 
     const cleanId = identifier.trim();
     if (!cleanId || !password) {
@@ -177,49 +134,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     } finally {
       setLoading(false);
     }
-  };
-
-  const handleGoogleLogin = async () => {
-    setError(null);
-    setGoogleLoading(true);
-    try {
-      const res = await loginWithGoogleViaServer({
-        existingIdToken: pendingGoogleIdToken || undefined,
-        totpCode: pendingGoogleIdToken && totpCode.trim() ? totpCode.trim() : undefined,
-      });
-
-      if (res.mfaRequired && !res.success) {
-        setPendingGoogleIdToken(res.firebaseIdToken || pendingGoogleIdToken);
-        setMfaRequired(true);
-        setError(res.error || 'Introduce el código TOTP de verificación en dos pasos.');
-        return;
-      }
-
-      if (!res.success || !res.cuenta) {
-        setPendingGoogleIdToken(null);
-        setMfaRequired(false);
-        setTotpCode('');
-        setError(res.error || 'No se pudo completar el acceso con Google.');
-        return;
-      }
-
-      await finishLoginResponse(res);
-    } catch (err: any) {
-      setPendingGoogleIdToken(null);
-      setMfaRequired(false);
-      setTotpCode('');
-      setError(err?.message || 'Error verificando la identidad con el servidor.');
-    } finally {
-      setGoogleLoading(false);
-    }
-  };
-
-  const handleCancelGoogleMfa = async () => {
-    setError(null);
-    setPendingGoogleIdToken(null);
-    setMfaRequired(false);
-    setTotpCode('');
-    await logout();
   };
 
   const handleCompleteFirstLogin = async (e: React.FormEvent) => {
@@ -522,8 +436,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 id="login-identifier"
                 type="text"
                 autoComplete="username"
-                required={!pendingGoogleIdToken}
-                disabled={Boolean(pendingGoogleIdToken)}
+                required
                 value={identifier}
                 onChange={(e) => setIdentifier(e.target.value)}
                 placeholder="Introduce tu usuario"
@@ -545,8 +458,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 id="login-password"
                 type={showPassword ? 'text' : 'password'}
                 autoComplete="current-password"
-                required={!pendingGoogleIdToken}
-                disabled={Boolean(pendingGoogleIdToken)}
+                required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Introduce tu contraseña"
@@ -582,77 +494,18 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 placeholder="000000"
                 className="w-full rounded-xl border border-blue-300 dark:border-blue-700 bg-white dark:bg-slate-900 px-3 py-2 text-center font-mono text-base tracking-widest text-slate-900 dark:text-white"
               />
-              {pendingGoogleIdToken && (
-                <button
-                  type="button"
-                  onClick={handleCancelGoogleMfa}
-                  disabled={googleLoading}
-                  className="w-full text-[11px] font-semibold text-blue-700 dark:text-blue-300 hover:underline cursor-pointer"
-                >
-                  Cancelar verificación con Google
-                </button>
-              )}
             </div>
           )}
 
           <button
             id="btn-login-submit"
             type="submit"
-            disabled={loading || googleLoading}
+            disabled={loading}
             className="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm shadow-lg flex items-center justify-center gap-2 transition disabled:opacity-50 cursor-pointer"
           >
             <LogIn className="w-4 h-4" />
-            <span>
-              {loading || googleLoading
-                ? 'Autenticando sesión...'
-                : pendingGoogleIdToken
-                  ? 'Verificar código y acceder'
-                  : 'Iniciar Sesión'}
-            </span>
+            <span>{loading ? 'Autenticando sesión...' : 'Iniciar Sesión'}</span>
           </button>
-
-          {!pendingGoogleIdToken && (
-            <div className="space-y-2.5 pt-1">
-              <div className="relative flex items-center justify-center">
-                <div className="w-full border-t border-slate-200 dark:border-slate-800" />
-                <span className="bg-white dark:bg-slate-900 px-3 text-[11px] font-semibold text-slate-400 whitespace-nowrap">
-                  acceso provisional / recuperación administrativa
-                </span>
-                <div className="w-full border-t border-slate-200 dark:border-slate-800" />
-              </div>
-
-              <button
-                id="btn-login-google"
-                type="button"
-                onClick={handleGoogleLogin}
-                disabled={loading || googleLoading}
-                className="w-full py-2.5 px-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-750 text-slate-800 dark:text-slate-100 font-bold text-sm shadow-sm flex items-center justify-center gap-2.5 transition disabled:opacity-50 cursor-pointer"
-              >
-                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    fill="#4285F4"
-                    d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.45a5.52 5.52 0 0 1-2.39 3.62v3h3.87c2.26-2.08 3.56-5.15 3.56-8.65z"
-                  />
-                  <path
-                    fill="#34A853"
-                    d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.87-3c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.95H1.28v3.1A12 12 0 0 0 12 24z"
-                  />
-                  <path
-                    fill="#FBBC05"
-                    d="M5.28 14.29A7.2 7.2 0 0 1 4.9 12c0-.79.14-1.57.38-2.29v-3.1H1.28A12 12 0 0 0 0 12c0 1.94.46 3.77 1.28 5.39l4-3.1z"
-                  />
-                  <path
-                    fill="#EA4335"
-                    d="M12 4.76c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.61l4 3.1C6.23 6.87 8.88 4.76 12 4.76z"
-                  />
-                </svg>
-                <span>{googleLoading ? 'Verificando acceso con Google...' : 'Acceder con Google (solo recuperación ADMIN)'}</span>
-              </button>
-              <p className="text-[11px] text-center text-slate-400">
-                Los usuarios de Rol 1 y Rol 2 acceden siempre con su nombre de usuario y contraseña (no necesitan cuenta de Google).
-              </p>
-            </div>
-          )}
 
           <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2 text-center">
             <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-500">

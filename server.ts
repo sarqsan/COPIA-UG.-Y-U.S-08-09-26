@@ -2,7 +2,6 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import helmet from 'helmet';
 import cors from 'cors';
 import rateLimit from 'express-rate-limit';
-import { GoogleGenAI } from '@google/genai';
 import crypto from 'crypto';
 import dotenv from 'dotenv';
 import path from 'path';
@@ -304,10 +303,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
   const mediaJsonParser = express.json({ limit: '4mb' });
 
   app.use((req, res, next) => {
-    if (
-      req.path === '/api/matriculas/ocr-frame' ||
-      req.path === '/api/email/enviar-documento-cambio'
-    ) {
+    if (req.path === '/api/email/enviar-documento-cambio') {
       return next();
     }
     return defaultJsonParser(req, res, next);
@@ -338,31 +334,6 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         message: {
           success: false,
           error: 'Demasiados intentos de inicio de sesión desde esta dirección. Espera 15 minutos.',
-        },
-      });
-
-  const ocrLimiter = options.disableRateLimit
-    ? noopLimiter
-    : rateLimit({
-        windowMs: 15 * 60 * 1000,
-        max: 30,
-        standardHeaders: true,
-        legacyHeaders: false,
-        message: {
-          success: false,
-          error: 'Límite de solicitudes OCR alcanzado temporalmente. Espera unos minutos.',
-        },
-      });
-
-  const matriculaCheckLimiter = options.disableRateLimit
-    ? noopLimiter
-    : rateLimit({
-        windowMs: 15 * 60 * 1000,
-        max: 120,
-        standardHeaders: true,
-        legacyHeaders: false,
-        message: {
-          error: 'Límite de comprobaciones de matrícula alcanzado temporalmente. Espera unos minutos.',
         },
       });
 
@@ -4517,7 +4488,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
   /**
    * Sincroniza las proyecciones Zero-IAM de mínimo privilegio (`/directorio_operativo`,
-   * `/matriculas_indice_verificacion`, `/ausencias_us_cupos`) a partir de los datos maestros.
+   * `/ausencias_us_cupos`) a partir de los datos maestros.
    */
   app.post(
     '/api/admin/indices/sincronizar',
@@ -4543,7 +4514,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             actorUid: req.authUser!.uid,
             actorRol: req.authUser!.rol,
             outcome: 'SUCCESS',
-            detail: `Proyecciones Zero-IAM sincronizadas: directorio=${summary.directorioCount}, matriculas=${summary.matriculasCount}, cuposUS=${summary.ausenciasCuposCount}, cuentasNorm=${summary.cuentasNormalizadasCount ?? 0}, cuadrantesNorm=${summary.cuadrantesNormalizadosCount ?? 0}.`,
+            detail: `Proyecciones Zero-IAM sincronizadas: directorio=${summary.directorioCount}, cuposUS=${summary.ausenciasCuposCount}, cuentasNorm=${summary.cuentasNormalizadasCount ?? 0}, cuadrantesNorm=${summary.cuadrantesNormalizadosCount ?? 0}.`,
           },
           persistAudit
         );
@@ -4814,163 +4785,6 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           error: notFound
             ? 'Respaldo no encontrado.'
             : 'No se pudo completar la restauración del respaldo.',
-        });
-      }
-    }
-  );
-
-  // =========================================================================
-  // 7. COMPROBACIÓN PUNTUAL Y OCR DE MATRÍCULAS (SOLO ADMIN O U.S. + PROTECCIÓN DATOS + RATE LIMIT)
-  // =========================================================================
-  /**
-   * Comprobación puntual de una matrícula normalizada vía servidor.
-   * - Recibe EXCLUSIVAMENTE `{ matriculaNormalizada: string }`.
-   * - Consulta el documento en Firestore mediante Admin SDK sin exponer la colección al navegador.
-   * - Devuelve EXCLUSIVAMENTE `{ registrado: boolean }` (sin titular, departamento, marca, modelo,
-   *   color, observaciones, origen ni ningún otro campo).
-   */
-  app.post(
-    '/api/matriculas/comprobar',
-    requireAuth,
-    requireDataProtection,
-    requireUnitUSOrAdmin,
-    matriculaCheckLimiter,
-    async (req: AuthenticatedRequest, res: Response) => {
-      try {
-        const body = req.body;
-        if (!body || typeof body !== 'object' || Array.isArray(body)) {
-          return res.status(400).json({ error: 'Solicitud inválida.' });
-        }
-
-        const keys = Object.keys(body);
-        if (keys.length !== 1 || keys[0] !== 'matriculaNormalizada') {
-          return res.status(400).json({
-            error: 'La consulta admite exclusivamente el campo matriculaNormalizada.',
-          });
-        }
-
-        const raw = body.matriculaNormalizada;
-        if (typeof raw !== 'string') {
-          return res.status(400).json({ error: 'Matrícula normalizada inválida.' });
-        }
-
-        const clave = raw.trim();
-        // Debe llegar ya normalizada (solo A-Z y 0-9 en mayúsculas, sin espacios ni símbolos)
-        if (!/^[A-Z0-9]{4,16}$/.test(clave)) {
-          return res.status(400).json({ error: 'Formato de matrícula normalizada inválido.' });
-        }
-
-        const registrado = await store.isMatriculaRegistrada(clave);
-        return res.status(200).json({ registrado: Boolean(registrado) });
-      } catch (err: any) {
-        console.error('[Matriculas Comprobar] Error controlado:', err?.message || err);
-        return res.status(500).json({ error: 'No se pudo comprobar la matrícula en este momento.' });
-      }
-    }
-  );
-
-  app.post(
-    '/api/matriculas/ocr-frame',
-    mediaJsonParser,
-    requireAuth,
-    requireDataProtection,
-    requireUnitUSOrAdmin,
-    ocrLimiter,
-    async (req: AuthenticatedRequest, res: Response) => {
-      try {
-        const { imageBase64, mimeType = 'image/jpeg' } = req.body || {};
-        if (!imageBase64 || typeof imageBase64 !== 'string') {
-          return res.status(400).json({
-            success: false,
-            error: 'Imagen inválida o vacía.',
-            candidates: [],
-          });
-        }
-
-        const allowedMimes = new Set(['image/jpeg', 'image/png', 'image/webp']);
-        if (!allowedMimes.has(String(mimeType))) {
-          return res.status(400).json({
-            success: false,
-            error: 'Tipo de imagen no permitido. Usa image/jpeg, image/png o image/webp.',
-            candidates: [],
-          });
-        }
-
-        const apiKey = process.env.GEMINI_API_KEY;
-        if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-          return res.status(503).json({
-            success: false,
-            candidates: [],
-            rawText: '',
-            engine: 'none',
-            error: 'Servicio OCR en la nube no configurado en el servidor.',
-          });
-        }
-
-        const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z]+;base64,/, '');
-        if (!/^[A-Za-z0-9+/=]+$/.test(cleanBase64) || cleanBase64.length > 4_000_000) {
-          return res.status(400).json({
-            success: false,
-            error: 'Contenido base64 inválido o demasiado grande.',
-            candidates: [],
-          });
-        }
-
-        const ai = new GoogleGenAI({ apiKey });
-        const prompt = `Eres un sistema ANPR/LPR de lectura de matrículas de vehículos españoles y europeos en España.
-Analiza la imagen de la cámara y extrae ÚNICAMENTE la matrícula del vehículo visible.
-Reglas:
-1. Prioriza formato español moderno: 4 dígitos + 3 letras consonantes (ej. 1234BCD).
-2. También admite formatos españoles antiguos (ej. A1234BC, M1234AB), ciclomotores o europeos.
-3. No devuelvas letras de país (E) ni textos publicitarios del portamatrículas.
-4. Devuelve EXCLUSIVAMENTE JSON válido: {"candidates": ["1234BCD"], "rawText": "1234 BCD", "confidence": 0.95}. Si no hay matrícula legible, devuelve {"candidates": [], "rawText": "", "confidence": 0}.`;
-
-        const response = await ai.models.generateContent({
-          model: 'gemini-2.5-flash',
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                { text: prompt },
-                { inlineData: { mimeType: String(mimeType), data: cleanBase64 } },
-              ],
-            },
-          ],
-          config: { temperature: 0.0, responseMimeType: 'application/json' },
-        });
-
-        const text = response.text || '{}';
-        const parsed = JSON.parse(text);
-
-        recordSecurityAudit(
-          req,
-          {
-            event: 'OCR_MATRICULA_EJECUTADO',
-            outcome: 'SUCCESS',
-            detail: 'Lectura OCR de matrícula procesada para usuario autorizado (U.S. / ADMIN).',
-          },
-          persistAudit
-        );
-
-        const parsedCandidates = Array.isArray(parsed.candidates) ? parsed.candidates : [];
-        const parsedRawText = typeof parsed.rawText === 'string' ? parsed.rawText : '';
-
-        return res.status(200).json({
-          success: true,
-          candidates: parsedCandidates,
-          rawText: parsedRawText,
-          texto: parsedRawText || parsedCandidates[0] || '',
-          confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0,
-          engine: 'gemini-vision',
-        });
-      } catch (err: any) {
-        console.error('[OCR Matriculas] Error controlado:', err?.message || err);
-        return res.status(502).json({
-          success: false,
-          candidates: [],
-          rawText: '',
-          engine: 'error',
-          error: 'No se pudo procesar el fotograma en este momento.',
         });
       }
     }

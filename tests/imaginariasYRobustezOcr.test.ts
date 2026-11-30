@@ -1,7 +1,7 @@
 /**
  * Test Suite de Validación Rigurosa:
  * BLOQUE A — Intercambio y Permuta de Imaginarias (UG / US)
- * BLOQUE B — Estabilización y Robustez Óptica del Reconocimiento de Matrículas (OCR)
+ * (El antiguo Bloque B de OCR/Matrículas fue retirado definitivamente del sistema.)
  */
 
 import {
@@ -11,14 +11,6 @@ import {
   crearSolicitudCambio,
 } from '../src/services/cambiosService';
 import { aplicarCambioServiciosAutorizado } from '../src/services/cuadranteService';
-import {
-  normalizarMatriculaEntradaCamara,
-  generarVariantesReparacionSintacticaOCR,
-} from '../src/services/matriculas/matriculaNormalizerService';
-import {
-  evaluarEstadoAutorizacion,
-  consultarAutorizacionMatricula,
-} from '../src/services/matriculas/matriculaScannerService';
 import { Persona, ServicioDia } from '../src/types';
 
 let totalTests = 0;
@@ -305,52 +297,6 @@ async function runTests() {
   });
 
   assert(appResult.success === true, 'aplicarCambioServiciosAutorizado ejecuta con éxito la permuta de imaginarias');
-
-  // =========================================================================
-  // BLOQUE B: ROBUSTEZ Y ESTABILIZACIÓN DEL OCR (MATRÍCULAS)
-  // =========================================================================
-  console.log('\n--- BLOQUE B.1: Estabilización de Confusiones Ópticas en Placas Españolas ---');
-
-  // Test B.1: Confusión de dígito en la sección numérica DGT ('150B GSZ' donde 8 se lee B)
-  const repB = generarVariantesReparacionSintacticaOCR('150B GSZ');
-  assert(repB.includes('1508GSZ'), 'Auto-repara "150B GSZ" (B en posición numérica) a "1508GSZ"');
-
-  const normB = normalizarMatriculaEntradaCamara('150B GSZ');
-  assert(normB.matriculaNormalizada === '1508GSZ', 'normalizarMatriculaEntradaCamara("150B GSZ") resuelve canónica 1508GSZ');
-  assert(normB.estadoValidacion === 'VALIDA', '"150B GSZ" es clasificada como VALIDA tras reparación sintáctica');
-
-  // Test B.2: Confusión de letra en la sección de consonantes DGT ('1508 G5Z' donde S se lee 5)
-  const rep5 = generarVariantesReparacionSintacticaOCR('1508 G5Z');
-  assert(rep5.includes('1508GSZ'), 'Auto-repara "1508 G5Z" (5 en sección consonantes) a "1508GSZ"');
-
-  const norm5 = normalizarMatriculaEntradaCamara('1508 G5Z');
-  assert(norm5.matriculaNormalizada === '1508GSZ', 'normalizarMatriculaEntradaCamara("1508 G5Z") resuelve canónica 1508GSZ');
-
-  // Test B.3: Confusión de letra O por número 0 al inicio ('O508 GSZ')
-  const repO = generarVariantesReparacionSintacticaOCR('O508 GSZ');
-  assert(repO.includes('0508GSZ'), 'Auto-repara "O508 GSZ" (O en primera posición) a "0508GSZ"');
-
-  const normO = normalizarMatriculaEntradaCamara('O508 GSZ');
-  assert(normO.matriculaNormalizada === '0508GSZ', 'normalizarMatriculaEntradaCamara("O508 GSZ") resuelve canónica 0508GSZ');
-
-  // Test B.4: Confusión con Eurobanda pegada y carácter distorsionado ('E150BGSZ')
-  const repEuroDist = generarVariantesReparacionSintacticaOCR('E150BGSZ');
-  assert(repEuroDist.includes('1508GSZ'), 'Auto-repara "E150BGSZ" con eurobanda y B a "1508GSZ"');
-
-  const normEuroDist = normalizarMatriculaEntradaCamara('E150BGSZ');
-  assert(normEuroDist.matriculaNormalizada === '1508GSZ', 'normalizarMatriculaEntradaCamara("E150BGSZ") normaliza a 1508GSZ');
-
-  // Test B.5: Semáforo y verificación O(1) con claves alternativas
-  console.log('\n--- BLOQUE B.2: Verificación de Autorización Determinista ---');
-
-  const resAutorizadaDirecta = evaluarEstadoAutorizacion({ activo: true });
-  assert(resAutorizadaDirecta === 'REGISTRADO', 'Documento activo===true devuelve estrictamente REGISTRADO');
-
-  const resInactiva = evaluarEstadoAutorizacion({ activo: false });
-  assert(resInactiva === 'NO_REGISTRADO', 'Documento activo===false devuelve estrictamente NO_REGISTRADO');
-
-  const resNoExiste = evaluarEstadoAutorizacion(null);
-  assert(resNoExiste === 'NO_REGISTRADO', 'Documento inexistente (null) devuelve NO_REGISTRADO');
 
   console.log('\n============================================================');
   console.log(`📊 RESUMEN: ${passedTests} superados de ${totalTests} tests (${failedTests} fallos)`);

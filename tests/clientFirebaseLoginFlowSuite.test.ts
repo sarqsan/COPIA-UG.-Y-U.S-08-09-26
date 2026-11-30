@@ -595,6 +595,12 @@ async function run() {
       });
       assert.equal(rUsAdmin.status, 403);
 
+      const rUsAus = await fetch(`${apiBase}/api/ausencias-us/resumen-operativo`, {
+        headers: { Authorization: `Bearer ${usToken}` },
+      });
+      assert.equal(rUsAus.status, 200);
+
+      // Endpoints de matrículas retirados -> HTTP 404
       const rUsMat = await fetch(`${apiBase}/api/matriculas/comprobar`, {
         method: 'POST',
         headers: {
@@ -603,8 +609,7 @@ async function run() {
         },
         body: JSON.stringify({ matriculaNormalizada: '4321BCD' }),
       });
-      assert.equal(rUsMat.status, 200);
-      assert.deepEqual(await rUsMat.json(), { registrado: true });
+      assert.equal(rUsMat.status, 404);
     });
 
     // ---------------------------------------------------------------------
@@ -1329,9 +1334,9 @@ async function run() {
         path.resolve(process.cwd(), 'src/firebase/context.tsx'),
         'utf8'
       );
-      assert.ok(loginPageSrc.includes('btn-login-google'), 'LoginPage debe incluir el botón de acceso Google');
+      assert.equal(loginPageSrc.includes('btn-login-google'), false, 'LoginPage NO debe incluir botón visible de acceso Google');
       assert.ok(loginPageSrc.includes('btn-login-submit'), 'LoginPage debe conservar el formulario usuario y contraseña');
-      assert.ok(loginPageSrc.includes('loginWithGoogleViaServer'), 'LoginPage debe pasar el acceso Google por loginWithGoogleViaServer');
+      assert.equal(loginPageSrc.includes('loginWithGoogleViaServer'), false, 'LoginPage NO debe exponer handler público de Google');
       assert.equal(/linkWithCredential|updateEmail|verifyBeforeUpdateEmail/.test(loginPageSrc), false);
       assert.equal(/linkWithCredential|updateEmail|verifyBeforeUpdateEmail/.test(authClientSrc), false);
       assert.equal(/linkWithCredential|updateEmail|verifyBeforeUpdateEmail/.test(authContextSrc), false);

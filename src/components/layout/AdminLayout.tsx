@@ -63,7 +63,6 @@ import { ConfiguracionPage } from '../../pages/ConfiguracionPage';
 import { ProximamentePage } from '../../pages/ProximamentePage';
 import { DocumentosCambioSection } from '../cambios/DocumentosCambioSection';
 import { PatrullasModule } from '../patrullas/PatrullasModule';
-import { MatriculasModuleView } from '../matriculas/MatriculasModuleView';
 import { RespaldosModuleView } from '../backups/RespaldosModuleView';
 import { asegurarBackupDiario } from '../../services/backupRestoreService';
 import { AvisoProgramadoCuadrantesModal } from '../configuracion/AvisoProgramadoCuadrantesModal';
@@ -520,10 +519,6 @@ export const AdminLayout: React.FC = () => {
                     tipoServicio={grupoActiva}
                     onRefreshPersonal={fetchAllData}
                   />
-                )}
-
-                {activeTab === 'matriculas' && (
-                  <MatriculasModuleView />
                 )}
 
                 {activeTab === 'patrullas' && (

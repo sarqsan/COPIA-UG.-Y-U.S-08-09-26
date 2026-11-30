@@ -691,7 +691,6 @@ async function run() {
         const syncBody = await rSync.json();
         assert.equal(syncBody.success, true);
         assert.equal(syncBody.directorioCount, 4);
-        assert.equal(syncBody.matriculasCount, 1);
         assert.equal(syncBody.ausenciasCuposCount, 1);
         assert.equal(syncBody.cuentasNormalizadasCount, 4);
         assert.equal(syncBody.cuadrantesNormalizadosCount, 2);
@@ -836,7 +835,7 @@ async function run() {
         });
         assert.equal(rUsAccept.status, 201);
 
-        // 5) Operativa U.S. verificada: matrícula y cupo ausencias U.S.
+        // 5) Operativa U.S. verificada: cupo ausencias U.S. (y matrículas retiradas -> 404)
         const rMatUs = await fetch(`${apiBase}/api/matriculas/comprobar`, {
           method: 'POST',
           headers: {
@@ -845,8 +844,7 @@ async function run() {
           },
           body: JSON.stringify({ matriculaNormalizada: '5544KLM' }),
         });
-        assert.equal(rMatUs.status, 200);
-        assert.deepEqual(await rMatUs.json(), { registrado: true });
+        assert.equal(rMatUs.status, 404);
 
         const rAusUs = await fetch(`${apiBase}/api/ausencias-us/resumen-operativo`, {
           headers: { Authorization: `Bearer ${usToken}` },
@@ -884,7 +882,7 @@ async function run() {
           });
           assert.equal(rUgAccept.status, 201);
 
-          // U.G. bloqueado 403 en endpoints exclusivos de U.S.
+          // U.G. bloqueado 403 en endpoints exclusivos de U.S. (y matrículas retiradas -> 404)
           const rUgMat = await fetch(`${apiBase}/api/matriculas/comprobar`, {
             method: 'POST',
             headers: {
@@ -893,7 +891,7 @@ async function run() {
             },
             body: JSON.stringify({ matriculaNormalizada: '5544KLM' }),
           });
-          assert.equal(rUgMat.status, 403);
+          assert.equal(rUgMat.status, 404);
 
           const rUgAusUs = await fetch(`${apiBase}/api/ausencias-us/resumen-operativo`, {
             headers: { Authorization: `Bearer ${ugToken}` },

@@ -1514,7 +1514,6 @@ export async function registerWebPushSubscriptionViaServer(
 export async function sincronizarIndicesZeroIamAdmin(): Promise<{
   success: boolean;
   directorioCount?: number;
-  matriculasCount?: number;
   ausenciasCuposCount?: number;
   error?: string;
 }> {
@@ -1533,7 +1532,6 @@ export async function sincronizarIndicesZeroIamAdmin(): Promise<{
     return {
       success: true,
       directorioCount: data.directorioCount,
-      matriculasCount: data.matriculasCount,
       ausenciasCuposCount: data.ausenciasCuposCount,
     };
   } catch {

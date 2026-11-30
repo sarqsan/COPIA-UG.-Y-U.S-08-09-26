@@ -568,19 +568,16 @@ async function run() {
     // ------------------------------------------------------------------
     // PRUEBA 8: Aislamiento operativo U.G. vs U.S. intacto tras cambio de alias
     // ------------------------------------------------------------------
-    await test('AL-07 Aislamiento operativo U.G. vs U.S. intacto tras cambiar alias (U.G.->403 en OCR, U.S. permitido)', async () => {
-      const ugOcr = await req(baseUrl, 'POST', '/api/matriculas/ocr-frame', {
+    await test('AL-07 Aislamiento operativo U.G. vs U.S. intacto tras cambiar alias (U.G.->403 en ruta U.S., U.S. permitido)', async () => {
+      const ugUsOnly = await req(baseUrl, 'GET', '/api/ausencias-us/resumen-operativo', {
         headers: { Authorization: `Bearer ${ugToken}` },
-        body: { imageBase64: 'abc' },
       });
-      assert.equal(ugOcr.status, 403, 'U.G. sigue bloqueado en OCR de matrículas tras cambiar alias');
+      assert.equal(ugUsOnly.status, 403, 'U.G. sigue bloqueado en rutas exclusivas U.S. tras cambiar alias');
 
-      const usOcr = await req(baseUrl, 'POST', '/api/matriculas/ocr-frame', {
+      const usAllowed = await req(baseUrl, 'GET', '/api/ausencias-us/resumen-operativo', {
         headers: { Authorization: `Bearer ${usToken}` },
-        body: { imageBase64: 'abc' },
       });
-      assert.notEqual(usOcr.status, 403);
-      assert.notEqual(usOcr.status, 451);
+      assert.equal(usAllowed.status, 200);
     });
 
     // ------------------------------------------------------------------

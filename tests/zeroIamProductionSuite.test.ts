@@ -901,17 +901,14 @@ async function runSuite() {
         });
 
         // -------------------------------------------------------------------
-        // Z-05: Aviso v4, flujo alias, proyecciones mínimas, matrículas y OCR
+        // Z-05: Aviso v4, flujo alias, proyecciones mínimas y retirada de matrículas/OCR
         // -------------------------------------------------------------------
-        await test('Z-05: Aviso v4 inmutable, flujo alias con revisión ADMIN, proyecciones mínimas, matrículas y control de unidad OCR', async () => {
+        await test('Z-05: Aviso v4 inmutable, flujo alias con revisión ADMIN, proyecciones mínimas y endpoints de matrículas/OCR retirados (404)', async () => {
           // Usuario heredado bloqueado con 451 hasta aceptar Aviso v4
-          const rBlocked451 = await fetch(`${apiBase}/api/matriculas/comprobar`, {
-            method: 'POST',
+          const rBlocked451 = await fetch(`${apiBase}/api/ausencias-us/resumen-operativo`, {
             headers: {
               Authorization: `Bearer ${legacyFbToken}`,
-              'Content-Type': 'application/json',
             },
-            body: JSON.stringify({ matricula: '1234ABC' }),
           });
           assert.equal(rBlocked451.status, 451);
 
@@ -935,7 +932,7 @@ async function runSuite() {
             'El textoSha256 guardado debe coincidir exactamente con el hash fijado en firestore.rules'
           );
 
-          // ADMIN sincroniza proyecciones Zero-IAM (/directorio_operativo, /matriculas_indice_verificacion, /ausencias_us_cupos)
+          // ADMIN sincroniza proyecciones Zero-IAM (/directorio_operativo, /ausencias_us_cupos)
           const rSync = await fetch(`${apiBase}/api/admin/indices/sincronizar`, {
             method: 'POST',
             headers: { Authorization: `Bearer ${adminToken}` },
@@ -943,7 +940,6 @@ async function runSuite() {
           assert.equal(rSync.status, 200);
           const syncBody = await rSync.json();
           assert.equal(syncBody.directorioCount, 3);
-          assert.equal(syncBody.matriculasCount, 1);
           assert.equal(syncBody.ausenciasCuposCount, 1);
 
           // Verificar que /directorio_operativo NO contiene teléfonos ni emails ni nombres confidenciales
@@ -961,7 +957,7 @@ async function runSuite() {
           assert.ok(dirBody.personas.every((p: any) => p.tipoServicio === 'US'));
           assert.ok(dirBody.personas.every((p: any) => !p.telefono));
 
-          // Resumen ausencias U.S.: cupo de tercero sin motivo ni nombre real
+          // Resumen ausencias U.S.: cupo de tercero sin motivo ni nombre real; U.G. bloqueado 403
           const rAus = await fetch(`${apiBase}/api/ausencias-us/resumen-operativo`, {
             headers: { Authorization: `Bearer ${legacyFbToken}` },
           });
@@ -971,8 +967,13 @@ async function runSuite() {
           assert.equal(ausBody.solicitudes[0].motivo, undefined);
           assert.ok(!JSON.stringify(ausBody).includes('Motivo confidencial personal'));
 
-          // Matrículas: U.S. comprueba { registrado: true/false } por índice hash; U.G. bloqueado 403
-          const rMatOk = await fetch(`${apiBase}/api/matriculas/comprobar`, {
+          const rAusUg = await fetch(`${apiBase}/api/ausencias-us/resumen-operativo`, {
+            headers: { Authorization: `Bearer ${ugToken}` },
+          });
+          assert.equal(rAusUg.status, 403);
+
+          // Matrículas y OCR eliminados definitivamente -> HTTP 404 para todos los roles/unidades
+          const rMatRemoved = await fetch(`${apiBase}/api/matriculas/comprobar`, {
             method: 'POST',
             headers: {
               Authorization: `Bearer ${legacyFbToken}`,
@@ -980,41 +981,17 @@ async function runSuite() {
             },
             body: JSON.stringify({ matriculaNormalizada: '1234ABC' }),
           });
-          assert.equal(rMatOk.status, 200);
-          const matOkBody = await rMatOk.json();
-          assert.deepEqual(Object.keys(matOkBody), ['registrado']);
-          assert.equal(matOkBody.registrado, true);
+          assert.equal(rMatRemoved.status, 404);
 
-          const rMatNo = await fetch(`${apiBase}/api/matriculas/comprobar`, {
+          const rOcrRemoved = await fetch(`${apiBase}/api/matriculas/ocr-frame`, {
             method: 'POST',
             headers: {
               Authorization: `Bearer ${legacyFbToken}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ matriculaNormalizada: '9999ZZZ' }),
-          });
-          assert.equal(rMatNo.status, 200);
-          assert.equal((await rMatNo.json()).registrado, false);
-
-          const rMatUg = await fetch(`${apiBase}/api/matriculas/comprobar`, {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${ugToken}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ matriculaNormalizada: '1234ABC' }),
-          });
-          assert.equal(rMatUg.status, 403);
-
-          const rOcrUg = await fetch(`${apiBase}/api/matriculas/ocr-frame`, {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${ugToken}`,
               'Content-Type': 'application/json',
             },
             body: JSON.stringify({ imageBase64: 'data:image/jpeg;base64,/9j/4AAQ' }),
           });
-          assert.equal(rOcrUg.status, 403);
+          assert.equal(rOcrRemoved.status, 404);
 
           // Flujo de alias: propuesta en PENDIENTE_REVISION -> aprobación solo por ADMIN
           const rProp = await fetch(`${apiBase}/api/perfil/alias/propuesta`, {
@@ -1514,7 +1491,7 @@ async function runSuite() {
             assert.ok(dirUgBody.personas.every((p: any) => p.tipoServicio === 'GUARDIA'));
             assert.ok(dirUgBody.personas.every((p: any) => !p.telefono));
 
-            // U.G. bloqueado en endpoints exclusivos U.S. (matrículas y resumen ausencias U.S.)
+            // U.G. bloqueado en endpoints exclusivos U.S. (resumen ausencias U.S.) y matrículas retiradas (404)
             const rUgMat = await fetch(`${apiBase}/api/matriculas/comprobar`, {
               method: 'POST',
               headers: {
@@ -1523,7 +1500,7 @@ async function runSuite() {
               },
               body: JSON.stringify({ matriculaNormalizada: '1234BCD' }),
             });
-            assert.equal(rUgMat.status, 403);
+            assert.equal(rUgMat.status, 404);
 
             const rUgAusUs = await fetch(`${apiBase}/api/ausencias-us/resumen-operativo`, {
               headers: { Authorization: `Bearer ${ugRol2Token}` },

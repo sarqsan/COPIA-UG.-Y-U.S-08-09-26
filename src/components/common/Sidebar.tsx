@@ -13,7 +13,6 @@ import {
   ListOrdered,
   CalendarPlus,
   FileCheck,
-  Car,
   Database,
   Tag,
 } from 'lucide-react';
@@ -21,7 +20,6 @@ import {
 export type AdminTab =
   | 'inicio'
   | 'cuadrantes'
-  | 'matriculas'
   | 'patrullas'
   | 'documentos'
   | 'personal'
@@ -58,12 +56,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'Cuadrante Maestro',
       icon: CalendarDays,
       desc: 'Generación, simulación y 24h',
-    },
-    {
-      id: 'matriculas',
-      label: 'Matrículas & OCR',
-      icon: Car,
-      desc: 'Base de datos U.S. • Control de accesos',
     },
     {
       id: 'patrullas',

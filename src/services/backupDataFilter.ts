@@ -15,7 +15,6 @@ import { Patrulla } from '../types/patrullaTypes';
 export const COLECCIONES_ESTRICTAMENTE_INMUTABLES = [
   'auditLogs',
   'patrullas_audit',
-  'matriculas_auditoria',
   'envios_email_cambios',
   'respaldos_sistema',
   'cuentas',

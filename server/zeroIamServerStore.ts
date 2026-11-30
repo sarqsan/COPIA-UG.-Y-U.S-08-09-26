@@ -107,16 +107,6 @@ export class ZeroIamRulesTransitionPendingError extends Error {
   }
 }
 
-export const PLATE_VERIFICATION_INDEX_PREFIX = 'UG_US_PLATE_INDEX_V1:';
-
-export function computePlateVerificationIndexId(matriculaNormalizada: string): string {
-  const clean = String(matriculaNormalizada || '').trim().toUpperCase();
-  return crypto
-    .createHash('sha256')
-    .update(`${PLATE_VERIFICATION_INDEX_PREFIX}${clean}`, 'utf8')
-    .digest('hex');
-}
-
 function hashKeyShort(key: string): string {
   return crypto.createHash('sha256').update(key, 'utf8').digest('hex').slice(0, 40);
 }
@@ -1639,29 +1629,6 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
       return merged;
     },
 
-    async isMatriculaRegistrada(matriculaNormalizada: string) {
-      const ctx = requireAuthCtx();
-      if (ctx.rol === 'ADMIN') {
-        const direct = await rest.getDocument(
-          `matriculas_autorizadas/${matriculaNormalizada}`,
-          ctx.firebaseIdToken
-        );
-        if (direct.exists) {
-          return direct.data?.activo === true;
-        }
-      }
-
-      // Consulta puntual al índice hasheado (/matriculas_indice_verificacion/{sha256})
-      // donde `allow list: if false` impide volcado y solo existe `{ activo: boolean }`
-      const indexId = computePlateVerificationIndexId(matriculaNormalizada);
-      const indexed = await rest.getDocument(
-        `matriculas_indice_verificacion/${indexId}`,
-        ctx.firebaseIdToken
-      );
-      if (!indexed.exists) return false;
-      return indexed.data?.activo === true;
-    },
-
     // Registro de suscripción Web Push VAPID cifrada AES-256-GCM en /push_buzones/{uid}
     async registerWebPushSubscription(params) {
       const ctx = requireAuthCtx();
@@ -1895,14 +1862,12 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
       const ctx = requireAuthCtx();
       const idToken = ctx.firebaseIdToken;
 
-      const [personasDocs, matriculasDocs, ausenciasDocs, cuentasDocs, cuadrantesDocs] =
-        await Promise.all([
-          rest.listCollection('personas', idToken),
-          rest.listCollection('matriculas_autorizadas', idToken),
-          rest.listCollection('ausencias_us', idToken),
-          rest.listCollection('cuentas', idToken),
-          rest.listCollection('cuadrantes', idToken),
-        ]);
+      const [personasDocs, ausenciasDocs, cuentasDocs, cuadrantesDocs] = await Promise.all([
+        rest.listCollection('personas', idToken),
+        rest.listCollection('ausencias_us', idToken),
+        rest.listCollection('cuentas', idToken),
+        rest.listCollection('cuadrantes', idToken),
+      ]);
 
       const personaUnitById = new Map<string, 'GUARDIA' | 'US'>();
       const ops: FirestoreRestWriteOp[] = [];
@@ -1915,19 +1880,6 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
           type: 'set',
           docPath: `directorio_operativo/${persona.id}`,
           data: buildDirectorioOperativoDoc(persona),
-        });
-      }
-
-      for (const m of matriculasDocs) {
-        const plate = String(m.data.matriculaNormalizada || m.id).trim().toUpperCase();
-        if (!plate) continue;
-        ops.push({
-          type: 'set',
-          docPath: `matriculas_indice_verificacion/${computePlateVerificationIndexId(plate)}`,
-          data: {
-            activo: m.data.activo === true,
-            actualizadoEn: new Date().toISOString(),
-          },
         });
       }
 
@@ -1981,7 +1933,6 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
 
       return {
         directorioCount: personasDocs.length,
-        matriculasCount: matriculasDocs.length,
         ausenciasCuposCount: ausenciasDocs.length,
         cuentasNormalizadasCount,
         cuadrantesNormalizadosCount,

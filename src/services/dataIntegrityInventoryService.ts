@@ -39,8 +39,6 @@ export const ALL_SYSTEM_COLLECTIONS = [
   'patrullas',
   'patrullas_config',
   'patrullas_audit',
-  'matriculas_autorizadas',
-  'matriculas_auditoria',
   'ciclos',
 ] as const;
 
@@ -318,7 +316,6 @@ export async function comparePrePostDatasets(
       'documentos_cambio_firmados',
       'auditLogs',
       'patrullas_audit',
-      'matriculas_auditoria',
       'envios_email_cambios',
     ]
   );

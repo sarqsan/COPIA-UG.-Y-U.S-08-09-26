@@ -77,7 +77,6 @@ async function runVisibilitySecurityTests() {
   const adminTabKeys = [
     'inicio',
     'cuadrantes',
-    'matriculas',
     'patrullas',
     'documentos',
     'personal',
