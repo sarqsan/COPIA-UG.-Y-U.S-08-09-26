@@ -91,16 +91,15 @@ test('T-02 Cero términos militares, policiales o rangos en código fuente, regl
   assert.deepEqual(hits, [], `Encontrados términos prohibidos:\n${hits.join('\n')}`);
 });
 
-test('T-03 Cero referencias a plantilla_us_seguridad_12h.xlsx ni ejemplos PGC/CNP en UI', () => {
+test('T-03 Cero referencias a plantilla_us_seguridad_12h.xlsx ni módulo de matrículas retirado', () => {
   const excelSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/services/excelService.ts'), 'utf8');
   assert.ok(!excelSrc.includes('plantilla_us_seguridad_12h.xlsx'));
   assert.ok(excelSrc.includes('plantilla_us_12h.xlsx'));
-
-  const matViewSrc = fs.readFileSync(
-    path.join(REPO_ROOT, 'src/components/matriculas/MatriculasModuleView.tsx'),
-    'utf8'
+  assert.equal(
+    fs.existsSync(path.join(REPO_ROOT, 'src/components/matriculas/MatriculasModuleView.tsx')),
+    false,
+    'El módulo de matrículas ha sido eliminado del repositorio'
   );
-  assert.ok(!/\b(PGC|CNP)\b/.test(matViewSrc), 'La UI de matrículas no debe mostrar ejemplos PGC/CNP');
 });
 
 test('P-01 Eliminadas las 4 imágenes con PII en public/assets/aistudio/ y 0 capturas en public/', () => {

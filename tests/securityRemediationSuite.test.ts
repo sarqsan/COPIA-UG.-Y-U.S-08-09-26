@@ -514,13 +514,17 @@ async function runSuite() {
 
     await test('R-04.3 Todos los endpoints sensibles rechazan peticiones sin autenticar (HTTP 401)', async () => {
       for (const ep of [
-        '/api/matriculas/ocr-frame',
         '/api/email/enviar-documento-cambio',
         '/api/push/send',
         '/api/documentos/sellar',
       ]) {
         const res = await httpRequest(baseUrl, 'POST', ep, { body: {} });
         assert.equal(res.status, 401, `${ep} debe devolver 401 sin token`);
+      }
+      // Endpoints de matrículas/OCR eliminados definitivamente (HTTP 404)
+      for (const removedEp of ['/api/matriculas/ocr-frame', '/api/matriculas/comprobar']) {
+        const res = await httpRequest(baseUrl, 'POST', removedEp, { body: {} });
+        assert.equal(res.status, 404, `${removedEp} debe responder 404 tras su retirada`);
       }
     });
 
@@ -923,11 +927,10 @@ async function runSuite() {
       assert.ok(!src.includes('rol === undefined'), 'No debe existir bypass de administrador por rol === undefined');
     });
 
-    await test('R-15.3 Servicios cliente de correo, push y OCR adjuntan buildAuthenticatedHeaders()', () => {
+    await test('R-15.3 Servicios cliente de correo y push adjuntan buildAuthenticatedHeaders()', () => {
       for (const rel of [
         'src/services/emailCambioEnvioService.ts',
         'src/services/pushNotificationService.ts',
-        'src/services/matriculas/matriculaScannerService.ts',
       ]) {
         const src = readRepoFile(rel);
         assert.ok(src.includes('buildAuthenticatedHeaders'), `${rel} debe usar buildAuthenticatedHeaders`);
@@ -966,8 +969,8 @@ async function runSuite() {
       assert.equal(await verifyPassword('Otra!Clave#2026', salt, pbk), false);
     });
 
-    await test('Extra: Inventario de integridad cubre exactamente las 23 colecciones críticas de Firestore (incl. imaginarias_activadas_us)', () => {
-      assert.equal(ALL_SYSTEM_COLLECTIONS.length, 23);
+    await test('Extra: Inventario de integridad cubre exactamente las 21 colecciones críticas activas de Firestore (incl. imaginarias_activadas_us)', () => {
+      assert.equal(ALL_SYSTEM_COLLECTIONS.length, 21);
       assert.ok(ALL_SYSTEM_COLLECTIONS.includes('imaginarias_activadas_us'));
       assert.ok(ALL_SYSTEM_COLLECTIONS.includes('compensacion_imaginarias_us'));
       assert.ok(ALL_SYSTEM_COLLECTIONS.includes('documentos_cambios_firmados'));

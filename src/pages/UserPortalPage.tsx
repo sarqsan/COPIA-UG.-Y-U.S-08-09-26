@@ -75,9 +75,7 @@ import {
   Shield,
   Palmtree,
   FileSpreadsheet,
-  Camera,
 } from 'lucide-react';
-import { MatriculaScannerModal } from '../components/matriculas/MatriculaScannerModal';
 import {
   getRolUG,
   getApellidoUG,
@@ -129,9 +127,6 @@ export const UserPortalPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'proximos' | 'imaginarias' | 'solicitudes' | 'documentos' | 'bajas' | 'calendario' | 'cuadranteGeneral' | 'ausenciasUS' | 'patrullas'>('proximos');
   const [misPatrullas, setMisPatrullas] = useState<Patrulla[]>([]);
   const [todasLasPatrullas, setTodasLasPatrullas] = useState<Patrulla[]>([]);
-
-  // Scanner de matrículas para control de acceso móvil (U.S.)
-  const [isMatriculaScannerOpen, setIsMatriculaScannerOpen] = useState(false);
 
   // Modales
   const [isCambioModalOpen, setIsCambioModalOpen] = useState(false);
@@ -329,11 +324,7 @@ export const UserPortalPage: React.FC = () => {
     const handleFcmMessage = (event: MessageEvent) => {
       if (event.data && event.data.type === 'FCM_NAVIGATE') {
         const targetTab = event.data.linkTab;
-        if (targetTab === 'matriculas') {
-          if (userTipoServicio === 'US') {
-            setIsMatriculaScannerOpen(true);
-          }
-        } else if (targetTab && ['proximos', 'imaginarias', 'solicitudes', 'documentos', 'bajas', 'calendario', 'cuadranteGeneral', 'ausenciasUS', 'patrullas'].includes(targetTab)) {
+        if (targetTab && ['proximos', 'imaginarias', 'solicitudes', 'documentos', 'bajas', 'calendario', 'cuadranteGeneral', 'ausenciasUS', 'patrullas'].includes(targetTab)) {
           setActiveTab(targetTab as any);
         } else if (targetTab === 'cuadrantes') {
           setActiveTab('calendario');
@@ -348,14 +339,7 @@ export const UserPortalPage: React.FC = () => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const urlTab = params.get('tab');
-      if (urlTab === 'matriculas') {
-        if (userTipoServicio === 'US') {
-          setIsMatriculaScannerOpen(true);
-        } else {
-          // Bloqueo estricto para UG: Redirigir a 'proximos'
-          setActiveTab('proximos');
-        }
-      } else if (urlTab) {
+      if (urlTab) {
         if (['proximos', 'imaginarias', 'solicitudes', 'documentos', 'bajas', 'calendario', 'cuadranteGeneral', 'ausenciasUS', 'patrullas'].includes(urlTab)) {
           setActiveTab(urlTab as any);
         } else if (urlTab === 'cuadrantes') {
@@ -1257,20 +1241,6 @@ export const UserPortalPage: React.FC = () => {
             <span className="text-xs font-bold text-slate-900 dark:text-white">Ver cuadrante general</span>
             <span className="text-[10px] text-slate-400">Excel completo ({userTipoServicio === 'US' ? 'U.S.' : 'U.G.'})</span>
           </button>
-
-          {userTipoServicio === 'US' && (
-            <button
-              id="btn-portal-quick-scanner"
-              onClick={() => setIsMatriculaScannerOpen(true)}
-              className="flex flex-col items-center justify-center p-4 rounded-2xl bg-emerald-50 border border-emerald-300 dark:bg-emerald-950/40 dark:border-emerald-800 shadow-2xs hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition text-center gap-1.5 cursor-pointer col-span-2 sm:col-span-1"
-            >
-              <div className="p-2.5 bg-emerald-600 text-white rounded-xl shadow-xs">
-                <Camera className="w-5 h-5" />
-              </div>
-              <span className="text-xs font-black text-emerald-800 dark:text-emerald-300">Consultar Matrícula</span>
-              <span className="text-[10px] text-emerald-600 dark:text-emerald-400">Cámara o manual • Comprobación</span>
-            </button>
-          )}
         </div>
 
         {/* PESTAÑAS OPERATIVAS */}
@@ -2557,12 +2527,6 @@ export const UserPortalPage: React.FC = () => {
           onAbrirPerfilAlias={
             !isImpersonating ? () => setIsPerfilAliasModalOpen(true) : undefined
           }
-        />
-
-        {/* Modal de Consulta Rápida de Matrícula mediante Cámara para U.S. */}
-        <MatriculaScannerModal
-          isOpen={isMatriculaScannerOpen}
-          onClose={() => setIsMatriculaScannerOpen(false)}
         />
       </div>
     </div>

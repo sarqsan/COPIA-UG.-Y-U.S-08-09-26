@@ -147,7 +147,6 @@ async function run() {
       'cuadranteGeneral',
       'ausenciasUS',
       'patrullas',
-      'matriculas',
     ]) {
       assert.ok(portalSrc.includes(`'${tab}'`), `UserPortalPage conserva pestaña operativa '${tab}'`);
     }
@@ -460,12 +459,6 @@ async function run() {
     const avisoText = fs.readFileSync(path.join(REPO_ROOT, 'src/constants/proteccionDatosAviso.ts'), 'utf8');
     assert.ok(avisoText.includes("PROTECCION_DATOS_AVISO_VERSION = '2026-11-27-v4'"), 'Versión del aviso v4 coherente con firestore.rules');
     assert.ok(avisoText.includes('chat interno ha sido retirado'), 'Aviso v4 refleja la retirada del chat interno');
-
-    const matViewText = fs.readFileSync(path.join(REPO_ROOT, 'src/components/matriculas/MatriculasModuleView.tsx'), 'utf8');
-    assert.ok(
-      matViewText.includes('if (!esAdminAutorizado)'),
-      'MatriculasModuleView.tsx debe reservarse exclusivamente a ADMIN'
-    );
 
     // Colección histórica mensajes_chat sigue inventariada (no borrada) y caché heredada se purga al salir
     assert.ok(

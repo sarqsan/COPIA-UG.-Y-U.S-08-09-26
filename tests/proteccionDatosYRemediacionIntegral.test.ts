@@ -251,9 +251,8 @@ async function runSuite() {
       assert.equal(ugBlocked.status, 451);
 
       // U.S. bloqueado
-      const usBlocked = await req(baseUrl, 'POST', '/api/matriculas/ocr-frame', {
+      const usBlocked = await req(baseUrl, 'GET', '/api/ausencias-us/resumen-operativo', {
         headers: { Authorization: `Bearer ${usToken}` },
-        body: { imageBase64: 'abc' },
       });
       assert.equal(usBlocked.status, 451);
     });
@@ -349,9 +348,8 @@ async function runSuite() {
       assert.equal(statusRes.status, 200);
       assert.equal(statusRes.body.aceptadoVigente, false);
 
-      const blockedAgain = await req(baseUrl, 'POST', '/api/matriculas/ocr-frame', {
+      const blockedAgain = await req(baseUrl, 'GET', '/api/ausencias-us/resumen-operativo', {
         headers: { Authorization: `Bearer ${usToken}` },
-        body: { imageBase64: 'abc' },
       });
       assert.equal(blockedAgain.status, 451, 'Con versión anterior debe volver a bloquear con 451');
 
@@ -494,33 +492,25 @@ async function runSuite() {
     });
 
     // -----------------------------------------------------------------------
-    // NC-12: Autorización de unidad en POST /api/matriculas/ocr-frame
+    // NC-12: Autorización de unidad en GET /api/ausencias-us/resumen-operativo
     // -----------------------------------------------------------------------
-    console.log('\n--- NC-12: Autorización ADMIN/U.S. en /api/matriculas/ocr-frame ---');
+    console.log('\n--- NC-12: Autorización ADMIN/U.S. en /api/ausencias-us/resumen-operativo ---');
 
-    await test('NC-12.1 U.G. recibe HTTP 403 en /api/matriculas/ocr-frame; U.S. y ADMIN superan el guard de unidad', async () => {
-      const ugOcr = await req(baseUrl, 'POST', '/api/matriculas/ocr-frame', {
+    await test('NC-12.1 U.G. recibe HTTP 403 en ruta exclusiva U.S.; U.S. y ADMIN superan el guard de unidad', async () => {
+      const ugBlocked = await req(baseUrl, 'GET', '/api/ausencias-us/resumen-operativo', {
         headers: { Authorization: `Bearer ${ugToken}` },
-        body: { imageBase64: 'data:image/jpeg;base64,AAAA' },
       });
-      assert.equal(ugOcr.status, 403, 'Usuario U.G. debe ser bloqueado con 403 en OCR de matrículas');
+      assert.equal(ugBlocked.status, 403, 'Usuario U.G. debe ser bloqueado con 403 en ruta exclusiva U.S.');
 
-      // U.S. supera el control de rol/unidad (puede devolver 400/503 si no hay GEMINI_API_KEY, pero NUNCA 403 ni 451)
-      const usOcr = await req(baseUrl, 'POST', '/api/matriculas/ocr-frame', {
+      const usAllowed = await req(baseUrl, 'GET', '/api/ausencias-us/resumen-operativo', {
         headers: { Authorization: `Bearer ${usToken}` },
-        body: {},
       });
-      assert.notEqual(usOcr.status, 401);
-      assert.notEqual(usOcr.status, 403);
-      assert.notEqual(usOcr.status, 451);
+      assert.equal(usAllowed.status, 200);
 
-      const adminOcr = await req(baseUrl, 'POST', '/api/matriculas/ocr-frame', {
+      const adminAllowed = await req(baseUrl, 'GET', '/api/ausencias-us/resumen-operativo', {
         headers: { Authorization: `Bearer ${adminToken}` },
-        body: {},
       });
-      assert.notEqual(adminOcr.status, 401);
-      assert.notEqual(adminOcr.status, 403);
-      assert.notEqual(adminOcr.status, 451);
+      assert.equal(adminAllowed.status, 200);
     });
 
     // -----------------------------------------------------------------------

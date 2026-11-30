@@ -530,7 +530,7 @@ export function createRequireAdminMiddleware(
 }
 
 /**
- * NC-12: Restringe una ruta a ADMIN o a usuarios de una unidad concreta (p. ej. U.S. para OCR de matrículas).
+ * NC-12: Restringe una ruta a ADMIN o a usuarios de una unidad concreta (p. ej. U.S. para cupos de ausencias).
  */
 export function createRequireUnitOrAdminMiddleware(
   allowedUnit: 'GUARDIA' | 'US',

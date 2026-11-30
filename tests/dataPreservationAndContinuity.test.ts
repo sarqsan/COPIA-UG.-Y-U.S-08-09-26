@@ -163,8 +163,8 @@ async function runSuite() {
 
   const preSnapshot = buildFull22CollectionSnapshot();
 
-  await test('P-01 Inventario oficial cubre exactamente las 23 colecciones críticas sin omisiones (incl. imaginarias_activadas_us)', () => {
-    assert.equal(ALL_SYSTEM_COLLECTIONS.length, 23);
+  await test('P-01 Inventario oficial cubre exactamente las 21 colecciones críticas activas sin omisiones (incl. imaginarias_activadas_us)', () => {
+    assert.equal(ALL_SYSTEM_COLLECTIONS.length, 21);
     for (const reqCol of [
       'cuentas',
       'personas',
@@ -179,7 +179,6 @@ async function runSuite() {
       'compensacion_imaginarias_us',
       'ausencias_us',
       'patrullas',
-      'matriculas_autorizadas',
     ]) {
       assert.ok(ALL_SYSTEM_COLLECTIONS.includes(reqCol as any), `Falta colección crítica: ${reqCol}`);
     }
@@ -189,7 +188,7 @@ async function runSuite() {
 
   await test('P-02 Inventario pre-migración genera hashes SHA-256 deterministas por colección y global', async () => {
     preInventory = await buildDataIntegrityInventory(preSnapshot, 'pre-remediacion-test');
-    assert.equal(preInventory.summary.totalCollections, 23);
+    assert.equal(preInventory.summary.totalCollections, 21);
     assert.equal(preInventory.summary.totalServiciosSubdocs, 2);
     assert.equal(preInventory.summary.personasUGCount, 1);
     assert.equal(preInventory.summary.personasUSCount, 1);

@@ -830,6 +830,79 @@ async function main() {
       );
     });
 
+    // 11. Retirada de endpoints de matrículas/OCR (404) y verificación real en emulador
+    //     de los permisos/bloqueos exactos de firestore.rules vigentes sobre las 3 colecciones
+    await step('Retirada matrículas/OCR en Emulador: API 404 y verificación exacta de bloqueos firestore.rules', async () => {
+      const seedIso = new Date().toISOString();
+      // Sembrar 1 documento en cada una de las 3 colecciones históricas mediante Admin bypass del emulador
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        const db = ctx.firestore();
+        await db.doc('matriculas_autorizadas/1234BCD').set({
+          id: '1234BCD',
+          matriculaNormalizada: '1234BCD',
+          activo: true,
+        });
+        await db.doc('matriculas_indice_verificacion/hash-demo-01').set({
+          activo: true,
+          actualizadoEn: seedIso,
+        });
+        await db.doc('matriculas_auditoria/aud-demo-01').set({
+          accion: 'ALTA',
+          fecha: seedIso,
+        });
+      });
+
+      // Endpoints de matrículas/OCR eliminados del servidor -> 404
+      const rMat = await httpJson(
+        baseUrl,
+        'POST',
+        '/api/matriculas/comprobar',
+        { Authorization: `Bearer ${admin1Token}` },
+        { matriculaNormalizada: '1234BCD' }
+      );
+      assert.equal(rMat.status, 404);
+
+      const rOcr = await httpJson(
+        baseUrl,
+        'POST',
+        '/api/matriculas/ocr-frame',
+        { Authorization: `Bearer ${admin1Token}` },
+        { imageBase64: 'AAAA', mimeType: 'image/jpeg' }
+      );
+      assert.equal(rOcr.status, 404);
+
+      // /matriculas_autorizadas: firestore.rules permite delete por ADMIN
+      await restForEmulator.deleteDocument('matriculas_autorizadas/1234BCD', admin1Token);
+      const afterDeleteMat = await restForEmulator.getDocument('matriculas_autorizadas/1234BCD', admin1Token);
+      assert.equal(afterDeleteMat.exists, false);
+
+      // /matriculas_indice_verificacion: firestore.rules bloquea list y delete incluso a ADMIN (403)
+      let idxListErr: any = null;
+      try {
+        await restForEmulator.listCollection('matriculas_indice_verificacion', admin1Token);
+      } catch (err) {
+        idxListErr = err;
+      }
+      assert.ok(idxListErr instanceof FirestoreRestError && idxListErr.status === 403);
+
+      let idxDelErr: any = null;
+      try {
+        await restForEmulator.deleteDocument('matriculas_indice_verificacion/hash-demo-01', admin1Token);
+      } catch (err) {
+        idxDelErr = err;
+      }
+      assert.ok(idxDelErr instanceof FirestoreRestError && idxDelErr.status === 403);
+
+      // /matriculas_auditoria: firestore.rules bloquea delete incluso a ADMIN (403, append-only)
+      let audDelErr: any = null;
+      try {
+        await restForEmulator.deleteDocument('matriculas_auditoria/aud-demo-01', admin1Token);
+      } catch (err) {
+        audDelErr = err;
+      }
+      assert.ok(audDelErr instanceof FirestoreRestError && audDelErr.status === 403);
+    });
+
     console.log(`[PASS] Suite oficial Firestore REST Zero-IAM Emulator completada (${checks} verificaciones).`);
   } finally {
     if (server) {

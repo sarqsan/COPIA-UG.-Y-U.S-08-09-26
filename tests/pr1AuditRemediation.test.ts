@@ -740,7 +740,7 @@ async function runSuite() {
       );
       assert.ok(chunks.every((c) => c.length <= 400), 'Ningún lote puede superar el límite seguro de 400 operaciones');
 
-      assert.equal(ALL_SYSTEM_COLLECTIONS.length, 23);
+      assert.equal(ALL_SYSTEM_COLLECTIONS.length, 21);
       assert.ok(ALL_SYSTEM_COLLECTIONS.includes('imaginarias_activadas_us'));
       assert.ok(ALL_SYSTEM_COLLECTIONS.includes('compensacion_imaginarias_us'));
 
@@ -832,9 +832,6 @@ async function runSuite() {
         compensacionesImaginarias: [
           { id: 'img-us-old', personaId: 'pers-us-stale', diasCompensacion: 1 },
         ],
-        matriculas: [
-          { id: 'mat-keep-1', matriculaNormalizada: '1234BBB', activo: true },
-        ],
         backups: [
           {
             id: 'BKP-TEST-LARGE-US',
@@ -877,9 +874,8 @@ async function runSuite() {
       assert.ok(state.personas.has('pers-ug-keep'), 'Persona U.G. debe permanecer intacta');
       assert.ok(state.cuadrantes.has('cuad-ug-keep'), 'Cuadrante U.G. debe permanecer intacto');
 
-      // 3. Verificar preservación de datos fuera del respaldo (cuentas, matrículas, respaldos de emergencia)
+      // 3. Verificar preservación de datos fuera del respaldo (cuentas, respaldos de emergencia)
       assert.ok(await restoreStore.getAccountByUid('admin-1'), 'Cuentas no deben borrarse ni sobrescribirse');
-      assert.equal(await restoreStore.isMatriculaRegistrada('1234BBB'), true, 'Matrículas autorizadas no deben verse afectadas');
       assert.equal(state.backups.size, 2, 'Deben existir respaldo origen + respaldo de emergencia pre-restauración');
       const emergencyBkp = state.backups.get(res.backupEmergenciaId);
       assert.ok(emergencyBkp, 'Respaldo de emergencia debe existir por ID');

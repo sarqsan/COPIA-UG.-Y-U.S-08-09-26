@@ -627,7 +627,6 @@ export interface ServerDataStore extends PersistentLockoutStore {
   ): Promise<WebPushMulticastResult>;
   syncOperationalProjectionsAdmin?(): Promise<{
     directorioCount: number;
-    matriculasCount: number;
     ausenciasCuposCount: number;
     cuentasNormalizadasCount?: number;
     cuadrantesNormalizadosCount?: number;
@@ -727,8 +726,6 @@ export interface ServerDataStore extends PersistentLockoutStore {
     esParaTodos?: boolean;
     tipoServicio?: 'GUARDIA' | 'US';
   }): Promise<PushTargetResolutionResult>;
-  // Comprobación puntual de matrícula vía servidor (devuelve estrictamente booleano)
-  isMatriculaRegistrada(matriculaNormalizada: string): Promise<boolean>;
   createFirebaseCustomToken(
     uid: string,
     claims: {
@@ -843,7 +840,6 @@ export function createInMemoryServerStore(initial?: {
   documentos?: Record<string, any>[];
   acceptances?: DataProtectionAcceptanceRecord[];
   backups?: Record<string, any>[];
-  matriculas?: Array<{ matriculaNormalizada: string; activo: boolean; [key: string]: any }>;
   ausenciasUS?: Record<string, any>[];
   incidenciasAusencia?: Record<string, any>[];
   patrullas?: Record<string, any>[];
@@ -886,7 +882,6 @@ export function createInMemoryServerStore(initial?: {
   const aliasDecisionHistory = new Map<string, AliasDecisionRecord[]>();
   const backups = new Map<string, Record<string, any>>();
   const backupFragments = new Map<string, Map<string, Record<string, any>>>();
-  const matriculas = new Map<string, Record<string, any>>();
   const ausenciasUS = new Map<string, Record<string, any>>();
   const incidenciasAusencia = new Map<string, Record<string, any>>();
   const patrullas = new Map<string, Record<string, any>>();
@@ -912,11 +907,6 @@ export function createInMemoryServerStore(initial?: {
   });
   (initial?.backups || []).forEach((b) => {
     if (b?.id) backups.set(String(b.id), { ...b });
-  });
-  (initial?.matriculas || []).forEach((m) => {
-    if (m?.matriculaNormalizada) {
-      matriculas.set(String(m.matriculaNormalizada).toUpperCase(), { ...m });
-    }
   });
   (initial?.ausenciasUS || []).forEach((a) => {
     if (a?.id) ausenciasUS.set(String(a.id), { ...a });
@@ -1862,13 +1852,6 @@ export function createInMemoryServerStore(initial?: {
         },
         tokens: Array.from(new Set((fcmTokensByUid.get(target.uid) || []).filter(Boolean))),
       };
-    },
-
-    async isMatriculaRegistrada(matriculaNormalizada: string): Promise<boolean> {
-      const clave = String(matriculaNormalizada || '').trim().toUpperCase();
-      if (!clave) return false;
-      const doc = matriculas.get(clave);
-      return Boolean(doc && doc.activo === true);
     },
 
     async resolveAuthenticatedAccountByFirebaseUid(firebaseUid: string) {
@@ -3350,15 +3333,6 @@ export async function createFirebaseAdminServerStore(
           },
           tokens: await collectTokensForUids([targetAcc.uid]),
         };
-      },
-
-      async isMatriculaRegistrada(matriculaNormalizada: string): Promise<boolean> {
-        const clave = String(matriculaNormalizada || '').trim().toUpperCase();
-        if (!clave) return false;
-        const snap = await adminDb.collection('matriculas_autorizadas').doc(clave).get();
-        if (!snap.exists) return false;
-        const data = snap.data();
-        return Boolean(data && data.activo === true);
       },
 
       async createFirebaseCustomToken(uid, claims) {
