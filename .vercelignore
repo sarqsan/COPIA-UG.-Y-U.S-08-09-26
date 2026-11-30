@@ -1,0 +1,13 @@
+# Excluir estrictamente respaldos privados, diagnósticos e informes confidenciales de despliegues Vercel
+recuperacion_backups/
+recuperacion_zero_iam_privado/
+diagnostico_zero_iam_*/
+respaldo_privado/
+tmp_b1_probe/
+tmp_b1_simulacion/
+informes/
+informes_auditoria/
+BACKUP_MANIFEST_SHA256.json
+entrega_privada_*.txt
+firebase_auth_export_previo.json
+firestore_*_previo.json

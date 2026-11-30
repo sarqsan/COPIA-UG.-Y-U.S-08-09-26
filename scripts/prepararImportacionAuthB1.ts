@@ -48,9 +48,11 @@ export interface PersonaSummaryInput {
 export interface ExistingFirebaseAuthUserSummary {
   localId: string;
   email?: string;
+  displayName?: string;
   phoneNumber?: string;
   disabled?: boolean;
   passwordHash?: string;
+  salt?: string;
   createdAt?: string;
   lastSignedInAt?: string;
   lastLoginAt?: string;
@@ -743,6 +745,22 @@ export interface AccountRecoveryDiagnosticSummary {
     ROL_2: number;
     OTRO: number;
   };
+  roleRecoveryBreakdown: Record<
+    'ADMIN' | 'ROL_1' | 'ROL_2' | 'OTRO',
+    {
+      activeTotal: number;
+      alreadyActivePassword: number;
+      recoverableB1: number;
+      requiresB2: number;
+      otherOrBlocked: number;
+    }
+  >;
+  emailDomainBuckets: {
+    canonicalTechnical: number;
+    legacyTechnical: number;
+    externalNonTechnical: number;
+    withoutEmail: number;
+  };
   firebaseAuthDomains: Record<string, number>;
   hashesInFirestore: {
     sha256V1: number;
@@ -814,6 +832,12 @@ export function diagnoseAccountRecoveryReadOnly(params: {
 
   const fbByLocalId = new Map<string, ExistingFirebaseAuthUserSummary>();
   const firebaseAuthDomains: Record<string, number> = {};
+  const emailDomainBuckets = {
+    canonicalTechnical: 0,
+    legacyTechnical: 0,
+    externalNonTechnical: 0,
+    withoutEmail: 0,
+  };
   let legacyInternalDomainInAuth = 0;
 
   const firebaseAuthBreakdown = {
@@ -857,8 +881,15 @@ export function diagnoseAccountRecoveryReadOnly(params: {
     const email = String(u.email || '').trim().toLowerCase();
     const domain = email.includes('@') ? `@${email.split('@')[1]}` : '(sin_correo)';
     firebaseAuthDomains[domain] = (firebaseAuthDomains[domain] || 0) + 1;
-    if (domain === '@portal.local' || domain === '@portal.es') {
+    if (domain === '(sin_correo)') {
+      emailDomainBuckets.withoutEmail += 1;
+    } else if (domain === '@grupo.local') {
+      emailDomainBuckets.canonicalTechnical += 1;
+    } else if (domain === '@portal.local' || domain === '@portal.es') {
+      emailDomainBuckets.legacyTechnical += 1;
       legacyInternalDomainInAuth += 1;
+    } else {
+      emailDomainBuckets.externalNonTechnical += 1;
     }
   }
 
@@ -919,6 +950,8 @@ export function diagnoseAccountRecoveryReadOnly(params: {
     ROL_2: 0,
     OTRO: 0,
   };
+  const roleByCuentaUid = new Map<string, 'ADMIN' | 'ROL_1' | 'ROL_2' | 'OTRO'>();
+  const alreadyPasswordCuentaUids = new Set<string>();
 
   const hashesInFirestore = {
     sha256V1: 0,
@@ -939,24 +972,27 @@ export function diagnoseAccountRecoveryReadOnly(params: {
     }
     firestoreCuentasActive += 1;
     const isAdminAcc = String(acc.rol || '').toUpperCase() === 'ADMIN';
+    let roleKey: 'ADMIN' | 'ROL_1' | 'ROL_2' | 'OTRO' = 'OTRO';
     if (isAdminAcc) {
       firestoreAdminActive += 1;
-      roleBreakdownActive.ADMIN += 1;
+      roleKey = 'ADMIN';
     } else {
       firestoreUserActive += 1;
       const persona = acc.personaId ? personasById.get(String(acc.personaId)) : undefined;
       const empleo = String(persona?.empleo || '').trim().toUpperCase();
       if (empleo === 'ROL 1' || empleo === 'ROL1') {
-        roleBreakdownActive.ROL_1 += 1;
+        roleKey = 'ROL_1';
       } else if (empleo === 'ROL 2' || empleo === 'ROL2') {
-        roleBreakdownActive.ROL_2 += 1;
+        roleKey = 'ROL_2';
       } else {
         const uNorm = resolveHistoricalAccountUsername(acc);
-        if (uNorm.endsWith('rol1')) roleBreakdownActive.ROL_1 += 1;
-        else if (uNorm.endsWith('rol2')) roleBreakdownActive.ROL_2 += 1;
-        else roleBreakdownActive.OTRO += 1;
+        if (uNorm.endsWith('rol1')) roleKey = 'ROL_1';
+        else if (uNorm.endsWith('rol2')) roleKey = 'ROL_2';
+        else roleKey = 'OTRO';
       }
     }
+    roleBreakdownActive[roleKey] += 1;
+    if (uid) roleByCuentaUid.set(uid, roleKey);
 
     const personaForUnit = acc.personaId ? personasById.get(String(acc.personaId)) : undefined;
     const isUs =
@@ -994,8 +1030,10 @@ export function diagnoseAccountRecoveryReadOnly(params: {
 
     if (hasDirectPassword) {
       alreadyActivePasswordDirect += 1;
+      if (uid) alreadyPasswordCuentaUids.add(uid);
     } else if (hasLinkedPassword) {
       alreadyActivePasswordViaAuthLink += 1;
+      if (uid) alreadyPasswordCuentaUids.add(uid);
     } else if (validGoogleLinkCuentaUids.has(uid)) {
       googleOnlyLinkedWithoutPassword += 1;
     }
@@ -1022,6 +1060,24 @@ export function diagnoseAccountRecoveryReadOnly(params: {
   const recoverableB1Total = planWithSafeLinks.batches.reduce((sum, b) => sum + b.users.length, 0);
   const recoverableB1ViaAuthLink = Math.max(0, recoverableB1Total - recoverableB1DirectUid);
 
+  const b1CuentaUids = new Set(planWithSafeLinks.authLinksToCreate.map((l) => l.cuentaUid));
+  const b2CuentaUids = new Set(planWithSafeLinks.requiresB2Activation.map((r) => r.cuentaUid));
+
+  const roleRecoveryBreakdown: AccountRecoveryDiagnosticSummary['roleRecoveryBreakdown'] = {
+    ADMIN: { activeTotal: 0, alreadyActivePassword: 0, recoverableB1: 0, requiresB2: 0, otherOrBlocked: 0 },
+    ROL_1: { activeTotal: 0, alreadyActivePassword: 0, recoverableB1: 0, requiresB2: 0, otherOrBlocked: 0 },
+    ROL_2: { activeTotal: 0, alreadyActivePassword: 0, recoverableB1: 0, requiresB2: 0, otherOrBlocked: 0 },
+    OTRO: { activeTotal: 0, alreadyActivePassword: 0, recoverableB1: 0, requiresB2: 0, otherOrBlocked: 0 },
+  };
+  for (const [uid, roleKey] of roleByCuentaUid.entries()) {
+    const bucket = roleRecoveryBreakdown[roleKey];
+    bucket.activeTotal += 1;
+    if (alreadyPasswordCuentaUids.has(uid)) bucket.alreadyActivePassword += 1;
+    else if (b1CuentaUids.has(uid)) bucket.recoverableB1 += 1;
+    else if (b2CuentaUids.has(uid)) bucket.requiresB2 += 1;
+    else bucket.otherOrBlocked += 1;
+  }
+
   // Cuentas activas cuyo uid existe en Firebase Auth SIN contraseña y SIN ser cubiertas por B1 ni B2
   const existingLocalIdWithoutPassword = planWithSafeLinks.skippedExistingInFirebaseAuth.filter(
     (s) => s.reason === 'EXISTING_LOCAL_ID' && s.existingFirebaseHasPassword === false
@@ -1044,6 +1100,8 @@ export function diagnoseAccountRecoveryReadOnly(params: {
     },
     firebaseAuthBreakdown,
     roleBreakdownActive,
+    roleRecoveryBreakdown,
+    emailDomainBuckets,
     firebaseAuthDomains,
     hashesInFirestore,
     recoveryStateActiveAccounts: {
@@ -1078,18 +1136,26 @@ export function diagnoseAccountRecoveryReadOnly(params: {
 }
 
 /**
- * Formatea un resumen 100 % anonimizado (solo cifras agregadas; cero contraseñas,
- * cero hashes, cero sales, cero correos, cero nombres ni UIDs).
+ * Formatea un resumen 100 % anonimizado (únicamente totales agregados y clasificación
+ * por tipo de autenticación y perfil; cero contraseñas, cero hashes, cero sales,
+ * cero correos, cero dominios externos personales, cero nombres ni UIDs).
  */
 export function formatAnonymizedDiagnosticReport(summary: AccountRecoveryDiagnosticSummary): string {
-  const domainLines = Object.entries(summary.firebaseAuthDomains)
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([dom, count]) => `  - Dominio ${dom}: ${count}`);
+  const roleRows: Array<{ label: string; key: 'ADMIN' | 'ROL_1' | 'ROL_2' | 'OTRO' }> = [
+    { label: 'ADMIN', key: 'ADMIN' },
+    { label: 'ROL 1', key: 'ROL_1' },
+    { label: 'ROL 2', key: 'ROL_2' },
+    { label: 'OTRO', key: 'OTRO' },
+  ];
+  const roleRecoveryLines = roleRows.map(({ label, key }) => {
+    const r = summary.roleRecoveryBreakdown[key];
+    return `  - ${label}: activas=${r.activeTotal} | ya_password=${r.alreadyActivePassword} | B1_conserva_clave=${r.recoverableB1} | B2_individual=${r.requiresB2} | otras_o_bloqueadas=${r.otherOrBlocked}`;
+  });
 
   const batchLines =
     summary.b1BatchesPreview.length > 0
       ? summary.b1BatchesPreview.map(
-          (b) => `  - Lote ${b.hashKind} (${b.userCount} cuentas): ${b.cliCommand}`
+          (b) => `  - Algoritmo ${b.hashKind}: ${b.userCount} cuentas (simulación solo lectura; sin ejecución)`
         )
       : ['  - Ningún lote B1 aplicable (0 cuentas activas pendientes con hash importable).'];
 
@@ -1097,12 +1163,12 @@ export function formatAnonymizedDiagnosticReport(summary: AccountRecoveryDiagnos
     '=== DIAGNÓSTICO DE SOLO LECTURA (ANONIMIZADO — CERO DATOS PERSONALES) ===',
     `Proyecto: ${summary.projectId}`,
     '',
-    '1. Recuento por sistema:',
+    '1. Totales agregados y clasificación por tipo de autenticación:',
     `  - Firestore /cuentas: ${summary.totals.firestoreCuentasTotal} total (${summary.totals.firestoreCuentasActive} activas, ${summary.totals.firestoreCuentasDisabled} desactivadas)`,
     `    · Por perfil (activas): ADMIN=${summary.roleBreakdownActive.ADMIN}, ROL 1=${summary.roleBreakdownActive.ROL_1}, ROL 2=${summary.roleBreakdownActive.ROL_2}, OTRO=${summary.roleBreakdownActive.OTRO}`,
     `    · Por unidad (activas): U.G.=${summary.totals.firestoreUgActive}, U.S.=${summary.totals.firestoreUsActive}`,
     `  - Firebase Authentication: ${summary.totals.firebaseAuthTotal} identidades (${summary.firebaseAuthBreakdown.disabledInFirebaseAuth} deshabilitadas)`,
-    `    · Con proveedor contraseña (password/hash): ${summary.firebaseAuthBreakdown.password}`,
+    `    · Proveedor contraseña (Email/Password): ${summary.firebaseAuthBreakdown.password}`,
     `    · Solo Google (google.com): ${summary.firebaseAuthBreakdown.googleOnly}`,
     `    · Solo teléfono (phone): ${summary.firebaseAuthBreakdown.phoneOnly}`,
     `    · Otro proveedor federado: ${summary.firebaseAuthBreakdown.federatedOther}`,
@@ -1111,17 +1177,24 @@ export function formatAnonymizedDiagnosticReport(summary: AccountRecoveryDiagnos
     `        - Coinciden con /auth_links: ${summary.firebaseAuthBreakdown.noProviderNoEmailMatchingAuthLink}`,
     `        - Sin vínculo en /cuentas ni /auth_links: ${summary.firebaseAuthBreakdown.noProviderNoEmailUnlinked}`,
     `    · Con correo pero sin contraseña ni proveedor: ${summary.firebaseAuthBreakdown.emailNoPasswordNoProvider}`,
-    ...domainLines,
+    `    · Categorías de dominio en Firebase Auth (anonimizadas):`,
+    `        - Técnico canónico (@grupo.local): ${summary.emailDomainBuckets.canonicalTechnical}`,
+    `        - Técnico heredado (@portal.local / @portal.es): ${summary.emailDomainBuckets.legacyTechnical}`,
+    `        - Dominio externo (no técnico): ${summary.emailDomainBuckets.externalNonTechnical}`,
+    `        - Sin correo: ${summary.emailDomainBuckets.withoutEmail}`,
     `  - Firestore /auth_links: ${summary.totals.authLinksTotal} documentos`,
     '',
-    '2. Hashes históricos en cuentas activas de /cuentas:',
+    '2. Clasificación por perfil (cuentas activas):',
+    ...roleRecoveryLines,
+    '',
+    '3. Hashes históricos en cuentas activas de /cuentas (solo recuentos):',
     `  - SHA-256 v1 (salt:password): ${summary.hashesInFirestore.sha256V1}`,
     `  - PBKDF2-SHA256: ${summary.hashesInFirestore.pbkdf2Sha256}`,
     `  - STANDARD_SCRYPT: ${summary.hashesInFirestore.standardScrypt}`,
     `  - Sin hash almacenado: ${summary.hashesInFirestore.noHash}`,
     `  - Formato no soportado: ${summary.hashesInFirestore.unsupportedHash}`,
     '',
-    '3. Estado de recuperación de cuentas activas:',
+    '4. Estado agregado de recuperación (cuentas activas):',
     `  - Ya activas con contraseña directa (localId === uid): ${summary.recoveryStateActiveAccounts.alreadyActivePasswordDirect}`,
     `  - Ya activas con contraseña vía /auth_links válido: ${summary.recoveryStateActiveAccounts.alreadyActivePasswordViaAuthLink}`,
     `  - Recuperables vía B1 conservando contraseña habitual: ${summary.recoveryStateActiveAccounts.recoverableB1PreservingPassword} (UID directo=${summary.recoveryStateActiveAccounts.recoverableB1DirectUid}, vía /auth_links sin sobrescribir=${summary.recoveryStateActiveAccounts.recoverableB1ViaAuthLink})`,
@@ -1129,7 +1202,7 @@ export function formatAnonymizedDiagnosticReport(summary: AccountRecoveryDiagnos
     `  - Con UID existente en Firebase Auth sin contraseña (no B1): ${summary.recoveryStateActiveAccounts.existingLocalIdWithoutPassword}`,
     `  - Bloqueadas por colisión interna (revisión previa): ${summary.recoveryStateActiveAccounts.blockedCollisions}`,
     '',
-    '4. Discrepancias detectadas entre /cuentas, /auth_links y Firebase Auth:',
+    '5. Discrepancias agregadas detectadas entre /cuentas, /auth_links y Firebase Auth:',
     `  - auth_links sin cuentaUid: ${summary.discrepancies.authLinkMissingCuentaUid}`,
     `  - auth_links con espacios en cuentaUid: ${summary.discrepancies.authLinkWhitespaceCuentaUid}`,
     `  - auth_links desactivados (activo=false): ${summary.discrepancies.authLinkDisabled}`,
@@ -1141,7 +1214,7 @@ export function formatAnonymizedDiagnosticReport(summary: AccountRecoveryDiagnos
     `  - Identidades con dominio interno heredado en Firebase Auth (@portal.local / @portal.es): ${summary.discrepancies.legacyInternalDomainInAuth}`,
     `  - Cuentas con dominio interno heredado en Firestore /cuentas (@portal.local / @portal.es): ${summary.discrepancies.legacyInternalDomainInFirestoreCuentas}`,
     '',
-    '5. Simulación de lotes B1 (sin ejecutar importación):',
+    '6. Simulación de lotes B1 (solo memoria; sin ejecutar importación):',
     ...batchLines,
   ].join('\n');
 }
@@ -1169,10 +1242,23 @@ if (isDirectCli) {
   const args = process.argv.slice(2);
   if (args.includes('--generate-probe')) {
     const outDir = path.resolve(process.cwd(), 'tmp_b1_probe');
-    fs.mkdirSync(outDir, { recursive: true });
+    fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
+    try {
+      fs.chmodSync(outDir, 0o700);
+    } catch {
+      // entornos sin POSIX chmod
+    }
     const probe = buildIsolatedB1ProbeFixture();
     const outPath = path.join(outDir, 'probe_b1_isolated.json');
-    fs.writeFileSync(outPath, JSON.stringify(probe.firebaseImportPayload, null, 2), 'utf8');
+    fs.writeFileSync(outPath, JSON.stringify(probe.firebaseImportPayload, null, 2), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    try {
+      fs.chmodSync(outPath, 0o600);
+    } catch {
+      // entornos sin POSIX chmod
+    }
     console.log('Sonda aislada B1 generada (sin tocar cuentas reales):', outPath);
     console.log('Equivalencia criptográfica local verificada:', probe.equivalenceVerified);
     console.log('Comando:', probe.importCommand);
@@ -1207,7 +1293,12 @@ if (isDirectCli) {
         process.cwd(),
         readCliArgValue(args, '--out-dir') || 'tmp_b1_simulacion'
       );
-      fs.mkdirSync(outDir, { recursive: true });
+      fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
+      try {
+        fs.chmodSync(outDir, 0o700);
+      } catch {
+        // entornos sin POSIX chmod
+      }
       const plan = buildSafeB1MigrationPlan({
         cuentas,
         authLinks,
@@ -1215,9 +1306,16 @@ if (isDirectCli) {
       });
       for (const batch of plan.batches) {
         const dest = path.join(outDir, batch.fileName);
-        fs.writeFileSync(dest, JSON.stringify({ users: batch.users }, null, 2), 'utf8');
+        fs.writeFileSync(dest, JSON.stringify({ users: batch.users }, null, 2), {
+          encoding: 'utf8',
+          mode: 0o600,
+        });
+        try {
+          fs.chmodSync(dest, 0o600);
+        } catch {
+          // entornos sin POSIX chmod
+        }
         console.log(`\n[SIMULACIÓN] Lote generado localmente (${batch.users.length} usuarios): ${dest}`);
-        console.log(`[SIMULACIÓN] Comando preparado (NO ejecutado): ${batch.cliCommand}`);
       }
     }
   } else {

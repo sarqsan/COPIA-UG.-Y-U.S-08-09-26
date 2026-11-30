@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 
@@ -41,11 +42,18 @@ import {
   verifyFirebaseAuthImportEquivalence,
 } from '../scripts/prepararImportacionAuthB1.js';
 import {
+  REQUIRED_DIAGNOSTIC_BACKUP_FILES,
+  assertAnonymizedDiagnosticOutput,
+  assertPathOutsideGitRepository,
   buildBatchCreatePayload,
   canProceedToCreateArquero,
+  createExclusivePrivateDirectory,
+  createReadOnlyFetch,
   decodeFirestoreDocument,
   encodeFirestoreFields as encodeOpFirestoreFields,
   generateSafeTemporaryPassword,
+  redactHomePath,
+  runFaseDiagnostico,
   verifyBackupManifestIntegrity,
   writePrivateFile,
 } from '../scripts/operacionRecuperacionZeroIam.js';
@@ -1662,15 +1670,17 @@ async function run() {
       assert.equal(payload.rounds, 1);
       assert.equal(payload.passwordHashOrder, 'SALT_AND_PASSWORD');
 
-      // 3) Verificación de integridad SHA-256 del manifiesto de respaldo
-      const tmpBackupDir = path.resolve(process.cwd(), 'tmp_b1_probe', `test-manifest-${Date.now()}`);
+      // 3) Verificación de integridad SHA-256 y permisos 700/600 del manifiesto de respaldo fuera de Git
+      const tmpBackupDir = path.join(os.tmpdir(), `test-manifest-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`);
       try {
+        createExclusivePrivateDirectory(tmpBackupDir);
         const samplePath = path.join(tmpBackupDir, 'firebase_auth_export_previo.json');
         const content = JSON.stringify({ users: [] });
-        writePrivateFile(samplePath, content);
+        writePrivateFile(samplePath, content, { exclusive: true });
         const sha = crypto.createHash('sha256').update(content, 'utf8').digest('hex');
+        const manifestPath = path.join(tmpBackupDir, 'BACKUP_MANIFEST_SHA256.json');
         writePrivateFile(
-          path.join(tmpBackupDir, 'BACKUP_MANIFEST_SHA256.json'),
+          manifestPath,
           JSON.stringify({
             schemaVersion: 1,
             createdAtIso: new Date().toISOString(),
@@ -1685,9 +1695,30 @@ async function run() {
                 sha256: sha,
               },
             ],
-          })
+          }),
+          { exclusive: true }
         );
-        assert.equal(verifyBackupManifestIntegrity(tmpBackupDir).valid, true);
+        const okCheck = verifyBackupManifestIntegrity(tmpBackupDir);
+        assert.equal(okCheck.valid, true);
+        if (process.platform !== 'win32') {
+          assert.equal(okCheck.directoryModeOctal, '700');
+          assert.equal(okCheck.manifestModeOctal, '600');
+          assert.equal(okCheck.fileModesOctal['firebase_auth_export_previo.json'], '600');
+
+          // Debilitar permisos del manifiesto (644) debe fallar
+          fs.chmodSync(manifestPath, 0o644);
+          const weakManifest = verifyBackupManifestIntegrity(tmpBackupDir);
+          assert.equal(weakManifest.valid, false);
+          assert.ok(weakManifest.errors.some((e) => e.includes('manifiesto') || e.includes('600')));
+          fs.chmodSync(manifestPath, 0o600);
+
+          // Debilitar permisos del directorio (755) debe fallar
+          fs.chmodSync(tmpBackupDir, 0o755);
+          const weakDir = verifyBackupManifestIntegrity(tmpBackupDir);
+          assert.equal(weakDir.valid, false);
+          assert.ok(weakDir.errors.some((e) => e.includes('700')));
+          fs.chmodSync(tmpBackupDir, 0o700);
+        }
 
         // Alteración del archivo rompe la verificación SHA-256
         writePrivateFile(samplePath, JSON.stringify({ users: [{ localId: 'tampered' }] }));
@@ -1739,6 +1770,385 @@ async function run() {
       });
       assert.equal(gateAllowed.allowed, true);
       assert.equal(gateAllowed.pendingExistingActiveAccounts, 0);
+    });
+
+    // -----------------------------------------------------------------------
+    // R-14: Diagnóstico Zero-IAM extremo a extremo: estrictamente solo lectura,
+    //       directorio 700, archivos + manifiesto 600, fuera de Git/Vercel,
+    //       sin sobrescribir respaldos anteriores, token solo en memoria y
+    //       salida 100 % anonimizada
+    // -----------------------------------------------------------------------
+    await test('R-14: runFaseDiagnostico cumple solo lectura estricta, permisos 700/600, no sobrescritura, aislamiento Git/Vercel, token en memoria y anonimización total', async () => {
+      const canaryToken = 'ya29.CANARY_SECRET_OAUTH_TOKEN_NEVER_PRINT_OR_SAVE_987654321';
+      const secretSalt = 'sal_privada_r14_no_imprimir_777';
+      const secretPwd = 'ClavePrivadaRealR14!2026';
+      const secretHash = crypto.createHash('sha256').update(`${secretSalt}:${secretPwd}`, 'utf8').digest('hex');
+
+      const mockAuthRecords = [
+        {
+          localId: 'fb-owner-privado-001',
+          email: 'propietario.secreto@apellidoprivado.es',
+          displayName: 'Propietario Privado',
+          providerUserInfo: [{ providerId: 'google.com' }],
+        },
+        { localId: 'uid-admin2-privado', providerUserInfo: [] },
+        { localId: 'fb-sin-correo-sin-vinculo-1', providerUserInfo: [] },
+      ];
+      const mockCollections: Record<string, Array<{ id: string; data: Record<string, any> }>> = {
+        cuentas: [
+          {
+            id: 'uid-admin2-privado',
+            data: {
+              id: 'uid-admin2-privado',
+              uid: 'uid-admin2-privado',
+              username: 'admin2',
+              email: 'admin2@grupo.local',
+              nombre: 'Administrador Privado Dos',
+              rol: 'ADMIN',
+              tipoServicio: 'GUARDIA',
+              activo: true,
+              passwordHash: secretHash,
+              passwordSalt: secretSalt,
+            },
+          },
+          {
+            id: 'uid-rol1-abad',
+            data: {
+              id: 'uid-rol1-abad',
+              uid: 'uid-rol1-abad',
+              personaId: 'pers-abad-1',
+              username: 'abadrol1',
+              email: 'abad.rol1@portal.es',
+              nombre: 'Abad',
+              rol: 'USUARIO',
+              tipoServicio: 'US',
+              activo: true,
+              passwordHash: secretHash,
+              passwordSalt: secretSalt,
+            },
+          },
+          {
+            id: 'uid-rol2-sinhash',
+            data: {
+              id: 'uid-rol2-sinhash',
+              uid: 'uid-rol2-sinhash',
+              personaId: 'pers-navarro-2',
+              username: 'navarrorol2',
+              email: 'navarro.rol2@portal.local',
+              nombre: 'Navarro Fernández',
+              rol: 'USUARIO',
+              tipoServicio: 'GUARDIA',
+              activo: true,
+            },
+          },
+        ],
+        auth_links: [
+          {
+            id: 'fb-owner-privado-001',
+            data: {
+              firebaseUid: 'fb-owner-privado-001',
+              cuentaUid: 'uid-admin2-privado',
+              authMethod: 'GOOGLE_RECOVERY',
+            },
+          },
+        ],
+        personas: [
+          {
+            id: 'pers-abad-1',
+            data: { nombre: 'Abad', apellidos: 'Castaño', empleo: 'ROL 1', tipoServicio: 'US', grupo: 'US_SEGURIDAD', activo: true },
+          },
+          {
+            id: 'pers-navarro-2',
+            data: { nombre: 'Navarro', apellidos: 'Fernández', empleo: 'ROL 2', tipoServicio: 'GUARDIA', grupo: 'GRUPO 1', activo: true },
+          },
+        ],
+        aceptaciones_proteccion_datos: [
+          {
+            id: 'uid-admin2-privado',
+            data: { uid: 'uid-admin2-privado', version: PROTECCION_DATOS_AVISO_VERSION, estado: 'ACEPTADO' },
+          },
+        ],
+      };
+
+      const initialAuthSnapshot = JSON.stringify(mockAuthRecords);
+      const initialFsSnapshot = JSON.stringify(mockCollections);
+      const observedRequests: Array<{ method: string; url: string; authHeader: string }> = [];
+
+      const mockFetch = (async (input: any, init?: any) => {
+        const url = String(input);
+        const method = String(init?.method || 'GET').toUpperCase();
+        const headers = (init?.headers || {}) as Record<string, string>;
+        observedRequests.push({ method, url, authHeader: String(headers.Authorization || '') });
+        assert.equal(method, 'GET', `El diagnóstico solo puede usar GET (recibido ${method})`);
+        assert.equal(headers.Authorization, `Bearer ${canaryToken}`);
+
+        if (url.includes('/accounts:batchGet')) {
+          return new Response(JSON.stringify({ users: mockAuthRecords }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        const match = url.match(/\/documents\/([^?]+)/);
+        if (match) {
+          const col = decodeURIComponent(match[1]);
+          const docs = (mockCollections[col] || []).map((d) => ({
+            name: `projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents/${col}/${d.id}`,
+            fields: encodeOpFirestoreFields(d.data),
+          }));
+          return new Response(JSON.stringify({ documents: docs }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ error: { message: 'NOT_FOUND' } }), { status: 404 });
+      }) as typeof fetch;
+
+      // 1) createReadOnlyFetch bloquea métodos de escritura y endpoints mutantes
+      const guardedFetch = createReadOnlyFetch(mockFetch);
+      await assert.rejects(
+        () => guardedFetch('https://identitytoolkit.googleapis.com/v1/projects/p/accounts:batchCreate', { method: 'POST' }),
+        /solo lectura/i
+      );
+      await assert.rejects(
+        () => guardedFetch('https://firestore.googleapis.com/v1/projects/p/databases/d/documents/cuentas/u', { method: 'PATCH' }),
+        /solo lectura/i
+      );
+      await assert.rejects(
+        () => guardedFetch('https://identitytoolkit.googleapis.com/v1/projects/p/accounts:batchCreate', { method: 'GET' }),
+        /endpoint de escritura bloqueado/i
+      );
+
+      // 2) Prohibido ubicar el respaldo dentro de cualquier repositorio Git
+      assert.throws(
+        () => assertPathOutsideGitRepository(path.join(process.cwd(), 'recuperacion_backups', 'prohibido')),
+        /repositorio Git/i
+      );
+      const gitignoreText = fs.readFileSync(path.join(process.cwd(), '.gitignore'), 'utf8');
+      const vercelignoreText = fs.readFileSync(path.join(process.cwd(), '.vercelignore'), 'utf8');
+      for (const pat of ['recuperacion_backups/', 'recuperacion_zero_iam_privado/', 'BACKUP_MANIFEST_SHA256.json', 'firebase_auth_export_previo.json']) {
+        assert.ok(gitignoreText.includes(pat), `.gitignore debe excluir ${pat}`);
+        assert.ok(vercelignoreText.includes(pat), `.vercelignore debe excluir ${pat}`);
+      }
+
+      // 3) Ejecución real de runFaseDiagnostico fuera de Git
+      const tempRoot = path.join(os.tmpdir(), `diag-r14-root-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`);
+      const capturedStdout: string[] = [];
+      try {
+        const res1 = await runFaseDiagnostico(
+          { projectId: PROJECT_ID, firestoreDatabaseId: DATABASE_ID, apiKey: 'test-public-key' },
+          {
+            backupRoot: tempRoot,
+            accessToken: canaryToken,
+            fetchImpl: mockFetch,
+            outputWriter: (txt) => capturedStdout.push(txt),
+          }
+        );
+
+        // Solo lectura real: 0 escrituras, snapshots intactos
+        assert.equal(observedRequests.length, 5);
+        assert.ok(observedRequests.every((r) => r.method === 'GET'));
+        assert.equal(JSON.stringify(mockAuthRecords), initialAuthSnapshot);
+        assert.equal(JSON.stringify(mockCollections), initialFsSnapshot);
+
+        // Permisos efectivos 700 (directorio exclusivo) y 600 (todos los archivos + manifiesto)
+        assert.equal(res1.verifiedIntegrity.valid, true);
+        if (process.platform !== 'win32') {
+          assert.equal(fs.lstatSync(res1.backupDir).mode & 0o777, 0o700, 'Directorio exclusivo debe ser 700');
+          assert.equal(fs.lstatSync(res1.manifestPath).mode & 0o777, 0o600, 'Manifiesto debe ser 600');
+          for (const fname of REQUIRED_DIAGNOSTIC_BACKUP_FILES) {
+            const fp = path.join(res1.backupDir, fname);
+            assert.equal(fs.lstatSync(fp).mode & 0o777, 0o600, `Archivo sensible ${fname} debe ser 600`);
+          }
+        }
+
+        // El token OAuth2 JAMÁS aparece ni en stdout ni en NINGÚN archivo guardado en disco
+        const outText = capturedStdout.join('\n');
+        assert.equal(outText.includes(canaryToken), false, 'Token OAuth2 no debe imprimirse');
+        for (const fname of [...REQUIRED_DIAGNOSTIC_BACKUP_FILES, 'BACKUP_MANIFEST_SHA256.json']) {
+          const content = fs.readFileSync(path.join(res1.backupDir, fname), 'utf8');
+          assert.equal(content.includes(canaryToken), false, `Token OAuth2 no debe guardarse en ${fname}`);
+        }
+
+        // Informe 100 % anonimizado: cero correos, cero dominios externos personales, cero nombres, cero UIDs, cero hashes/sales, cero $HOME
+        for (const forbidden of [
+          canaryToken,
+          secretSalt,
+          secretPwd,
+          secretHash,
+          'propietario.secreto@apellidoprivado.es',
+          '@apellidoprivado.es',
+          'Propietario Privado',
+          'Administrador Privado Dos',
+          'Navarro Fernández',
+          'Castaño',
+          'uid-admin2-privado',
+          'uid-rol1-abad',
+          'uid-rol2-sinhash',
+          'fb-owner-privado-001',
+          'abad.rol1@portal.es',
+          'navarro.rol2@portal.local',
+          'abadrol1',
+          'navarrorol2',
+          os.homedir(),
+        ]) {
+          assert.equal(outText.includes(forbidden), false, `Salida anonimizada no debe contener: ${forbidden}`);
+        }
+        assert.ok(outText.includes('Clasificación por perfil (cuentas activas):'));
+        assert.ok(outText.includes('ADMIN: activas=1'));
+        assert.ok(outText.includes('ROL 1: activas=1'));
+        assert.ok(outText.includes('ROL 2: activas=1'));
+        assert.ok(outText.includes('Dominio externo (no técnico): 1'));
+        assert.ok(outText.includes('Modificaciones realizadas en Firebase Auth o Firestore: 0 (SOLO LECTURA)'));
+
+        // redactHomePath oculta $HOME con ~
+        assert.equal(redactHomePath(path.join(os.homedir(), 'carpeta_privada')), '~/carpeta_privada');
+
+        // 4) Nunca sobrescribe respaldos anteriores:
+        //    (a) Reutilizar el mismo workDir es rechazado y preserva íntegro el respaldo previo
+        const firstManifestBefore = fs.readFileSync(res1.manifestPath, 'utf8');
+        await assert.rejects(
+          () =>
+            runFaseDiagnostico(
+              { projectId: PROJECT_ID, firestoreDatabaseId: DATABASE_ID, apiKey: 'test-public-key' },
+              { workDir: res1.backupDir, accessToken: canaryToken, fetchImpl: mockFetch, outputWriter: () => {} }
+            ),
+          /ya existe/i
+        );
+        assert.equal(fs.readFileSync(res1.manifestPath, 'utf8'), firstManifestBefore);
+
+        //    (b) Una segunda ejecución sobre el mismo backupRoot crea un directorio hermano independiente
+        const res2 = await runFaseDiagnostico(
+          { projectId: PROJECT_ID, firestoreDatabaseId: DATABASE_ID, apiKey: 'test-public-key' },
+          { backupRoot: tempRoot, accessToken: canaryToken, fetchImpl: mockFetch, outputWriter: () => {} }
+        );
+        assert.notEqual(res2.backupDir, res1.backupDir);
+        assert.equal(verifyBackupManifestIntegrity(res1.backupDir, { requireCompleteDiagnosticSet: true }).valid, true);
+        assert.equal(verifyBackupManifestIntegrity(res2.backupDir, { requireCompleteDiagnosticSet: true }).valid, true);
+
+        // 5) assertAnonymizedDiagnosticOutput bloquea cualquier fuga accidental
+        assert.throws(
+          () =>
+            assertAnonymizedDiagnosticOutput('Texto con fuga: propietario.secreto@apellidoprivado.es', {
+              accessToken: canaryToken,
+              cuentas: [],
+              firebaseUsers: mockAuthRecords,
+              projectId: PROJECT_ID,
+            }),
+          /correo/i
+        );
+        assert.throws(
+          () =>
+            assertAnonymizedDiagnosticOutput(`Texto con token: ${canaryToken}`, {
+              accessToken: canaryToken,
+              cuentas: [],
+              firebaseUsers: [],
+              projectId: PROJECT_ID,
+            }),
+          /token OAuth2/i
+        );
+        assert.throws(
+          () =>
+            assertAnonymizedDiagnosticOutput(`Texto con hash: ${secretHash}`, {
+              accessToken: canaryToken,
+              cuentas: [{ uid: 'u1', rol: 'ADMIN', passwordHash: secretHash, passwordSalt: secretSalt }],
+              firebaseUsers: [],
+              projectId: PROJECT_ID,
+            }),
+          /hash/i
+        );
+      } finally {
+        fs.rmSync(tempRoot, { recursive: true, force: true });
+      }
+    });
+
+    // -----------------------------------------------------------------------
+    // R-15: Detención inmediata (fail-closed) ante falta de permisos, fallo
+    //       de lectura o fallo de integridad sin crear respaldos parciales
+    // -----------------------------------------------------------------------
+    await test('R-15: runFaseDiagnostico se detiene inmediatamente (fail-closed) ante HTTP 403, fallo de lectura o JSON corrupto sin crear copias parciales ni filtrar el token', async () => {
+      const canaryToken = 'ya29.CANARY_FAIL_CLOSED_TOKEN_001122334455';
+      const baseTmp = path.join(os.tmpdir(), `diag-r15-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`);
+
+      try {
+        // Caso 1: Falta permiso en Firebase Authentication (HTTP 403)
+        const dir1 = path.join(baseTmp, 'caso_403_auth');
+        const fetch403Auth = (async (input: any) => {
+          const url = String(input);
+          if (url.includes('/accounts:batchGet')) {
+            return new Response(
+              JSON.stringify({ error: { status: 'PERMISSION_DENIED', message: `Missing firebaseauth.users.get for ${canaryToken}` } }),
+              { status: 403, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          return new Response(JSON.stringify({ documents: [] }), { status: 200 });
+        }) as typeof fetch;
+
+        let err1Message = '';
+        await assert.rejects(async () => {
+          try {
+            await runFaseDiagnostico(
+              { projectId: PROJECT_ID, firestoreDatabaseId: DATABASE_ID, apiKey: 'test-key' },
+              { workDir: dir1, accessToken: canaryToken, fetchImpl: fetch403Auth, outputWriter: () => {} }
+            );
+          } catch (e: any) {
+            err1Message = String(e?.message || '');
+            throw e;
+          }
+        }, /falta de permisos/i);
+        assert.equal(err1Message.includes(canaryToken), false, 'El error HTTP 403 jamás debe filtrar el token OAuth2');
+        assert.equal(fs.existsSync(dir1), false, 'No debe crear directorio de respaldo si falla un permiso');
+
+        // Caso 2: Falta permiso en Firestore /cuentas (HTTP 403)
+        const dir2 = path.join(baseTmp, 'caso_403_fs');
+        const fetch403Fs = (async (input: any) => {
+          const url = String(input);
+          if (url.includes('/documents/cuentas')) {
+            return new Response(JSON.stringify({ error: { status: 'PERMISSION_DENIED', message: 'Missing datastore.entities.list' } }), {
+              status: 403,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          if (url.includes('/accounts:batchGet')) {
+            return new Response(JSON.stringify({ users: [] }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ documents: [] }), { status: 200 });
+        }) as typeof fetch;
+
+        await assert.rejects(
+          () =>
+            runFaseDiagnostico(
+              { projectId: PROJECT_ID, firestoreDatabaseId: DATABASE_ID, apiKey: 'test-key' },
+              { workDir: dir2, accessToken: canaryToken, fetchImpl: fetch403Fs, outputWriter: () => {} }
+            ),
+          /falta de permisos/i
+        );
+        assert.equal(fs.existsSync(dir2), false, 'No debe crear copia parcial si falla lectura en Firestore');
+
+        // Caso 3: Respuesta JSON corrupta en lectura de Firestore /auth_links
+        const dir3 = path.join(baseTmp, 'caso_bad_json');
+        const fetchBadJson = (async (input: any) => {
+          const url = String(input);
+          if (url.includes('/documents/auth_links')) {
+            return new Response('<<<NOT_JSON>>>', { status: 200 });
+          }
+          if (url.includes('/accounts:batchGet')) {
+            return new Response(JSON.stringify({ users: [] }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ documents: [] }), { status: 200 });
+        }) as typeof fetch;
+
+        await assert.rejects(
+          () =>
+            runFaseDiagnostico(
+              { projectId: PROJECT_ID, firestoreDatabaseId: DATABASE_ID, apiKey: 'test-key' },
+              { workDir: dir3, accessToken: canaryToken, fetchImpl: fetchBadJson, outputWriter: () => {} }
+            ),
+          /JSON ilegible/i
+        );
+        assert.equal(fs.existsSync(dir3), false, 'No debe crear copia parcial ante respuesta JSON corrupta');
+      } finally {
+        fs.rmSync(baseTmp, { recursive: true, force: true });
+      }
     });
   } finally {
     await new Promise<void>((resolve) => apiServer.close(() => resolve()));

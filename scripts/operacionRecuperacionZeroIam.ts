@@ -1,13 +1,15 @@
 import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { execFileSync } from 'child_process';
+import { fileURLToPath } from 'url';
 import {
   buildIsolatedB1ProbeFixture,
   buildSafeB1MigrationPlan,
-  classifyFirebaseAuthUserProvider,
   diagnoseAccountRecoveryReadOnly,
   formatAnonymizedDiagnosticReport,
+  type AccountRecoveryDiagnosticSummary,
   type AuthLinkRecord,
   type B1ImportBatch,
   type ExistingFirebaseAuthUserSummary,
@@ -24,14 +26,15 @@ import { computeNextTokenValidAfterValue } from '../server/securityConfig.js';
 
 /**
  * Orquestador controlado Zero-IAM para recuperación integral de acceso (U.G. / U.S.)
- * sin claves Service Account, sin inspección manual cuenta por cuenta en Firebase Console
- * y sin exposición de contraseñas, hashes, sales ni datos personales por stdout.
+ * sin claves Service Account, sin inspección manual cuenta por cuenta en Firebase Console,
+ * sin comandos destructivos y sin exposición de contraseñas, hashes, sales, tokens ni PII.
  *
  * Pensado para ejecutarse en Google Cloud Shell (https://shell.cloud.google.com/?project=startup-sanctuary-sln7n)
- * o en terminal local con `gcloud auth login`, aprovechando el token OAuth2 efímero del propietario.
+ * o en terminal local con `gcloud auth login`, utilizando el token OAuth2 del propietario
+ * exclusivamente en memoria.
  *
  * FASES ESTRICTAMENTE SEPARADAS Y FAIL-CLOSED:
- *  1. --fase=diagnostico       (100 % SOLO LECTURA + copia verificable SHA-256 + informe anonimizado)
+ *  1. --fase=diagnostico       (100 % SOLO LECTURA + respaldo privado 700/600 fuera de Git + SHA-256 + informe anonimizado)
  *  2. --fase=validar-sonda     (prueba aislada sintética en Firebase Auth + borrado propio inmediato)
  *  3. --fase=ejecutar-b1       (importación B1 conservando contraseñas, allowOverwrite=false, requiere --confirmar-b1)
  *  4. --fase=activar-b2        (activación individual solo del remanente sin hash, requiere --confirmar-b2)
@@ -61,10 +64,96 @@ export interface BackupManifest {
   files: BackupFileManifestEntry[];
 }
 
+export interface VerifyBackupOptions {
+  enforcePosixPermissions?: boolean;
+  requireCompleteDiagnosticSet?: boolean;
+  forbiddenSecrets?: string[];
+}
+
+export interface VerifyBackupResult {
+  valid: boolean;
+  manifest?: BackupManifest;
+  directoryModeOctal?: string;
+  manifestModeOctal?: string;
+  fileModesOctal: Record<string, string>;
+  errors: string[];
+}
+
+export interface RunDiagnosticoOptions {
+  workDir?: string;
+  backupRoot?: string;
+  accessToken?: string;
+  fetchImpl?: typeof fetch;
+  outputWriter?: (text: string) => void;
+}
+
+export interface RunDiagnosticoResult {
+  backupDir: string;
+  manifestPath: string;
+  manifest: BackupManifest;
+  summary: AccountRecoveryDiagnosticSummary;
+  anonymizedReport: string;
+  verifiedIntegrity: VerifyBackupResult;
+}
+
+export const REQUIRED_DIAGNOSTIC_BACKUP_FILES = [
+  'firebase_auth_export_previo.json',
+  'firestore_cuentas_previo.json',
+  'firestore_auth_links_previo.json',
+  'firestore_personas_previo.json',
+  'firestore_aceptaciones_pd_previo.json',
+] as const;
+
 const IDENTITY_TOOLKIT_V1 = 'https://identitytoolkit.googleapis.com/v1';
 const FIRESTORE_V1 = 'https://firestore.googleapis.com/v1';
+const NETWORK_TIMEOUT_MS = 30_000;
+const FULL_EMAIL_PATTERN = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 
-export function loadFirebaseProjectRuntimeConfig(repoRoot = process.cwd()): FirebaseProjectRuntimeConfig {
+function isPosixPlatform(): boolean {
+  return process.platform !== 'win32';
+}
+
+function formatOctalMode(mode: number): string {
+  return (mode & 0o777).toString(8).padStart(3, '0');
+}
+
+export function resolveDefaultRepoRoot(): string {
+  try {
+    const thisFile = fileURLToPath(import.meta.url);
+    return path.resolve(path.dirname(thisFile), '..');
+  } catch {
+    return process.cwd();
+  }
+}
+
+export function redactHomePath(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  const home = os.homedir();
+  if (home && home.length > 1) {
+    const cleanHome = path.resolve(home);
+    if (resolved === cleanHome) return '~';
+    if (resolved.startsWith(`${cleanHome}${path.sep}`)) {
+      return `~${resolved.slice(cleanHome.length)}`;
+    }
+  }
+  return resolved;
+}
+
+export function redactSecretFromText(text: string, secrets: string[]): string {
+  let out = String(text || '');
+  for (const rawSecret of secrets) {
+    const secret = String(rawSecret || '').trim();
+    if (!secret || secret.length < 6) continue;
+    out = out.split(secret).join('[REDACTADO]');
+    if (secret.length >= 20) {
+      out = out.split(secret.slice(0, 16)).join('[REDACTADO]');
+      out = out.split(secret.slice(-16)).join('[REDACTADO]');
+    }
+  }
+  return out;
+}
+
+export function loadFirebaseProjectRuntimeConfig(repoRoot = resolveDefaultRepoRoot()): FirebaseProjectRuntimeConfig {
   const cfgPath = path.resolve(repoRoot, 'firebase-applet-config.json');
   const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
   const projectId = String(raw.projectId || '').trim();
@@ -84,50 +173,506 @@ export function sha256File(filePath: string): { sha256: string; bytes: number } 
   };
 }
 
-export function writePrivateFile(filePath: string, content: string): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, content, { encoding: 'utf8', mode: 0o600 });
-  try {
-    fs.chmodSync(filePath, 0o600);
-  } catch {
-    // En entornos Windows/sin POSIX chmod puede omitirse
+/**
+ * Comprueba de forma estricta que la ruta de respaldo NO reside dentro de ningún
+ * repositorio Git (.git en la ruta o en cualquier ancestro) para impedir que los
+ * respaldos puedan incorporarse a Git, GitHub, Vercel o cualquier remoto.
+ */
+export function assertPathOutsideGitRepository(targetPath: string): void {
+  let current = path.resolve(targetPath);
+  while (true) {
+    const gitMarker = path.join(current, '.git');
+    if (fs.existsSync(gitMarker)) {
+      throw new Error(
+        'Operación detenida por seguridad: el directorio de respaldo no puede ubicarse dentro de un repositorio Git ' +
+          '(protección frente a incorporación accidental en Git, GitHub o Vercel). ' +
+          'Usa el directorio privado por defecto fuera del repositorio o indica --work-dir fuera de Git.'
+      );
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
   }
 }
 
-export function verifyBackupManifestIntegrity(backupDir: string): {
-  valid: boolean;
-  manifest?: BackupManifest;
-  errors: string[];
-} {
+export function assertPosixMode(targetPath: string, expectedMode: number, kind: 'dir' | 'file'): string {
+  const stat = fs.lstatSync(targetPath);
+  if (stat.isSymbolicLink()) {
+    throw new Error(`Operación detenida por seguridad: no se permiten enlaces simbólicos en ${path.basename(targetPath)}.`);
+  }
+  if (kind === 'dir' && !stat.isDirectory()) {
+    throw new Error(`Operación detenida: se esperaba un directorio en ${path.basename(targetPath)}.`);
+  }
+  if (kind === 'file' && !stat.isFile()) {
+    throw new Error(`Operación detenida: se esperaba un archivo regular en ${path.basename(targetPath)}.`);
+  }
+  const actualOctal = formatOctalMode(stat.mode);
+  if (isPosixPlatform() && (stat.mode & 0o777) !== expectedMode) {
+    throw new Error(
+      `Operación detenida por seguridad: permisos efectivos inválidos en ${path.basename(targetPath)} ` +
+        `(esperado ${formatOctalMode(expectedMode)}, detectado ${actualOctal}).`
+    );
+  }
+  return actualOctal;
+}
+
+function ensurePrivateParentDirs(parentDir: string): void {
+  const resolved = path.resolve(parentDir);
+  if (fs.existsSync(resolved)) {
+    const st = fs.lstatSync(resolved);
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new Error(`El directorio padre no es un directorio válido: ${redactHomePath(resolved)}`);
+    }
+    return;
+  }
+  ensurePrivateParentDirs(path.dirname(resolved));
+  fs.mkdirSync(resolved, { recursive: false, mode: 0o700 });
+  if (isPosixPlatform()) {
+    fs.chmodSync(resolved, 0o700);
+    assertPosixMode(resolved, 0o700, 'dir');
+  }
+}
+
+/**
+ * Crea un directorio de trabajo exclusivo con permisos 700 fuera de cualquier repositorio Git.
+ * Jamás borra ni sobrescribe carpetas ni respaldos anteriores (fail-closed si ya existe).
+ */
+export function createExclusivePrivateDirectory(targetDir: string): string {
+  const resolved = path.resolve(targetDir);
+  assertPathOutsideGitRepository(resolved);
+
+  if (fs.existsSync(resolved)) {
+    throw new Error(
+      `Operación detenida para proteger copias anteriores: el directorio ya existe (${redactHomePath(resolved)}). ` +
+        'No se borran ni sobrescriben respaldos previos.'
+    );
+  }
+
+  ensurePrivateParentDirs(path.dirname(resolved));
+  fs.mkdirSync(resolved, { recursive: false, mode: 0o700 });
+  if (isPosixPlatform()) {
+    fs.chmodSync(resolved, 0o700);
+    assertPosixMode(resolved, 0o700, 'dir');
+  }
+  return resolved;
+}
+
+export function buildDefaultExclusiveBackupDir(baseRoot?: string): string {
+  const root = path.resolve(baseRoot || path.join(os.homedir(), 'recuperacion_zero_iam_privado'));
+  assertPathOutsideGitRepository(root);
+
+  if (!fs.existsSync(root)) {
+    ensurePrivateParentDirs(path.dirname(root));
+    fs.mkdirSync(root, { recursive: false, mode: 0o700 });
+    if (isPosixPlatform()) {
+      fs.chmodSync(root, 0o700);
+      assertPosixMode(root, 0o700, 'dir');
+    }
+  } else if (isPosixPlatform()) {
+    // Asegurar que la raíz privada dedicada también mantenga permisos 700 sin tocar su contenido
+    const st = fs.lstatSync(root);
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new Error('La raíz de respaldos privados no es un directorio válido.');
+    }
+    if ((st.mode & 0o777) !== 0o700) {
+      fs.chmodSync(root, 0o700);
+      assertPosixMode(root, 0o700, 'dir');
+    }
+  }
+
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const suffix = crypto.randomBytes(4).toString('hex');
+  return createExclusivePrivateDirectory(path.join(root, `op_${stamp}_${suffix}`));
+}
+
+export function writePrivateFile(
+  filePath: string,
+  content: string,
+  options?: { exclusive?: boolean; forbiddenSubstrings?: string[] }
+): void {
+  const resolved = path.resolve(filePath);
+  for (const rawSecret of options?.forbiddenSubstrings || []) {
+    const secret = String(rawSecret || '').trim();
+    if (secret.length >= 6 && content.includes(secret)) {
+      throw new Error(
+        `Operación detenida por seguridad: se detectó un secreto en memoria (token) al intentar escribir ${path.basename(resolved)}.`
+      );
+    }
+  }
+
+  const dir = path.dirname(resolved);
+  if (!fs.existsSync(dir)) {
+    ensurePrivateParentDirs(dir);
+  }
+
+  fs.writeFileSync(resolved, content, {
+    encoding: 'utf8',
+    mode: 0o600,
+    flag: options?.exclusive ? 'wx' : 'w',
+  });
+  if (isPosixPlatform()) {
+    fs.chmodSync(resolved, 0o600);
+    assertPosixMode(resolved, 0o600, 'file');
+  }
+}
+
+export function verifyBackupManifestIntegrity(
+  backupDir: string,
+  options?: VerifyBackupOptions
+): VerifyBackupResult {
+  const enforcePosix = options?.enforcePosixPermissions !== false;
+  const requireComplete = options?.requireCompleteDiagnosticSet === true;
+  const forbiddenSecrets = (options?.forbiddenSecrets || [])
+    .map((s) => String(s || '').trim())
+    .filter((s) => s.length >= 6);
+
   const errors: string[] = [];
-  const manifestPath = path.join(path.resolve(backupDir), 'BACKUP_MANIFEST_SHA256.json');
-  if (!fs.existsSync(manifestPath)) {
+  const fileModesOctal: Record<string, string> = {};
+  const resolvedDir = path.resolve(backupDir);
+
+  if (!fs.existsSync(resolvedDir)) {
     return {
       valid: false,
-      errors: ['No existe BACKUP_MANIFEST_SHA256.json. Ejecuta primero --fase=diagnostico para generar la copia previa verificable.'],
+      fileModesOctal,
+      errors: ['El directorio de respaldo no existe. Ejecuta primero --fase=diagnostico.'],
     };
   }
+
+  let directoryModeOctal: string | undefined;
+  try {
+    const dirStat = fs.lstatSync(resolvedDir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      errors.push('El directorio de respaldo es inválido o es un enlace simbólico.');
+    } else {
+      directoryModeOctal = formatOctalMode(dirStat.mode);
+      if (enforcePosix && isPosixPlatform() && (dirStat.mode & 0o777) !== 0o700) {
+        errors.push(`Permisos de directorio inválidos: esperado 700, detectado ${directoryModeOctal}.`);
+      }
+    }
+  } catch (err: any) {
+    errors.push(`No se pudo inspeccionar el directorio de respaldo: ${err?.message || 'error'}`);
+  }
+
+  const manifestPath = path.join(resolvedDir, 'BACKUP_MANIFEST_SHA256.json');
+  if (!fs.existsSync(manifestPath)) {
+    errors.push(
+      'No existe BACKUP_MANIFEST_SHA256.json. Ejecuta primero --fase=diagnostico para generar la copia previa verificable.'
+    );
+    return { valid: false, directoryModeOctal, fileModesOctal, errors };
+  }
+
+  let manifestModeOctal: string | undefined;
+  try {
+    const manStat = fs.lstatSync(manifestPath);
+    if (manStat.isSymbolicLink() || !manStat.isFile()) {
+      errors.push('BACKUP_MANIFEST_SHA256.json no es un archivo regular seguro.');
+    } else {
+      manifestModeOctal = formatOctalMode(manStat.mode);
+      fileModesOctal['BACKUP_MANIFEST_SHA256.json'] = manifestModeOctal;
+      if (enforcePosix && isPosixPlatform() && (manStat.mode & 0o777) !== 0o600) {
+        errors.push(`Permisos del manifiesto inválidos: esperado 600, detectado ${manifestModeOctal}.`);
+      }
+    }
+  } catch (err: any) {
+    errors.push(`No se pudo comprobar los permisos del manifiesto: ${err?.message || 'error'}`);
+  }
+
+  let manifestRaw = '';
   let manifest: BackupManifest;
   try {
-    manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as BackupManifest;
+    manifestRaw = fs.readFileSync(manifestPath, 'utf8');
+    for (const secret of forbiddenSecrets) {
+      if (manifestRaw.includes(secret)) {
+        errors.push('El manifiesto contiene un token o secreto prohibido.');
+      }
+    }
+    manifest = JSON.parse(manifestRaw) as BackupManifest;
   } catch (err: any) {
-    return { valid: false, errors: [`Manifiesto de respaldo ilegible: ${err?.message || 'JSON inválido'}`] };
+    errors.push(`Manifiesto de respaldo ilegible: ${err?.message || 'JSON inválido'}`);
+    return { valid: false, directoryModeOctal, manifestModeOctal, fileModesOctal, errors };
+  }
+
+  if (manifest.schemaVersion !== 1 || !manifest.projectId || !manifest.firestoreDatabaseId) {
+    errors.push('El manifiesto de respaldo tiene metadatos incompletos o versión no soportada.');
   }
   if (!Array.isArray(manifest.files) || manifest.files.length === 0) {
-    return { valid: false, errors: ['El manifiesto de respaldo no contiene archivos verificables.'] };
+    errors.push('El manifiesto de respaldo no contiene archivos verificables.');
+    return { valid: false, manifest, directoryModeOctal, manifestModeOctal, fileModesOctal, errors };
   }
+
+  const seenNames = new Set<string>();
   for (const entry of manifest.files) {
-    const fullPath = path.join(path.resolve(backupDir), entry.fileName);
+    if (!entry || typeof entry.fileName !== 'string' || path.basename(entry.fileName) !== entry.fileName) {
+      errors.push(`Nombre de archivo inválido en manifiesto: ${String(entry?.fileName || '(vacío)')}`);
+      continue;
+    }
+    seenNames.add(entry.fileName);
+    const fullPath = path.join(resolvedDir, entry.fileName);
     if (!fs.existsSync(fullPath)) {
       errors.push(`Falta archivo de respaldo obligatorio: ${entry.fileName}`);
       continue;
+    }
+    const fStat = fs.lstatSync(fullPath);
+    if (fStat.isSymbolicLink() || !fStat.isFile()) {
+      errors.push(`Archivo de respaldo inseguro o enlace simbólico: ${entry.fileName}`);
+      continue;
+    }
+    const modeOctal = formatOctalMode(fStat.mode);
+    fileModesOctal[entry.fileName] = modeOctal;
+    if (enforcePosix && isPosixPlatform() && (fStat.mode & 0o777) !== 0o600) {
+      errors.push(`Permisos inválidos en ${entry.fileName}: esperado 600, detectado ${modeOctal}.`);
     }
     const actual = sha256File(fullPath);
     if (actual.sha256 !== entry.sha256 || actual.bytes !== entry.bytes) {
       errors.push(`Integridad SHA-256 rota en ${entry.fileName}.`);
     }
+    if (forbiddenSecrets.length > 0) {
+      const text = fs.readFileSync(fullPath, 'utf8');
+      for (const secret of forbiddenSecrets) {
+        if (text.includes(secret)) {
+          errors.push(`El archivo ${entry.fileName} contiene un token o secreto prohibido.`);
+        }
+      }
+    }
   }
-  return { valid: errors.length === 0, manifest, errors };
+
+  if (requireComplete) {
+    for (const reqFile of REQUIRED_DIAGNOSTIC_BACKUP_FILES) {
+      if (!seenNames.has(reqFile)) {
+        errors.push(`El manifiesto no incluye el archivo diagnóstico obligatorio: ${reqFile}`);
+      }
+    }
+  }
+
+  // Auditoría exhaustiva de todos los elementos existentes dentro del directorio de respaldo
+  try {
+    for (const itemName of fs.readdirSync(resolvedDir)) {
+      const fullItem = path.join(resolvedDir, itemName);
+      const st = fs.lstatSync(fullItem);
+      if (st.isSymbolicLink()) {
+        errors.push(`Enlace simbólico prohibido dentro del respaldo: ${itemName}`);
+        continue;
+      }
+      const modeOctal = formatOctalMode(st.mode);
+      if (st.isFile()) {
+        fileModesOctal[itemName] = modeOctal;
+        if (enforcePosix && isPosixPlatform() && (st.mode & 0o777) !== 0o600) {
+          errors.push(`Archivo sensible sin modo 600 (${itemName}): detectado ${modeOctal}.`);
+        }
+      } else if (st.isDirectory()) {
+        if (enforcePosix && isPosixPlatform() && (st.mode & 0o777) !== 0o700) {
+          errors.push(`Subdirectorio sin modo 700 (${itemName}): detectado ${modeOctal}.`);
+        }
+      }
+    }
+  } catch (err: any) {
+    errors.push(`No se pudo auditar el contenido del respaldo: ${err?.message || 'error'}`);
+  }
+
+  return {
+    valid: errors.length === 0,
+    manifest,
+    directoryModeOctal,
+    manifestModeOctal,
+    fileModesOctal,
+    errors,
+  };
+}
+
+/**
+ * Envoltura estricta de SOLO LECTURA para el diagnóstico:
+ * bloquea cualquier método HTTP distinto de GET y cualquier endpoint de escritura.
+ */
+export function createReadOnlyFetch(baseFetch: typeof fetch = fetch): typeof fetch {
+  const forbiddenEndpoints = [
+    ':batchCreate',
+    ':signUp',
+    ':signInWithPassword',
+    ':delete',
+    ':update',
+    ':commit',
+    ':batchWrite',
+    ':write',
+  ];
+
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const method = String(init?.method || 'GET').toUpperCase();
+    const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+    if (method !== 'GET') {
+      throw new Error(
+        `Operación detenida por seguridad: el diagnóstico es estrictamente de solo lectura (método bloqueado: ${method}).`
+      );
+    }
+    for (const frag of forbiddenEndpoints) {
+      if (urlStr.includes(frag)) {
+        throw new Error(
+          `Operación detenida por seguridad: endpoint de escritura bloqueado en modo diagnóstico (${frag}).`
+        );
+      }
+    }
+    return baseFetch(input, init);
+  }) as typeof fetch;
+}
+
+/**
+ * Compuerta fail-closed que verifica que el informe a imprimir por consola NO contiene
+ * correos electrónicos, nombres personales, UIDs, contraseñas, hashes, sales,
+ * rutas con usuario del sistema ni el token OAuth2.
+ */
+export function assertAnonymizedDiagnosticOutput(
+  outputText: string,
+  context: {
+    accessToken?: string;
+    cuentas: HistoricalAccountInput[];
+    firebaseUsers: ExistingFirebaseAuthUserSummary[];
+    rawPersonas?: Array<{ id: string; data: Record<string, any> }>;
+    projectId: string;
+  }
+): void {
+  const text = String(outputText || '');
+  const textLower = text.toLowerCase();
+
+  // 1. Nunca imprimir token OAuth2 ni fragmentos suyos
+  const token = String(context.accessToken || '').trim();
+  if (token.length >= 6) {
+    if (
+      text.includes(token) ||
+      (token.length >= 20 && (text.includes(token.slice(0, 16)) || text.includes(token.slice(-16))))
+    ) {
+      throw new Error('Operación detenida por seguridad: intento de impresión del token OAuth2 bloqueado.');
+    }
+  }
+
+  // 2. Nunca imprimir ninguna dirección de correo completa (local@dominio.tld)
+  if (FULL_EMAIL_PATTERN.test(text)) {
+    throw new Error('Operación detenida por seguridad: se detectó una dirección de correo en la salida anonimizada.');
+  }
+
+  // 3. Nunca imprimir la ruta de $HOME (que en Cloud Shell suele incluir el usuario de Google)
+  const home = os.homedir();
+  if (home && home.length > 1 && text.includes(path.resolve(home))) {
+    throw new Error('Operación detenida por seguridad: se detectó una ruta absoluta con usuario local en la salida.');
+  }
+
+  // Esqueleto estático del informe para evitar falsos positivos con palabras de cabecera (ADMIN, GUARDIA, etc.)
+  const emptySummary = diagnoseAccountRecoveryReadOnly({
+    cuentas: [],
+    authLinks: [],
+    existingFirebaseUsers: [],
+    personas: [],
+    projectId: context.projectId,
+  });
+  const staticVocabularyLower = [
+    formatAnonymizedDiagnosticReport(emptySummary),
+    'sha256_v1',
+    'pbkdf2_sha256',
+    'standard_scrypt',
+    'algoritmo',
+    'simulación solo lectura; sin ejecución',
+    'copia previa verificable creada localmente',
+    'directorio privado exclusivo',
+    'manifiesto protegido',
+    'firebase_auth_export_previo.json',
+    'firestore_cuentas_previo.json',
+    'firestore_auth_links_previo.json',
+    'firestore_personas_previo.json',
+    'firestore_aceptaciones_pd_previo.json',
+    'backup_manifest_sha256.json',
+    'verificación de integridad sha-256 y permisos',
+    'ubicación verificada fuera de repositorios git/github/vercel',
+    'token oauth2 usado exclusivamente en memoria',
+    'modificaciones realizadas en firebase auth o firestore',
+  ]
+    .join('\n')
+    .toLowerCase();
+
+  // Retirar únicamente las huellas SHA-256 abreviadas del manifiesto para evitar falsos positivos
+  // con apellidos cortos en hexadecimal (p. ej. "Abad") al inspeccionar nombres/apellidos.
+  const textWithoutManifestHexLower = textLower.replace(/sha-256 [0-9a-f]{16}\.\.\./g, 'sha-256 [hash]...');
+
+  // 4. Comprobar ausencia estricta de hashes, sales, teléfonos y tokens (sin excepciones)
+  const unconditionalForbidden = new Set<string>();
+  const identifierForbidden = new Set<string>();
+  const nameWordForbidden = new Set<string>();
+
+  for (const c of context.cuentas || []) {
+    if (typeof c.passwordHash === 'string' && c.passwordHash.trim().length >= 6) {
+      unconditionalForbidden.add(c.passwordHash.trim());
+    }
+    if (typeof c.passwordSalt === 'string' && c.passwordSalt.trim().length >= 6) {
+      unconditionalForbidden.add(c.passwordSalt.trim());
+    }
+    for (const idVal of [c.uid, c.id, c.email, c.username]) {
+      if (typeof idVal === 'string' && idVal.trim().length >= 5) {
+        identifierForbidden.add(idVal.trim());
+      }
+    }
+    if (typeof c.nombre === 'string' && c.nombre.trim().length >= 4) {
+      nameWordForbidden.add(c.nombre.trim());
+    }
+  }
+
+  for (const u of context.firebaseUsers || []) {
+    if (
+      typeof u.passwordHash === 'string' &&
+      u.passwordHash.trim().length >= 6 &&
+      u.passwordHash.trim().toUpperCase() !== 'REDACTED'
+    ) {
+      unconditionalForbidden.add(u.passwordHash.trim());
+    }
+    if (typeof u.salt === 'string' && u.salt.trim().length >= 6) {
+      unconditionalForbidden.add(u.salt.trim());
+    }
+    if (typeof u.phoneNumber === 'string' && u.phoneNumber.trim().length >= 6) {
+      unconditionalForbidden.add(u.phoneNumber.trim());
+    }
+    for (const idVal of [u.localId, u.email]) {
+      if (typeof idVal === 'string' && idVal.trim().length >= 5) {
+        identifierForbidden.add(idVal.trim());
+      }
+    }
+    if (typeof u.displayName === 'string' && u.displayName.trim().length >= 4) {
+      nameWordForbidden.add(u.displayName.trim());
+    }
+  }
+
+  for (const p of context.rawPersonas || []) {
+    for (const idVal of [p.id, p.data?.email, p.data?.dni, p.data?.telefono]) {
+      if (typeof idVal === 'string' && idVal.trim().length >= 5) {
+        identifierForbidden.add(idVal.trim());
+      }
+    }
+    for (const nameVal of [p.data?.nombre, p.data?.apellidos]) {
+      if (typeof nameVal === 'string' && nameVal.trim().length >= 4) {
+        nameWordForbidden.add(nameVal.trim());
+      }
+    }
+  }
+
+  for (const secret of unconditionalForbidden) {
+    if (text.includes(secret)) {
+      throw new Error('Operación detenida por seguridad: se detectó un hash, sal o dato sensible en la salida.');
+    }
+  }
+
+  for (const item of identifierForbidden) {
+    const itemLower = item.toLowerCase();
+    if (staticVocabularyLower.includes(itemLower)) continue;
+    if (textWithoutManifestHexLower.includes(itemLower)) {
+      throw new Error('Operación detenida por seguridad: se detectó un identificador o correo en la salida.');
+    }
+  }
+
+  for (const nameVal of nameWordForbidden) {
+    const nameLower = nameVal.toLowerCase();
+    if (staticVocabularyLower.includes(nameLower)) continue;
+    const escaped = nameLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const boundaryRe = new RegExp(`(^|[^a-z0-9áéíóúüñ])${escaped}($|[^a-z0-9áéíóúüñ])`, 'i');
+    if (boundaryRe.test(textWithoutManifestHexLower)) {
+      throw new Error('Operación detenida por seguridad: se detectó un nombre personal en la salida.');
+    }
+  }
 }
 
 // ============================================================================
@@ -326,7 +871,7 @@ export function canProceedToCreateArquero(params: {
 }
 
 // ============================================================================
-// CAPA DE RED CON OAUTH2 EFÍMERO DEL PROPIETARIO (ZERO-IAM / CLOUD SHELL)
+// CAPA DE RED CON OAUTH2 EFÍMERO DEL PROPIETARIO (EXCLUSIVAMENTE EN MEMORIA)
 // ============================================================================
 
 function getOwnerOAuthAccessToken(): string {
@@ -336,17 +881,51 @@ function getOwnerOAuthAccessToken(): string {
     const out = execFileSync('gcloud', ['auth', 'print-access-token'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 15_000,
     }).trim();
     if (!out) {
-      throw new Error('gcloud auth print-access-token devolvió una cadena vacía.');
+      throw new Error('gcloud auth print-access-token devolvió una respuesta vacía.');
     }
     return out;
+  } catch {
+    throw new Error(
+      'Operación detenida: no se pudo obtener el token OAuth2 del propietario en memoria mediante `gcloud auth print-access-token`. ' +
+        'Ejecuta esta instrucción en Google Cloud Shell (https://shell.cloud.google.com/?project=startup-sanctuary-sln7n) ' +
+        'autenticado con la cuenta propietaria del proyecto.'
+    );
+  }
+}
+
+async function parseStrictJsonResponse(resp: Response, sourceLabel: string, accessToken: string): Promise<any> {
+  const rawText = await resp.text();
+  if (!resp.ok) {
+    let apiStatus = '';
+    try {
+      const parsed = JSON.parse(rawText);
+      apiStatus = String(parsed?.error?.status || parsed?.error?.message || '').trim();
+    } catch {
+      apiStatus = resp.statusText || '';
+    }
+    const safeDetail = redactSecretFromText(apiStatus, [accessToken]).slice(0, 180);
+    if (resp.status === 401 || resp.status === 403) {
+      throw new Error(
+        `Operación detenida por falta de permisos en ${sourceLabel} (HTTP ${resp.status}${safeDetail ? `: ${safeDetail}` : ''}). No se realizaron cambios.`
+      );
+    }
+    throw new Error(
+      `Operación detenida por fallo de lectura en ${sourceLabel} (HTTP ${resp.status}${safeDetail ? `: ${safeDetail}` : ''}). No se realizaron cambios.`
+    );
+  }
+
+  try {
+    const parsed = rawText.trim() ? JSON.parse(rawText) : {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('estructura JSON inesperada');
+    }
+    return parsed;
   } catch (err: any) {
     throw new Error(
-      'No se pudo obtener token OAuth2 del propietario mediante `gcloud auth print-access-token`. ' +
-        'Ejecuta este comando en Google Cloud Shell (https://shell.cloud.google.com/?project=startup-sanctuary-sln7n) ' +
-        'o tras ejecutar `gcloud auth login` localmente. ' +
-        `Detalle: ${err?.message || 'gcloud no disponible'}`
+      `Operación detenida: respuesta JSON ilegible al leer ${sourceLabel} (${err?.message || 'parse error'}).`
     );
   }
 }
@@ -370,12 +949,11 @@ async function fetchAllFirebaseAuthUsers(
         Authorization: `Bearer ${accessToken}`,
         'x-goog-user-project': cfg.projectId,
       },
+      signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS),
     });
-    const json: any = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      throw new Error(
-        `Error consultando Firebase Authentication (accounts:batchGet HTTP ${resp.status}): ${json?.error?.message || resp.statusText}`
-      );
+    const json = await parseStrictJsonResponse(resp, 'Firebase Authentication (accounts:batchGet)', accessToken);
+    if (json.users !== undefined && !Array.isArray(json.users)) {
+      throw new Error('Operación detenida: respuesta inválida en Firebase Authentication (campo users no es lista).');
     }
     if (Array.isArray(json.users)) {
       users.push(...json.users);
@@ -408,12 +986,11 @@ async function fetchAllFirestoreCollectionDocs(
         Authorization: `Bearer ${accessToken}`,
         'x-goog-user-project': cfg.projectId,
       },
+      signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS),
     });
-    const json: any = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      throw new Error(
-        `Error leyendo colección Firestore /${collectionName} (HTTP ${resp.status}): ${json?.error?.message || resp.statusText}`
-      );
+    const json = await parseStrictJsonResponse(resp, `Firestore /${collectionName}`, accessToken);
+    if (json.documents !== undefined && !Array.isArray(json.documents)) {
+      throw new Error(`Operación detenida: respuesta inválida en Firestore /${collectionName}.`);
     }
     if (Array.isArray(json.documents)) {
       for (const rawDoc of json.documents) {
@@ -454,13 +1031,13 @@ async function patchFirestoreDocument(
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({ fields: encodeFirestoreFields(fieldsObj) }),
+    signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS),
   });
 
   if (!resp.ok) {
     const errJson: any = await resp.json().catch(() => ({}));
-    throw new Error(
-      `Error escribiendo Firestore /${docPath} (HTTP ${resp.status}): ${errJson?.error?.message || resp.statusText}`
-    );
+    const safeMsg = redactSecretFromText(String(errJson?.error?.message || resp.statusText), [accessToken]);
+    throw new Error(`Error escribiendo Firestore /${docPath} (HTTP ${resp.status}): ${safeMsg}`);
   }
 }
 
@@ -476,6 +1053,7 @@ async function identityToolkitSignInWithPassword(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password, returnSecureToken: true }),
+      signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS),
     }
   );
   const json: any = await resp.json().catch(() => ({}));
@@ -501,6 +1079,7 @@ async function identityToolkitSignUpWithPassword(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password, returnSecureToken: true }),
+      signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS),
     }
   );
   const json: any = await resp.json().catch(() => ({}));
@@ -528,6 +1107,7 @@ async function identityToolkitSelfDeleteByIdToken(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ idToken }),
+      signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS),
     }
   );
   if (!resp.ok) {
@@ -552,13 +1132,13 @@ async function identityToolkitBatchCreate(
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS),
     }
   );
   const json: any = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    throw new Error(
-      `accounts:batchCreate rechazado (HTTP ${resp.status}): ${json?.error?.message || resp.statusText}`
-    );
+    const safeMsg = redactSecretFromText(String(json?.error?.message || resp.statusText), [accessToken]);
+    throw new Error(`accounts:batchCreate rechazado (HTTP ${resp.status}): ${safeMsg}`);
   }
   return { errors: Array.isArray(json.error) ? json.error : [] };
 }
@@ -596,23 +1176,50 @@ function normalizePersonaDocs(docs: Array<{ id: string; data: Record<string, any
 // EJECUCIÓN DE FASES CLI
 // ============================================================================
 
-async function runFaseDiagnostico(cfg: FirebaseProjectRuntimeConfig): Promise<void> {
-  const accessToken = getOwnerOAuthAccessToken();
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const backupDir = path.resolve(process.cwd(), 'recuperacion_backups', stamp);
-  fs.mkdirSync(backupDir, { recursive: true });
+/**
+ * Fase 1: Diagnóstico estrictamente de SOLO LECTURA + copia de seguridad privada
+ * exclusiva (700/600, fuera de Git, sin sobrescribir copias previas, verificada con SHA-256).
+ */
+export async function runFaseDiagnostico(
+  cfg: FirebaseProjectRuntimeConfig,
+  options?: RunDiagnosticoOptions
+): Promise<RunDiagnosticoResult> {
+  // 1. Pre-validación de ruta destino ANTES de cualquier lectura o escritura (fuera de Git y no destructiva)
+  if (options?.workDir) {
+    const resolvedWorkDir = path.resolve(options.workDir);
+    assertPathOutsideGitRepository(resolvedWorkDir);
+    if (fs.existsSync(resolvedWorkDir)) {
+      throw new Error(
+        `Operación detenida para proteger copias anteriores: el directorio indicado ya existe (${redactHomePath(resolvedWorkDir)}).`
+      );
+    }
+  } else if (options?.backupRoot) {
+    assertPathOutsideGitRepository(path.resolve(options.backupRoot));
+  } else {
+    assertPathOutsideGitRepository(path.join(os.homedir(), 'recuperacion_zero_iam_privado'));
+  }
 
+  // 2. Token OAuth2 exclusivamente en memoria + capa de red estrictamente de solo lectura
+  const accessToken = String(options?.accessToken || '').trim() || getOwnerOAuthAccessToken();
+  const readOnlyFetch = createReadOnlyFetch(options?.fetchImpl || fetch);
+
+  // 3. Lectura íntegra ANTES de crear el directorio de respaldo (si falla permiso o lectura, se detiene sin crear copias parciales)
   const [fbUsers, rawCuentas, rawAuthLinks, rawPersonas, rawAceptaciones] = await Promise.all([
-    fetchAllFirebaseAuthUsers(cfg, accessToken),
-    fetchAllFirestoreCollectionDocs(cfg, 'cuentas', accessToken),
-    fetchAllFirestoreCollectionDocs(cfg, 'auth_links', accessToken),
-    fetchAllFirestoreCollectionDocs(cfg, 'personas', accessToken),
-    fetchAllFirestoreCollectionDocs(cfg, 'aceptaciones_proteccion_datos', accessToken),
+    fetchAllFirebaseAuthUsers(cfg, accessToken, readOnlyFetch),
+    fetchAllFirestoreCollectionDocs(cfg, 'cuentas', accessToken, readOnlyFetch),
+    fetchAllFirestoreCollectionDocs(cfg, 'auth_links', accessToken, readOnlyFetch),
+    fetchAllFirestoreCollectionDocs(cfg, 'personas', accessToken, readOnlyFetch),
+    fetchAllFirestoreCollectionDocs(cfg, 'aceptaciones_proteccion_datos', accessToken, readOnlyFetch),
   ]);
 
   const cuentas = normalizeCuentasDocs(rawCuentas);
   const authLinks = normalizeAuthLinkDocs(rawAuthLinks);
   const personas = normalizePersonaDocs(rawPersonas);
+
+  // 4. Crear directorio de trabajo exclusivo con permisos 700 (jamás borra ni sobrescribe anteriores)
+  const backupDir = options?.workDir
+    ? createExclusivePrivateDirectory(options.workDir)
+    : buildDefaultExclusiveBackupDir(options?.backupRoot);
 
   const backupFiles: Array<{ fileName: string; source: string; count: number; content: unknown }> = [
     {
@@ -647,10 +1254,14 @@ async function runFaseDiagnostico(cfg: FirebaseProjectRuntimeConfig): Promise<vo
     },
   ];
 
+  // 5. Escribir cada archivo de respaldo de forma exclusiva (wx) con modo 600 y verificar ausencia de token
   const manifestEntries: BackupFileManifestEntry[] = [];
   for (const item of backupFiles) {
     const dest = path.join(backupDir, item.fileName);
-    writePrivateFile(dest, JSON.stringify(item.content, null, 2));
+    writePrivateFile(dest, JSON.stringify(item.content, null, 2), {
+      exclusive: true,
+      forbiddenSubstrings: [accessToken],
+    });
     const stats = sha256File(dest);
     manifestEntries.push({
       fileName: item.fileName,
@@ -668,24 +1279,25 @@ async function runFaseDiagnostico(cfg: FirebaseProjectRuntimeConfig): Promise<vo
     firestoreDatabaseId: cfg.firestoreDatabaseId,
     files: manifestEntries,
   };
-  writePrivateFile(path.join(backupDir, 'BACKUP_MANIFEST_SHA256.json'), JSON.stringify(manifest, null, 2));
-
-  // Simulación B1 local (0 cambios en producción)
-  const simDir = path.join(backupDir, 'simulacion_b1');
-  fs.mkdirSync(simDir, { recursive: true });
-  const plan = buildSafeB1MigrationPlan({
-    cuentas,
-    authLinks,
-    existingFirebaseUsers: fbUsers,
-    projectId: cfg.projectId,
-    allowLinkedUidWhenLocalIdHasNoPassword: true,
+  const manifestPath = path.join(backupDir, 'BACKUP_MANIFEST_SHA256.json');
+  writePrivateFile(manifestPath, JSON.stringify(manifest, null, 2), {
+    exclusive: true,
+    forbiddenSubstrings: [accessToken],
   });
-  for (const batch of plan.batches) {
-    writePrivateFile(path.join(simDir, batch.fileName), JSON.stringify({ users: batch.users }, null, 2));
-  }
-  const probe = buildIsolatedB1ProbeFixture({ projectId: cfg.projectId });
-  writePrivateFile(path.join(simDir, 'probe_b1_isolated.json'), JSON.stringify(probe.firebaseImportPayload, null, 2));
 
+  // 6. Verificación obligatoria post-escritura: integridad SHA-256 + permisos 700/600 + ausencia de token
+  const verifiedIntegrity = verifyBackupManifestIntegrity(backupDir, {
+    enforcePosixPermissions: true,
+    requireCompleteDiagnosticSet: true,
+    forbiddenSecrets: [accessToken],
+  });
+  if (!verifiedIntegrity.valid) {
+    throw new Error(
+      `Operación detenida: la verificación de integridad o permisos de la copia privada falló:\n- ${verifiedIntegrity.errors.join('\n- ')}`
+    );
+  }
+
+  // 7. Calcular informe 100 % anonimizado en memoria y validar ausencia total de PII/secretos antes de imprimir
   const summary = diagnoseAccountRecoveryReadOnly({
     cuentas,
     authLinks,
@@ -694,19 +1306,51 @@ async function runFaseDiagnostico(cfg: FirebaseProjectRuntimeConfig): Promise<vo
     projectId: cfg.projectId,
   });
 
-  // Imprimir EXCLUSIVAMENTE el informe anonimizado y hashes de la copia previa (CERO PII, CERO secretos)
-  console.log(formatAnonymizedDiagnosticReport(summary));
-  console.log('');
-  console.log('6. Copia previa verificable creada localmente (modo 600, fuera de Git):');
-  console.log(`  - Directorio de respaldo: ${path.relative(process.cwd(), backupDir)}`);
-  for (const f of manifestEntries) {
-    console.log(`  - ${f.fileName}: ${f.recordCount} registros | ${f.bytes} bytes | SHA-256 ${f.sha256.slice(0, 16)}...`);
-  }
-  console.log('  - Modificaciones realizadas en Firebase Auth o Firestore: 0 (SOLO LECTURA)');
+  const displayDir = redactHomePath(backupDir);
+  const reportLines = [
+    formatAnonymizedDiagnosticReport(summary),
+    '',
+    '7. Copia previa verificable creada localmente (fuera de Git):',
+    `  - Directorio privado exclusivo (modo ${verifiedIntegrity.directoryModeOctal || '700'}): ${displayDir}`,
+    `  - Manifiesto protegido (modo ${verifiedIntegrity.manifestModeOctal || '600'}): BACKUP_MANIFEST_SHA256.json`,
+    ...manifestEntries.map(
+      (f) =>
+        `  - ${f.fileName} (modo ${verifiedIntegrity.fileModesOctal[f.fileName] || '600'}): ${f.recordCount} registros | ${f.bytes} bytes | SHA-256 ${f.sha256.slice(0, 16)}...`
+    ),
+    '  - Verificación de integridad SHA-256 y permisos (700/600): OK',
+    '  - Ubicación verificada fuera de repositorios Git/GitHub/Vercel: OK',
+    '  - Token OAuth2 usado exclusivamente en memoria (no impreso ni guardado): OK',
+    '  - Modificaciones realizadas en Firebase Auth o Firestore: 0 (SOLO LECTURA)',
+  ];
+  const fullOutput = reportLines.join('\n');
+
+  assertAnonymizedDiagnosticOutput(fullOutput, {
+    accessToken,
+    cuentas,
+    firebaseUsers: fbUsers,
+    rawPersonas,
+    projectId: cfg.projectId,
+  });
+
+  const writeOut = options?.outputWriter || ((text: string) => console.log(text));
+  writeOut(fullOutput);
+
+  return {
+    backupDir,
+    manifestPath,
+    manifest,
+    summary,
+    anonymizedReport: fullOutput,
+    verifiedIntegrity,
+  };
 }
 
 async function runFaseValidarSonda(cfg: FirebaseProjectRuntimeConfig, backupDir: string): Promise<void> {
-  const integrity = verifyBackupManifestIntegrity(backupDir);
+  assertPathOutsideGitRepository(backupDir);
+  const integrity = verifyBackupManifestIntegrity(backupDir, {
+    enforcePosixPermissions: true,
+    requireCompleteDiagnosticSet: true,
+  });
   if (!integrity.valid) {
     throw new Error(`Validación de copia previa fallida:\n- ${integrity.errors.join('\n- ')}`);
   }
@@ -777,7 +1421,9 @@ async function runFaseValidarSonda(cfg: FirebaseProjectRuntimeConfig, backupDir:
     cleanupVerified: true,
     realAccountsTouched: 0,
   };
-  writePrivateFile(path.join(path.resolve(backupDir), 'PROBE_VALIDATED.json'), JSON.stringify(marker, null, 2));
+  writePrivateFile(path.join(path.resolve(backupDir), 'PROBE_VALIDATED.json'), JSON.stringify(marker, null, 2), {
+    forbiddenSubstrings: [accessToken],
+  });
 
   console.log('=== VALIDACIÓN DE SONDA SINTÉTICA AISLADA B1: PASS ===');
   console.log('  - Importación SHA256 (rounds=1, SALT_AND_PASSWORD, allowOverwrite=false): OK');
@@ -794,7 +1440,11 @@ async function runFaseEjecutarB1(
   if (!confirmed) {
     throw new Error('Ejecución B1 detenida: requiere confirmación explícita --confirmar-b1.');
   }
-  const integrity = verifyBackupManifestIntegrity(backupDir);
+  assertPathOutsideGitRepository(backupDir);
+  const integrity = verifyBackupManifestIntegrity(backupDir, {
+    enforcePosixPermissions: true,
+    requireCompleteDiagnosticSet: true,
+  });
   if (!integrity.valid) {
     throw new Error(`Copia previa no verificada:\n- ${integrity.errors.join('\n- ')}`);
   }
@@ -825,7 +1475,6 @@ async function runFaseEjecutarB1(
   const importedLocalIds = new Set<string>();
 
   for (const batch of plan.batches) {
-    // Sub-lotes seguros de hasta 100 cuentas
     for (let i = 0; i < batch.users.length; i += 100) {
       const slice = batch.users.slice(i, i + 100);
       const payload = buildBatchCreatePayload({ ...batch, users: slice });
@@ -843,7 +1492,6 @@ async function runFaseEjecutarB1(
     }
   }
 
-  // Registrar /auth_links/{firebaseUid} para cada cuenta B1 importada sin sobrescribir vínculos ajenos
   const existingLinkByFbUid = new Map<string, AuthLinkRecord>();
   for (const l of authLinks) {
     if (l.firebaseUid) existingLinkByFbUid.set(l.firebaseUid, l);
@@ -892,7 +1540,11 @@ async function runFaseActivarB2(
   if (!confirmed) {
     throw new Error('Activación B2 detenida: requiere confirmación explícita --confirmar-b2.');
   }
-  const integrity = verifyBackupManifestIntegrity(backupDir);
+  assertPathOutsideGitRepository(backupDir);
+  const integrity = verifyBackupManifestIntegrity(backupDir, {
+    enforcePosixPermissions: true,
+    requireCompleteDiagnosticSet: true,
+  });
   if (!integrity.valid) {
     throw new Error(`Copia previa no verificada:\n- ${integrity.errors.join('\n- ')}`);
   }
@@ -920,7 +1572,6 @@ async function runFaseActivarB2(
     allowLinkedUidWhenLocalIdHasNoPassword: true,
   });
 
-  // Seguridad: impedir ejecución B2 masiva si todavía existen cuentas recuperables por B1
   const pendingB1Count = plan.batches.reduce((s, b) => s + b.users.length, 0);
   if (pendingB1Count > 0) {
     throw new Error(
@@ -1000,9 +1651,13 @@ async function runFaseActivarB2(
 
   let deliveryPath = '(ninguno — 0 cuentas activadas por B2)';
   if (activatedCount > 0) {
-    const fullDeliveryPath = path.join(path.resolve(backupDir), 'entrega_privada_b2.txt');
-    writePrivateFile(fullDeliveryPath, deliveryLines.join('\n') + '\n');
-    deliveryPath = path.relative(process.cwd(), fullDeliveryPath);
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const fullDeliveryPath = path.join(path.resolve(backupDir), `entrega_privada_b2_${stamp}.txt`);
+    writePrivateFile(fullDeliveryPath, deliveryLines.join('\n') + '\n', {
+      exclusive: true,
+      forbiddenSubstrings: [accessToken],
+    });
+    deliveryPath = redactHomePath(fullDeliveryPath);
   }
 
   console.log('=== ACTIVACIÓN INDIVIDUAL CONTROLADA B2 COMPLETADA ===');
@@ -1021,7 +1676,11 @@ async function runFaseCrearArquero(
   if (!confirmed) {
     throw new Error('Creación de Arquero detenida: requiere confirmación explícita --confirmar-arquero.');
   }
-  const integrity = verifyBackupManifestIntegrity(backupDir);
+  assertPathOutsideGitRepository(backupDir);
+  const integrity = verifyBackupManifestIntegrity(backupDir, {
+    enforcePosixPermissions: true,
+    requireCompleteDiagnosticSet: true,
+  });
   if (!integrity.valid) {
     throw new Error(`Copia previa no verificada:\n- ${integrity.errors.join('\n- ')}`);
   }
@@ -1091,20 +1750,25 @@ async function runFaseCrearArquero(
     { mustNotExist: true }
   );
 
-  const deliveryPath = path.join(path.resolve(backupDir), 'entrega_privada_arquero.txt');
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const deliveryPath = path.join(path.resolve(backupDir), `entrega_privada_arquero_${stamp}.txt`);
   writePrivateFile(
     deliveryPath,
     [
       '=== CREDENCIAL TEMPORAL PRIVADA — ADMINISTRADOR ARQUERO (ELIMINAR TRAS PRIMER ACCESO) ===',
       `Generado: ${nowIso}`,
       'URL Producción: https://copia-ug-y-us.vercel.app',
-      `Usuario: Arquero`,
+      'Usuario: Arquero',
       `Contraseña temporal: ${tempPassword}`,
       'Acciones obligatorias en primer acceso:',
       '  1. Cambiar la contraseña temporal por una contraseña personal definitiva.',
       '  2. Aceptar el Aviso de Privacidad vigente (2026-11-27-v4).',
       '  3. Eliminar este archivo local inmediatamente después.',
-    ].join('\n') + '\n'
+    ].join('\n') + '\n',
+    {
+      exclusive: true,
+      forbiddenSubstrings: [accessToken],
+    }
   );
 
   console.log('=== CREACIÓN DE ADMINISTRADOR PRINCIPAL ARQUERO COMPLETADA ===');
@@ -1114,13 +1778,13 @@ async function runFaseCrearArquero(
   console.log('  - Cambio obligatorio de contraseña en primer acceso: SÍ');
   console.log('  - Aceptación obligatoria de Aviso de Privacidad v4: SÍ');
   console.log('  - Cuentas históricas modificadas: 0');
-  console.log(`  - Archivo local privado de entrega (modo 600, fuera de Git): ${path.relative(process.cwd(), deliveryPath)}`);
+  console.log(`  - Archivo local privado de entrega (modo 600, fuera de Git): ${redactHomePath(deliveryPath)}`);
 }
 
 async function runFaseVerificarProd(cfg: FirebaseProjectRuntimeConfig, baseUrl: string): Promise<void> {
   const cleanUrl = baseUrl.replace(/\/+$/, '');
-  const healthResp = await fetch(`${cleanUrl}/api/health`);
-  const avisoResp = await fetch(`${cleanUrl}/api/proteccion-datos/aviso`);
+  const healthResp = await fetch(`${cleanUrl}/api/health`, { signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) });
+  const avisoResp = await fetch(`${cleanUrl}/api/proteccion-datos/aviso`, { signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) });
   const avisoJson: any = await avisoResp.json().catch(() => ({}));
 
   console.log('=== COMPROBACIÓN TÉCNICA DE PRODUCCIÓN ===');
@@ -1143,17 +1807,19 @@ function readArg(args: string[], prefix: string): string | null {
 const isDirectCli =
   typeof process !== 'undefined' &&
   process.argv[1] &&
-  process.argv[1].endsWith('operacionRecuperacionZeroIam.ts');
+  path.basename(process.argv[1]) === 'operacionRecuperacionZeroIam.ts';
 
 if (isDirectCli) {
   (async () => {
     const args = process.argv.slice(2);
     const fase = (readArg(args, '--fase') || '').trim().toLowerCase();
+    const repoRoot = readArg(args, '--repo-root') || resolveDefaultRepoRoot();
+    const workDir = readArg(args, '--work-dir') || undefined;
     const backupDir = readArg(args, '--backup-dir') || '';
-    const cfg = loadFirebaseProjectRuntimeConfig();
+    const cfg = loadFirebaseProjectRuntimeConfig(repoRoot);
 
     if (fase === 'diagnostico') {
-      await runFaseDiagnostico(cfg);
+      await runFaseDiagnostico(cfg, { workDir });
     } else if (fase === 'validar-sonda') {
       if (!backupDir) throw new Error('Debes indicar --backup-dir=<ruta_del_respaldo>');
       await runFaseValidarSonda(cfg, backupDir);
@@ -1171,15 +1837,17 @@ if (isDirectCli) {
       await runFaseVerificarProd(cfg, url);
     } else {
       console.log('Uso seguro (Zero-IAM / Google Cloud Shell):');
-      console.log('  npx tsx scripts/operacionRecuperacionZeroIam.ts --fase=diagnostico');
-      console.log('  npx tsx scripts/operacionRecuperacionZeroIam.ts --fase=validar-sonda --backup-dir=<dir>');
-      console.log('  npx tsx scripts/operacionRecuperacionZeroIam.ts --fase=ejecutar-b1 --backup-dir=<dir> --confirmar-b1');
-      console.log('  npx tsx scripts/operacionRecuperacionZeroIam.ts --fase=activar-b2 --backup-dir=<dir> --confirmar-b2');
-      console.log('  npx tsx scripts/operacionRecuperacionZeroIam.ts --fase=crear-arquero --backup-dir=<dir> --confirmar-arquero');
-      console.log('  npx tsx scripts/operacionRecuperacionZeroIam.ts --fase=verificar-prod --url=https://copia-ug-y-us.vercel.app');
+      console.log('  npx --yes tsx scripts/operacionRecuperacionZeroIam.ts --fase=diagnostico [--work-dir=<dir_fuera_de_git>]');
+      console.log('  npx --yes tsx scripts/operacionRecuperacionZeroIam.ts --fase=validar-sonda --backup-dir=<dir>');
+      console.log('  npx --yes tsx scripts/operacionRecuperacionZeroIam.ts --fase=ejecutar-b1 --backup-dir=<dir> --confirmar-b1');
+      console.log('  npx --yes tsx scripts/operacionRecuperacionZeroIam.ts --fase=activar-b2 --backup-dir=<dir> --confirmar-b2');
+      console.log('  npx --yes tsx scripts/operacionRecuperacionZeroIam.ts --fase=crear-arquero --backup-dir=<dir> --confirmar-arquero');
+      console.log('  npx --yes tsx scripts/operacionRecuperacionZeroIam.ts --fase=verificar-prod --url=https://copia-ug-y-us.vercel.app');
     }
   })().catch((err) => {
-    console.error(`[ERROR] ${err?.message || err}`);
+    const envTok = String(process.env.GOOGLE_OAUTH_ACCESS_TOKEN || '').trim();
+    const safeErr = redactSecretFromText(String(err?.message || err), envTok ? [envTok] : []);
+    console.error(`[ERROR] ${safeErr}`);
     process.exit(1);
   });
 }
