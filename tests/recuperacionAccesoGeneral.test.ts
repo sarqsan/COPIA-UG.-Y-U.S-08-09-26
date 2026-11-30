@@ -30,14 +30,25 @@ import {
 } from '../src/services/authClientService.js';
 import { hashPasswordPbkdf2 } from '../src/utils/cryptoHelper.js';
 import {
+  buildDeterministicLinkedB1Uid,
   buildIsolatedB1ProbeFixture,
   buildSafeB1MigrationPlan,
+  classifyFirebaseAuthUserProvider,
   classifyHistoricalPasswordHash,
   convertHistoricalAccountToFirebaseAuthImportRecord,
   diagnoseAccountRecoveryReadOnly,
   formatAnonymizedDiagnosticReport,
   verifyFirebaseAuthImportEquivalence,
 } from '../scripts/prepararImportacionAuthB1.js';
+import {
+  buildBatchCreatePayload,
+  canProceedToCreateArquero,
+  decodeFirestoreDocument,
+  encodeFirestoreFields as encodeOpFirestoreFields,
+  generateSafeTemporaryPassword,
+  verifyBackupManifestIntegrity,
+  writePrivateFile,
+} from '../scripts/operacionRecuperacionZeroIam.js';
 import {
   PROTECCION_DATOS_AVISO_VERSION,
   PROTECCION_DATOS_TEXTO_ID,
@@ -542,7 +553,13 @@ async function run() {
       const explicit = buildLoginTechnicalIdentifierCandidates('garcia.rol1@portal.es');
       assert.equal(explicit.valid, true);
       assert.equal(explicit.primaryTechnicalId, 'garcia.rol1@portal.es');
-      assert.deepEqual(explicit.fallbackTechnicalIds, []);
+      assert.ok(explicit.fallbackTechnicalIds.includes('garcia.rol1@grupo.local'));
+      assert.ok(explicit.fallbackTechnicalIds.includes('garciarol1@grupo.local'));
+
+      const explicitExternal = buildLoginTechnicalIdentifierCandidates('usuario@gmail.com');
+      assert.equal(explicitExternal.valid, true);
+      assert.equal(explicitExternal.primaryTechnicalId, 'usuario@gmail.com');
+      assert.deepEqual(explicitExternal.fallbackTechnicalIds, []);
     });
 
     // -----------------------------------------------------------------------
@@ -1411,6 +1428,317 @@ async function run() {
         });
         assert.equal(deniedProvision.status, 403, `${label} NO debe poder crear administradores`);
       }
+    });
+
+    // -----------------------------------------------------------------------
+    // R-11: Clasificación técnica estricta de identidades sin correo en Firebase Auth
+    //       (caso real de 1 propietario con correo + 13 identidades sin correo),
+    //       desglose por rol/unidad y recuperación B1 vía /auth_links sin sobrescribir
+    // -----------------------------------------------------------------------
+    await test('R-11: Clasificación técnica de identidades sin correo (sin asumir anónimas) + B1 seguro vía /auth_links sin sobrescribir localId', async () => {
+      assert.equal(
+        classifyFirebaseAuthUserProvider({ localId: 'u1', providerUserInfo: [] }),
+        'NO_PROVIDER_NO_EMAIL'
+      );
+      assert.equal(
+        classifyFirebaseAuthUserProvider({
+          localId: 'u2',
+          email: 'owner@gmail.com',
+          providerUserInfo: [{ providerId: 'google.com' }],
+        }),
+        'GOOGLE_ONLY'
+      );
+      assert.equal(
+        classifyFirebaseAuthUserProvider({
+          localId: 'u3',
+          phoneNumber: '+34600000000',
+          providerUserInfo: [{ providerId: 'phone' }],
+        }),
+        'PHONE_ONLY'
+      );
+      assert.equal(
+        classifyFirebaseAuthUserProvider({
+          localId: 'u4',
+          passwordHash: 'REDACTED',
+          providerUserInfo: [],
+        }),
+        'NO_PROVIDER_NO_EMAIL'
+      );
+      assert.equal(
+        classifyFirebaseAuthUserProvider({
+          localId: 'u5',
+          passwordHash: 'REDACTED',
+          email: 'admin2@grupo.local',
+          providerUserInfo: [{ providerId: 'password' }],
+        }),
+        'PASSWORD'
+      );
+
+      const saltA = 'sal_r11_a';
+      const hashA = crypto.createHash('sha256').update(`${saltA}:ClaveR11A!2026`, 'utf8').digest('hex');
+      const saltB = 'sal_r11_b';
+      const hashB = crypto.createHash('sha256').update(`${saltB}:ClaveR11B!2026`, 'utf8').digest('hex');
+
+      // Simulación del escenario reportado: 1 propietario con correo Google + 13 identidades sin correo
+      // (2 coinciden con UID de /cuentas, 1 coincide con /auth_links, 10 sin vínculo)
+      const fbUsers = [
+        {
+          localId: 'fb-owner-google',
+          email: 'propietario.privado@gmail.com',
+          providerUserInfo: [{ providerId: 'google.com' }],
+        },
+        { localId: 'admin-2-uid', providerUserInfo: [] }, // coincide con /cuentas/admin-2-uid
+        { localId: 'u-rol1-us', providerUserInfo: [] }, // coincide con /cuentas/u-rol1-us
+        { localId: 'fb-noprov-linked', providerUserInfo: [] }, // coincide con /auth_links
+        ...Array.from({ length: 10 }, (_, i) => ({
+          localId: `fb-noprov-unlinked-${i + 1}`,
+          providerUserInfo: [],
+        })),
+      ];
+
+      const cuentas = [
+        {
+          uid: 'admin-2-uid',
+          username: 'admin2',
+          email: 'admin2@grupo.local',
+          nombre: 'Admin Dos',
+          rol: 'ADMIN',
+          tipoServicio: 'GUARDIA',
+          activo: true,
+          passwordHash: hashA,
+          passwordSalt: saltA,
+        },
+        {
+          uid: 'u-rol1-us',
+          personaId: 'p-us-1',
+          username: 'martínrol1',
+          email: 'martin.rol1@portal.es',
+          nombre: 'Martín',
+          rol: 'USUARIO',
+          tipoServicio: 'US',
+          activo: true,
+          passwordHash: hashB,
+          passwordSalt: saltB,
+        },
+        {
+          uid: 'u-rol2-ug',
+          personaId: 'p-ug-2',
+          username: 'ruizrol2',
+          email: 'ruiz.rol2@portal.local',
+          nombre: 'Ruiz',
+          rol: 'USUARIO',
+          tipoServicio: 'GUARDIA',
+          activo: true,
+        },
+      ];
+      const personas = [
+        { id: 'p-us-1', empleo: 'ROL 1', tipoServicio: 'US', grupo: 'US_SEGURIDAD', activo: true },
+        { id: 'p-ug-2', empleo: 'ROL 2', tipoServicio: 'GUARDIA', grupo: 'GRUPO 1', activo: true },
+      ];
+      const authLinks = [
+        { firebaseUid: 'fb-noprov-linked', cuentaUid: 'u-rol2-ug', authMethod: 'LEGACY_UNCLASSIFIED' },
+      ];
+
+      const diag = diagnoseAccountRecoveryReadOnly({
+        cuentas,
+        authLinks,
+        existingFirebaseUsers: fbUsers,
+        personas,
+      });
+
+      assert.equal(diag.totals.firebaseAuthTotal, 14);
+      assert.equal(diag.firebaseAuthBreakdown.googleOnly, 1);
+      assert.equal(diag.firebaseAuthBreakdown.password, 0);
+      assert.equal(diag.firebaseAuthBreakdown.noProviderNoEmailTotal, 13);
+      assert.equal(diag.firebaseAuthBreakdown.noProviderNoEmailMatchingCuentaUid, 2);
+      assert.equal(diag.firebaseAuthBreakdown.noProviderNoEmailMatchingAuthLink, 1);
+      assert.equal(diag.firebaseAuthBreakdown.noProviderNoEmailUnlinked, 10);
+      assert.equal(diag.roleBreakdownActive.ADMIN, 1);
+      assert.equal(diag.roleBreakdownActive.ROL_1, 1);
+      assert.equal(diag.roleBreakdownActive.ROL_2, 1);
+      assert.equal(diag.totals.firestoreUsActive, 1);
+      assert.equal(diag.totals.firestoreUgActive, 2);
+      assert.equal(diag.discrepancies.legacyInternalDomainInFirestoreCuentas, 2);
+
+      // Con linked B1 seguro: las 2 cuentas con hash cuyo UID existía sin correo/contraseña
+      // son recuperables vía /auth_links SIN sobrescribir ningún localId existente
+      assert.equal(diag.recoveryStateActiveAccounts.recoverableB1PreservingPassword, 2);
+      assert.equal(diag.recoveryStateActiveAccounts.recoverableB1DirectUid, 0);
+      assert.equal(diag.recoveryStateActiveAccounts.recoverableB1ViaAuthLink, 2);
+      assert.equal(diag.recoveryStateActiveAccounts.requiresB2IndividualReset, 1);
+
+      // Invariante de contabilidad 100 % exacta de cuentas activas
+      const accounted =
+        diag.recoveryStateActiveAccounts.alreadyActivePasswordDirect +
+        diag.recoveryStateActiveAccounts.alreadyActivePasswordViaAuthLink +
+        diag.recoveryStateActiveAccounts.recoverableB1PreservingPassword +
+        diag.recoveryStateActiveAccounts.requiresB2IndividualReset +
+        diag.recoveryStateActiveAccounts.existingLocalIdWithoutPassword +
+        diag.recoveryStateActiveAccounts.blockedCollisions;
+      assert.equal(accounted, diag.totals.firestoreCuentasActive);
+
+      const safeLinkedPlan = buildSafeB1MigrationPlan({
+        cuentas,
+        authLinks,
+        existingFirebaseUsers: fbUsers,
+        allowLinkedUidWhenLocalIdHasNoPassword: true,
+      });
+      assert.equal(safeLinkedPlan.authLinksToCreate.length, 2);
+      assert.equal(
+        safeLinkedPlan.authLinksToCreate[0].firebaseUid,
+        buildDeterministicLinkedB1Uid('admin-2-uid')
+      );
+      assert.equal(safeLinkedPlan.authLinksToCreate[0].cuentaUid, 'admin-2-uid');
+      assert.equal(safeLinkedPlan.authLinksToCreate[0].mode, 'LINKED_NON_OVERWRITE_UID');
+
+      const report = formatAnonymizedDiagnosticReport(diag);
+      assert.ok(report.includes('Sin proveedor y sin correo'));
+      assert.equal(report.includes('propietario.privado@gmail.com'), false);
+      assert.equal(report.includes('admin-2-uid'), false);
+      assert.equal(report.includes(hashA), false);
+    });
+
+    // -----------------------------------------------------------------------
+    // R-12: Respaldo de solo lectura cuando el usuario teclea explícitamente
+    //       un dominio interno heredado (@portal.es / @portal.local)
+    // -----------------------------------------------------------------------
+    await test('R-12: Login tolera entrada explícita con @portal.es/@portal.local cayendo a @grupo.local, sin afectar correos externos', async () => {
+      const legacyTyped = buildLoginTechnicalIdentifierCandidates('garcia.rol1@portal.es');
+      assert.equal(legacyTyped.valid, true);
+      assert.equal(legacyTyped.primaryTechnicalId, 'garcia.rol1@portal.es');
+      assert.ok(legacyTyped.fallbackTechnicalIds.includes('garcia.rol1@grupo.local'));
+      assert.ok(legacyTyped.fallbackTechnicalIds.includes('garciarol1@grupo.local'));
+
+      const externalTyped = buildLoginTechnicalIdentifierCandidates('externo@gmail.com');
+      assert.equal(externalTyped.valid, true);
+      assert.equal(externalTyped.primaryTechnicalId, 'externo@gmail.com');
+      assert.deepEqual(externalTyped.fallbackTechnicalIds, []);
+    });
+
+    // -----------------------------------------------------------------------
+    // R-13: Guardas de seguridad del orquestador Zero-IAM (codec REST, manifiesto
+    //       SHA-256, allowOverwrite=false y bloqueo de Arquero antes de recuperar)
+    // -----------------------------------------------------------------------
+    await test('R-13: Orquestador Zero-IAM valida codec Firestore, integridad SHA-256, allowOverwrite=false y bloquea Arquero si quedan cuentas pendientes', async () => {
+      // 1) Codec Firestore REST v1 roundtrip
+      const encoded = encodeOpFirestoreFields({
+        uid: 'admin-2-uid',
+        activo: true,
+        tokenValidAfter: 1760000000,
+        personaId: null,
+        tags: ['ADMIN', 'UG'],
+        meta: { ok: true, count: 2 },
+      });
+      const decoded = decodeFirestoreDocument({
+        name: 'projects/p/databases/d/documents/cuentas/admin-2-uid',
+        fields: encoded,
+      });
+      assert.equal(decoded.id, 'admin-2-uid');
+      assert.equal(decoded.data.activo, true);
+      assert.equal(decoded.data.tokenValidAfter, 1760000000);
+      assert.equal(decoded.data.personaId, null);
+      assert.deepEqual(decoded.data.tags, ['ADMIN', 'UG']);
+      assert.deepEqual(decoded.data.meta, { ok: true, count: 2 });
+
+      // 2) Payload Identity Toolkit batchCreate siempre exige allowOverwrite: false
+      const payload = buildBatchCreatePayload({
+        batchKey: 'sha256_v1',
+        hashKind: 'SHA256_V1',
+        cliCommand: 'test',
+        fileName: 'b1.json',
+        users: [
+          {
+            localId: 'u-1',
+            email: 'u1@grupo.local',
+            emailVerified: false,
+            passwordHash: 'AAAA',
+            salt: 'BBBB',
+            disabled: false,
+          },
+        ],
+      });
+      assert.equal(payload.allowOverwrite, false);
+      assert.equal(payload.hashAlgorithm, 'SHA256');
+      assert.equal(payload.rounds, 1);
+      assert.equal(payload.passwordHashOrder, 'SALT_AND_PASSWORD');
+
+      // 3) Verificación de integridad SHA-256 del manifiesto de respaldo
+      const tmpBackupDir = path.resolve(process.cwd(), 'tmp_b1_probe', `test-manifest-${Date.now()}`);
+      try {
+        const samplePath = path.join(tmpBackupDir, 'firebase_auth_export_previo.json');
+        const content = JSON.stringify({ users: [] });
+        writePrivateFile(samplePath, content);
+        const sha = crypto.createHash('sha256').update(content, 'utf8').digest('hex');
+        writePrivateFile(
+          path.join(tmpBackupDir, 'BACKUP_MANIFEST_SHA256.json'),
+          JSON.stringify({
+            schemaVersion: 1,
+            createdAtIso: new Date().toISOString(),
+            projectId: 'test',
+            firestoreDatabaseId: '(default)',
+            files: [
+              {
+                fileName: 'firebase_auth_export_previo.json',
+                collectionOrSource: 'firebase_auth',
+                recordCount: 0,
+                bytes: Buffer.byteLength(content, 'utf8'),
+                sha256: sha,
+              },
+            ],
+          })
+        );
+        assert.equal(verifyBackupManifestIntegrity(tmpBackupDir).valid, true);
+
+        // Alteración del archivo rompe la verificación SHA-256
+        writePrivateFile(samplePath, JSON.stringify({ users: [{ localId: 'tampered' }] }));
+        const tamperedCheck = verifyBackupManifestIntegrity(tmpBackupDir);
+        assert.equal(tamperedCheck.valid, false);
+        assert.ok(tamperedCheck.errors.some((e) => e.includes('SHA-256')));
+      } finally {
+        fs.rmSync(tmpBackupDir, { recursive: true, force: true });
+      }
+
+      // 4) Bloqueo estricto de Arquero mientras queden cuentas existentes pendientes o colisión
+      const pwdTemp = generateSafeTemporaryPassword('arquero', 'Arquero', 16);
+      assert.ok(pwdTemp.length >= 16);
+
+      const gateBlockedPending = canProceedToCreateArquero({
+        cuentas: [
+          { uid: 'admin-2-uid', username: 'admin2', rol: 'ADMIN', activo: true },
+        ],
+        authLinks: [],
+        existingFirebaseUsers: [],
+      });
+      assert.equal(gateBlockedPending.allowed, false);
+      assert.equal(gateBlockedPending.pendingExistingActiveAccounts, 1);
+
+      const gateBlockedCollision = canProceedToCreateArquero({
+        cuentas: [
+          { uid: 'admin-2-uid', username: 'admin2', rol: 'ADMIN', activo: true },
+          { uid: 'existing-arq', username: 'Arquero', rol: 'ADMIN', activo: true },
+        ],
+        authLinks: [],
+        existingFirebaseUsers: [
+          { localId: 'admin-2-uid', email: 'admin2@grupo.local', providerUserInfo: [{ providerId: 'password' }] },
+          { localId: 'existing-arq', email: 'arquero@grupo.local', providerUserInfo: [{ providerId: 'password' }] },
+        ],
+      });
+      assert.equal(gateBlockedCollision.allowed, false);
+      assert.equal(gateBlockedCollision.collisionDetected, true);
+
+      const gateAllowed = canProceedToCreateArquero({
+        cuentas: [
+          { uid: 'admin-2-uid', username: 'admin2', rol: 'ADMIN', activo: true },
+          { uid: 'u-rol1', username: 'garciarol1', rol: 'USUARIO', activo: true },
+        ],
+        authLinks: [],
+        existingFirebaseUsers: [
+          { localId: 'admin-2-uid', email: 'admin2@grupo.local', providerUserInfo: [{ providerId: 'password' }] },
+          { localId: 'u-rol1', email: 'garciarol1@grupo.local', providerUserInfo: [{ providerId: 'password' }] },
+        ],
+      });
+      assert.equal(gateAllowed.allowed, true);
+      assert.equal(gateAllowed.pendingExistingActiveAccounts, 0);
     });
   } finally {
     await new Promise<void>((resolve) => apiServer.close(() => resolve()));

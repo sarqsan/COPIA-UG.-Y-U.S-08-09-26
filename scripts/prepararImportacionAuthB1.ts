@@ -24,6 +24,7 @@ export const DEFAULT_FIREBASE_PROJECT_ID = 'startup-sanctuary-sln7n';
 export interface HistoricalAccountInput {
   uid: string;
   id?: string;
+  personaId?: string | null;
   username?: string;
   email?: string;
   nombre?: string;
@@ -36,20 +37,51 @@ export interface HistoricalAccountInput {
   tokenValidAfter?: number;
 }
 
+export interface PersonaSummaryInput {
+  id: string;
+  empleo?: string | null;
+  grupo?: string | null;
+  tipoServicio?: string | null;
+  activo?: boolean;
+}
+
 export interface ExistingFirebaseAuthUserSummary {
   localId: string;
   email?: string;
+  phoneNumber?: string;
   disabled?: boolean;
   passwordHash?: string;
-  providerUserInfo?: Array<{ providerId?: string }>;
+  createdAt?: string;
+  lastSignedInAt?: string;
+  lastLoginAt?: string;
+  customAuth?: boolean;
+  providerUserInfo?: Array<{ providerId?: string; email?: string; rawId?: string }>;
 }
+
+export type FirebaseAuthProviderClassification =
+  | 'PASSWORD'
+  | 'GOOGLE_ONLY'
+  | 'PHONE_ONLY'
+  | 'FEDERATED_OTHER'
+  | 'NO_PROVIDER_NO_EMAIL'
+  | 'EMAIL_NO_PASSWORD_NO_PROVIDER';
 
 export interface AuthLinkRecord {
   firebaseUid: string;
   cuentaUid?: unknown;
+  personaId?: string | null;
   authMethod?: string;
   activo?: boolean;
   technicalEmail?: string;
+}
+
+export interface PlannedB1AuthLink {
+  firebaseUid: string;
+  cuentaUid: string;
+  personaId: string | null;
+  technicalEmail: string;
+  authMethod: 'PASSWORD_LOCAL';
+  mode: 'DIRECT_UID' | 'LINKED_NON_OVERWRITE_UID';
 }
 
 export type HistoricalHashKind =
@@ -93,6 +125,7 @@ export interface B1MigrationPlan {
   projectId: string;
   totalInputAccounts: number;
   batches: B1ImportBatch[];
+  authLinksToCreate: PlannedB1AuthLink[];
   requiresB2Activation: Array<{
     cuentaUid: string;
     username: string;
@@ -105,6 +138,8 @@ export interface B1MigrationPlan {
     username: string;
     canonicalEmail: string;
     reason: 'EXISTING_LOCAL_ID' | 'EXISTING_EMAIL' | 'EXISTING_AUTH_LINK_PASSWORD';
+    existingFirebaseProvider?: FirebaseAuthProviderClassification;
+    existingFirebaseHasPassword?: boolean;
   }>;
   skippedDisabled: Array<{
     cuentaUid: string;
@@ -334,32 +369,74 @@ export function verifyFirebaseAuthImportEquivalence(params: {
   return false;
 }
 
-function firebaseUserHasPasswordCredential(u: ExistingFirebaseAuthUserSummary): boolean {
-  if (typeof u.passwordHash === 'string' && u.passwordHash.trim().length > 0) return true;
-  if (Array.isArray(u.providerUserInfo)) {
-    return u.providerUserInfo.some((p) => p?.providerId === 'password');
-  }
-  // Cuando el resumen mínimo solo aporta email interno sin providerUserInfo explícito
+export function classifyFirebaseAuthUserProvider(
+  u: ExistingFirebaseAuthUserSummary
+): FirebaseAuthProviderClassification {
+  const providers = Array.isArray(u.providerUserInfo)
+    ? u.providerUserInfo
+        .map((p) => String(p?.providerId || '').trim().toLowerCase())
+        .filter(Boolean)
+    : [];
   const email = String(u.email || '').trim().toLowerCase();
-  return (
-    email.endsWith('@grupo.local') ||
-    email.endsWith('@portal.local') ||
-    email.endsWith('@portal.es')
-  );
+  const phone = String(u.phoneNumber || '').trim();
+  const hasPasswordHash =
+    typeof u.passwordHash === 'string' &&
+    u.passwordHash.trim().length > 0 &&
+    u.passwordHash.trim().toUpperCase() !== 'REDACTED';
+
+  if (hasPasswordHash || providers.includes('password')) {
+    return 'PASSWORD';
+  }
+  if (providers.includes('google.com')) {
+    return 'GOOGLE_ONLY';
+  }
+  if (providers.includes('phone') || phone.length > 0) {
+    return 'PHONE_ONLY';
+  }
+  if (providers.length > 0) {
+    return 'FEDERATED_OTHER';
+  }
+  // Sin providerUserInfo explícito: clasificar estrictamente por presencia técnica de correo
+  if (!email) {
+    return 'NO_PROVIDER_NO_EMAIL';
+  }
+  // Cuando el resumen mínimo solo aporta email sin providerUserInfo (ej. fixture reducido)
+  if (!Array.isArray(u.providerUserInfo)) {
+    if (
+      email.endsWith('@grupo.local') ||
+      email.endsWith('@portal.local') ||
+      email.endsWith('@portal.es')
+    ) {
+      return 'PASSWORD';
+    }
+    if (email.endsWith('@gmail.com') || email.endsWith('@googlemail.com')) {
+      return 'GOOGLE_ONLY';
+    }
+  }
+  return 'EMAIL_NO_PASSWORD_NO_PROVIDER';
+}
+
+function firebaseUserHasPasswordCredential(u: ExistingFirebaseAuthUserSummary): boolean {
+  return classifyFirebaseAuthUserProvider(u) === 'PASSWORD';
 }
 
 function firebaseUserHasGoogleProvider(u: ExistingFirebaseAuthUserSummary): boolean {
-  if (Array.isArray(u.providerUserInfo)) {
-    return u.providerUserInfo.some((p) => p?.providerId === 'google.com');
-  }
-  const email = String(u.email || '').trim().toLowerCase();
-  return email.endsWith('@gmail.com') || email.endsWith('@googlemail.com');
+  return classifyFirebaseAuthUserProvider(u) === 'GOOGLE_ONLY';
+}
+
+export function buildDeterministicLinkedB1Uid(cuentaUid: string): string {
+  const digest = crypto.createHash('sha256').update(`b1-link:${cuentaUid}`, 'utf8').digest('hex');
+  return `b1link-${digest.slice(0, 24)}`;
 }
 
 /**
  * Genera el plan de migración B1 seguro con protección estricta anti-sobrescritura:
  * - Excluye cualquier cuenta cuyo `uid` (`localId`), `email` o vínculo activo de
  *   contraseña en `/auth_links` ya exista en Firebase Auth.
+ * - Opcionalmente (`allowLinkedUidWhenLocalIdHasNoPassword: true`), cuando un `localId`
+ *   ya existe en Firebase Auth SIN correo ni contraseña (p. ej. identidad sin proveedor),
+ *   emite una identidad B1 independiente no colisionante + su vínculo `/auth_links` hacia
+ *   el `cuentaUid` histórico sin sobrescribir la identidad existente.
  * - Detecta colisiones internas de correo canónico antes de emitir ningún lote.
  * - Separa explícitamente las cuentas activas sin hash hacia activación controlada B2.
  */
@@ -368,8 +445,10 @@ export function buildSafeB1MigrationPlan(params: {
   existingFirebaseUsers: ExistingFirebaseAuthUserSummary[];
   authLinks?: AuthLinkRecord[];
   projectId?: string;
+  allowLinkedUidWhenLocalIdHasNoPassword?: boolean;
 }): B1MigrationPlan {
   const projectId = (params.projectId || DEFAULT_FIREBASE_PROJECT_ID).trim();
+  const allowLinkedForPasswordlessUid = Boolean(params.allowLinkedUidWhenLocalIdHasNoPassword);
   const existingByLocalId = new Map<string, ExistingFirebaseAuthUserSummary>();
   const existingLocalIds = new Set<string>();
   const existingEmails = new Set<string>();
@@ -411,6 +490,7 @@ export function buildSafeB1MigrationPlan(params: {
   }
 
   const batchMap = new Map<string, B1ImportBatch>();
+  const authLinksToCreate: PlannedB1AuthLink[] = [];
   const requiresB2Activation: B1MigrationPlan['requiresB2Activation'] = [];
   const skippedExistingInFirebaseAuth: B1MigrationPlan['skippedExistingInFirebaseAuth'] = [];
   const skippedDisabled: B1MigrationPlan['skippedDisabled'] = [];
@@ -427,22 +507,14 @@ export function buildSafeB1MigrationPlan(params: {
       continue;
     }
 
-    if (existingLocalIds.has(uid)) {
-      skippedExistingInFirebaseAuth.push({
-        cuentaUid: uid,
-        username,
-        canonicalEmail,
-        reason: 'EXISTING_LOCAL_ID',
-      });
-      continue;
-    }
-
     if (linkedPasswordCuentaUids.has(uid)) {
       skippedExistingInFirebaseAuth.push({
         cuentaUid: uid,
         username,
         canonicalEmail,
         reason: 'EXISTING_AUTH_LINK_PASSWORD',
+        existingFirebaseProvider: 'PASSWORD',
+        existingFirebaseHasPassword: true,
       });
       continue;
     }
@@ -457,6 +529,39 @@ export function buildSafeB1MigrationPlan(params: {
       continue;
     }
 
+    let targetImportLocalId = uid;
+    let linkMode: 'DIRECT_UID' | 'LINKED_NON_OVERWRITE_UID' = 'DIRECT_UID';
+
+    if (existingLocalIds.has(uid)) {
+      const existingUser = existingByLocalId.get(uid)!;
+      const existingProvider = classifyFirebaseAuthUserProvider(existingUser);
+      const existingHasPwd = existingProvider === 'PASSWORD';
+      if (
+        !allowLinkedForPasswordlessUid ||
+        existingHasPwd ||
+        existingProvider !== 'NO_PROVIDER_NO_EMAIL'
+      ) {
+        skippedExistingInFirebaseAuth.push({
+          cuentaUid: uid,
+          username,
+          canonicalEmail,
+          reason: 'EXISTING_LOCAL_ID',
+          existingFirebaseProvider: existingProvider,
+          existingFirebaseHasPassword: existingHasPwd,
+        });
+        continue;
+      }
+      // Identidad existente sin proveedor ni correo: NO se sobrescribe su localId;
+      // se crea una identidad B1 independiente vinculada al cuentaUid histórico vía /auth_links.
+      let candidateUid = buildDeterministicLinkedB1Uid(uid);
+      let suffix = 1;
+      while (existingLocalIds.has(candidateUid)) {
+        candidateUid = `${buildDeterministicLinkedB1Uid(uid)}-${suffix++}`;
+      }
+      targetImportLocalId = candidateUid;
+      linkMode = 'LINKED_NON_OVERWRITE_UID';
+    }
+
     const ownersForEmail = canonicalEmail ? emailOwners.get(canonicalEmail) || [] : [];
     if (ownersForEmail.length > 1) {
       collisions.push({
@@ -468,7 +573,11 @@ export function buildSafeB1MigrationPlan(params: {
       continue;
     }
 
-    const converted = convertHistoricalAccountToFirebaseAuthImportRecord(acc);
+    const converted = convertHistoricalAccountToFirebaseAuthImportRecord({
+      ...acc,
+      uid: targetImportLocalId,
+      username,
+    });
     if (!converted.ok || !converted.record) {
       requiresB2Activation.push({
         cuentaUid: uid,
@@ -516,12 +625,21 @@ export function buildSafeB1MigrationPlan(params: {
       batchMap.set(batchKey, batch);
     }
     batch.users.push(converted.record);
+    authLinksToCreate.push({
+      firebaseUid: targetImportLocalId,
+      cuentaUid: uid,
+      personaId: typeof acc.personaId === 'string' && acc.personaId.trim() ? acc.personaId.trim() : null,
+      technicalEmail: converted.record.email,
+      authMethod: 'PASSWORD_LOCAL',
+      mode: linkMode,
+    });
   }
 
   return {
     projectId,
     totalInputAccounts: params.cuentas.length,
     batches: Array.from(batchMap.values()),
+    authLinksToCreate,
     requiresB2Activation,
     skippedExistingInFirebaseAuth,
     skippedDisabled,
@@ -600,11 +718,30 @@ export interface AccountRecoveryDiagnosticSummary {
     firestoreCuentasDisabled: number;
     firestoreAdminActive: number;
     firestoreUserActive: number;
+    firestoreUgActive: number;
     firestoreUsActive: number;
     firebaseAuthTotal: number;
     firebaseAuthPasswordCount: number;
     firebaseAuthGoogleOnlyCount: number;
     authLinksTotal: number;
+  };
+  firebaseAuthBreakdown: {
+    password: number;
+    googleOnly: number;
+    phoneOnly: number;
+    federatedOther: number;
+    noProviderNoEmailTotal: number;
+    noProviderNoEmailMatchingCuentaUid: number;
+    noProviderNoEmailMatchingAuthLink: number;
+    noProviderNoEmailUnlinked: number;
+    emailNoPasswordNoProvider: number;
+    disabledInFirebaseAuth: number;
+  };
+  roleBreakdownActive: {
+    ADMIN: number;
+    ROL_1: number;
+    ROL_2: number;
+    OTRO: number;
   };
   firebaseAuthDomains: Record<string, number>;
   hashesInFirestore: {
@@ -618,7 +755,10 @@ export interface AccountRecoveryDiagnosticSummary {
     alreadyActivePasswordDirect: number;
     alreadyActivePasswordViaAuthLink: number;
     recoverableB1PreservingPassword: number;
+    recoverableB1DirectUid: number;
+    recoverableB1ViaAuthLink: number;
     requiresB2IndividualReset: number;
+    existingLocalIdWithoutPassword: number;
     blockedCollisions: number;
   };
   discrepancies: {
@@ -631,6 +771,7 @@ export interface AccountRecoveryDiagnosticSummary {
     legacyMsTokenValidAfter: number;
     legacyUsernameNeedsNormalization: number;
     legacyInternalDomainInAuth: number;
+    legacyInternalDomainInFirestoreCuentas: number;
   };
   b1BatchesPreview: Array<{
     batchKey: string;
@@ -642,13 +783,14 @@ export interface AccountRecoveryDiagnosticSummary {
 
 /**
  * Diagnóstico integral de SOLO LECTURA y 100 % ANONIMIZADO que cruza `/cuentas`,
- * `/auth_links` y `firebase auth:export` sin imprimir ni exponer contraseñas,
- * hashes, sales, correos, nombres de usuario ni datos personales.
+ * `/auth_links`, opcionalmente `/personas`, y `firebase auth:export` / `accounts:batchGet`
+ * sin imprimir ni exponer contraseñas, hashes, sales, correos, nombres de usuario ni UIDs.
  */
 export function diagnoseAccountRecoveryReadOnly(params: {
   cuentas: HistoricalAccountInput[];
   authLinks: AuthLinkRecord[];
   existingFirebaseUsers: ExistingFirebaseAuthUserSummary[];
+  personas?: PersonaSummaryInput[];
   projectId?: string;
 }): AccountRecoveryDiagnosticSummary {
   const projectId = (params.projectId || DEFAULT_FIREBASE_PROJECT_ID).trim();
@@ -658,19 +800,59 @@ export function diagnoseAccountRecoveryReadOnly(params: {
     if (uid) cuentasByUid.set(uid, c);
   }
 
+  const personasById = new Map<string, PersonaSummaryInput>();
+  for (const p of params.personas || []) {
+    const pid = String(p.id || '').trim();
+    if (pid) personasById.set(pid, p);
+  }
+
+  const authLinkByFirebaseUid = new Map<string, AuthLinkRecord>();
+  for (const link of params.authLinks || []) {
+    const fbUid = String(link.firebaseUid || '').trim();
+    if (fbUid) authLinkByFirebaseUid.set(fbUid, link);
+  }
+
   const fbByLocalId = new Map<string, ExistingFirebaseAuthUserSummary>();
   const firebaseAuthDomains: Record<string, number> = {};
-  let firebaseAuthPasswordCount = 0;
-  let firebaseAuthGoogleOnlyCount = 0;
   let legacyInternalDomainInAuth = 0;
+
+  const firebaseAuthBreakdown = {
+    password: 0,
+    googleOnly: 0,
+    phoneOnly: 0,
+    federatedOther: 0,
+    noProviderNoEmailTotal: 0,
+    noProviderNoEmailMatchingCuentaUid: 0,
+    noProviderNoEmailMatchingAuthLink: 0,
+    noProviderNoEmailUnlinked: 0,
+    emailNoPasswordNoProvider: 0,
+    disabledInFirebaseAuth: 0,
+  };
 
   for (const u of params.existingFirebaseUsers || []) {
     const lid = String(u.localId || '').trim();
     if (lid) fbByLocalId.set(lid, u);
-    const hasPwd = firebaseUserHasPasswordCredential(u);
-    const hasGoogle = firebaseUserHasGoogleProvider(u);
-    if (hasPwd) firebaseAuthPasswordCount += 1;
-    else if (hasGoogle) firebaseAuthGoogleOnlyCount += 1;
+    if (u.disabled === true) firebaseAuthBreakdown.disabledInFirebaseAuth += 1;
+
+    const classification = classifyFirebaseAuthUserProvider(u);
+    if (classification === 'PASSWORD') {
+      firebaseAuthBreakdown.password += 1;
+    } else if (classification === 'GOOGLE_ONLY') {
+      firebaseAuthBreakdown.googleOnly += 1;
+    } else if (classification === 'PHONE_ONLY') {
+      firebaseAuthBreakdown.phoneOnly += 1;
+    } else if (classification === 'FEDERATED_OTHER') {
+      firebaseAuthBreakdown.federatedOther += 1;
+    } else if (classification === 'NO_PROVIDER_NO_EMAIL') {
+      firebaseAuthBreakdown.noProviderNoEmailTotal += 1;
+      const matchesCuenta = Boolean(lid && cuentasByUid.has(lid));
+      const matchesLink = Boolean(lid && authLinkByFirebaseUid.has(lid));
+      if (matchesCuenta) firebaseAuthBreakdown.noProviderNoEmailMatchingCuentaUid += 1;
+      if (matchesLink) firebaseAuthBreakdown.noProviderNoEmailMatchingAuthLink += 1;
+      if (!matchesCuenta && !matchesLink) firebaseAuthBreakdown.noProviderNoEmailUnlinked += 1;
+    } else {
+      firebaseAuthBreakdown.emailNoPasswordNoProvider += 1;
+    }
 
     const email = String(u.email || '').trim().toLowerCase();
     const domain = email.includes('@') ? `@${email.split('@')[1]}` : '(sin_correo)';
@@ -725,9 +907,18 @@ export function diagnoseAccountRecoveryReadOnly(params: {
   let firestoreCuentasDisabled = 0;
   let firestoreAdminActive = 0;
   let firestoreUserActive = 0;
+  let firestoreUgActive = 0;
   let firestoreUsActive = 0;
   let legacyMsTokenValidAfter = 0;
   let legacyUsernameNeedsNormalization = 0;
+  let legacyInternalDomainInFirestoreCuentas = 0;
+
+  const roleBreakdownActive = {
+    ADMIN: 0,
+    ROL_1: 0,
+    ROL_2: 0,
+    OTRO: 0,
+  };
 
   const hashesInFirestore = {
     sha256V1: 0,
@@ -747,9 +938,38 @@ export function diagnoseAccountRecoveryReadOnly(params: {
       continue;
     }
     firestoreCuentasActive += 1;
-    if (String(acc.rol || '').toUpperCase() === 'ADMIN') firestoreAdminActive += 1;
-    else firestoreUserActive += 1;
-    if (String(acc.tipoServicio || '').toUpperCase() === 'US') firestoreUsActive += 1;
+    const isAdminAcc = String(acc.rol || '').toUpperCase() === 'ADMIN';
+    if (isAdminAcc) {
+      firestoreAdminActive += 1;
+      roleBreakdownActive.ADMIN += 1;
+    } else {
+      firestoreUserActive += 1;
+      const persona = acc.personaId ? personasById.get(String(acc.personaId)) : undefined;
+      const empleo = String(persona?.empleo || '').trim().toUpperCase();
+      if (empleo === 'ROL 1' || empleo === 'ROL1') {
+        roleBreakdownActive.ROL_1 += 1;
+      } else if (empleo === 'ROL 2' || empleo === 'ROL2') {
+        roleBreakdownActive.ROL_2 += 1;
+      } else {
+        const uNorm = resolveHistoricalAccountUsername(acc);
+        if (uNorm.endsWith('rol1')) roleBreakdownActive.ROL_1 += 1;
+        else if (uNorm.endsWith('rol2')) roleBreakdownActive.ROL_2 += 1;
+        else roleBreakdownActive.OTRO += 1;
+      }
+    }
+
+    const personaForUnit = acc.personaId ? personasById.get(String(acc.personaId)) : undefined;
+    const isUs =
+      String(acc.tipoServicio || '').toUpperCase() === 'US' ||
+      String(personaForUnit?.tipoServicio || '').toUpperCase() === 'US' ||
+      String(personaForUnit?.grupo || '').toUpperCase() === 'US_SEGURIDAD';
+    if (isUs) firestoreUsActive += 1;
+    else firestoreUgActive += 1;
+
+    const accEmailLower = String(acc.email || '').trim().toLowerCase();
+    if (accEmailLower.endsWith('@portal.local') || accEmailLower.endsWith('@portal.es')) {
+      legacyInternalDomainInFirestoreCuentas += 1;
+    }
 
     if (typeof acc.tokenValidAfter === 'number' && acc.tokenValidAfter >= 1e11) {
       legacyMsTokenValidAfter += 1;
@@ -781,14 +1001,31 @@ export function diagnoseAccountRecoveryReadOnly(params: {
     }
   }
 
-  const plan = buildSafeB1MigrationPlan({
+  // Evaluamos con allowLinkedUidWhenLocalIdHasNoPassword=true para saber cuántas cuentas
+  // conservan su contraseña incluso si un localId sin proveedor/sin correo ocupa el UID.
+  const planStrict = buildSafeB1MigrationPlan({
     cuentas: params.cuentas || [],
     authLinks: params.authLinks || [],
     existingFirebaseUsers: params.existingFirebaseUsers || [],
     projectId,
+    allowLinkedUidWhenLocalIdHasNoPassword: false,
+  });
+  const planWithSafeLinks = buildSafeB1MigrationPlan({
+    cuentas: params.cuentas || [],
+    authLinks: params.authLinks || [],
+    existingFirebaseUsers: params.existingFirebaseUsers || [],
+    projectId,
+    allowLinkedUidWhenLocalIdHasNoPassword: true,
   });
 
-  const recoverableB1PreservingPassword = plan.batches.reduce((sum, b) => sum + b.users.length, 0);
+  const recoverableB1DirectUid = planStrict.batches.reduce((sum, b) => sum + b.users.length, 0);
+  const recoverableB1Total = planWithSafeLinks.batches.reduce((sum, b) => sum + b.users.length, 0);
+  const recoverableB1ViaAuthLink = Math.max(0, recoverableB1Total - recoverableB1DirectUid);
+
+  // Cuentas activas cuyo uid existe en Firebase Auth SIN contraseña y SIN ser cubiertas por B1 ni B2
+  const existingLocalIdWithoutPassword = planWithSafeLinks.skippedExistingInFirebaseAuth.filter(
+    (s) => s.reason === 'EXISTING_LOCAL_ID' && s.existingFirebaseHasPassword === false
+  ).length;
 
   return {
     projectId,
@@ -798,20 +1035,26 @@ export function diagnoseAccountRecoveryReadOnly(params: {
       firestoreCuentasDisabled,
       firestoreAdminActive,
       firestoreUserActive,
+      firestoreUgActive,
       firestoreUsActive,
       firebaseAuthTotal: (params.existingFirebaseUsers || []).length,
-      firebaseAuthPasswordCount,
-      firebaseAuthGoogleOnlyCount,
+      firebaseAuthPasswordCount: firebaseAuthBreakdown.password,
+      firebaseAuthGoogleOnlyCount: firebaseAuthBreakdown.googleOnly,
       authLinksTotal: (params.authLinks || []).length,
     },
+    firebaseAuthBreakdown,
+    roleBreakdownActive,
     firebaseAuthDomains,
     hashesInFirestore,
     recoveryStateActiveAccounts: {
       alreadyActivePasswordDirect,
       alreadyActivePasswordViaAuthLink,
-      recoverableB1PreservingPassword,
-      requiresB2IndividualReset: plan.requiresB2Activation.length,
-      blockedCollisions: plan.collisions.length,
+      recoverableB1PreservingPassword: recoverableB1Total,
+      recoverableB1DirectUid,
+      recoverableB1ViaAuthLink,
+      requiresB2IndividualReset: planWithSafeLinks.requiresB2Activation.length,
+      existingLocalIdWithoutPassword,
+      blockedCollisions: planWithSafeLinks.collisions.length,
     },
     discrepancies: {
       authLinkMissingCuentaUid,
@@ -823,8 +1066,9 @@ export function diagnoseAccountRecoveryReadOnly(params: {
       legacyMsTokenValidAfter,
       legacyUsernameNeedsNormalization,
       legacyInternalDomainInAuth,
+      legacyInternalDomainInFirestoreCuentas,
     },
-    b1BatchesPreview: plan.batches.map((b) => ({
+    b1BatchesPreview: planWithSafeLinks.batches.map((b) => ({
       batchKey: b.batchKey,
       hashKind: b.hashKind,
       userCount: b.users.length,
@@ -855,9 +1099,18 @@ export function formatAnonymizedDiagnosticReport(summary: AccountRecoveryDiagnos
     '',
     '1. Recuento por sistema:',
     `  - Firestore /cuentas: ${summary.totals.firestoreCuentasTotal} total (${summary.totals.firestoreCuentasActive} activas, ${summary.totals.firestoreCuentasDisabled} desactivadas)`,
-    `    · Administradores activos: ${summary.totals.firestoreAdminActive}`,
-    `    · Usuarios ordinarios activos: ${summary.totals.firestoreUserActive} (ámbito U.S.: ${summary.totals.firestoreUsActive})`,
-    `  - Firebase Authentication: ${summary.totals.firebaseAuthTotal} usuarios (${summary.totals.firebaseAuthPasswordCount} con contraseña, ${summary.totals.firebaseAuthGoogleOnlyCount} solo Google)`,
+    `    · Por perfil (activas): ADMIN=${summary.roleBreakdownActive.ADMIN}, ROL 1=${summary.roleBreakdownActive.ROL_1}, ROL 2=${summary.roleBreakdownActive.ROL_2}, OTRO=${summary.roleBreakdownActive.OTRO}`,
+    `    · Por unidad (activas): U.G.=${summary.totals.firestoreUgActive}, U.S.=${summary.totals.firestoreUsActive}`,
+    `  - Firebase Authentication: ${summary.totals.firebaseAuthTotal} identidades (${summary.firebaseAuthBreakdown.disabledInFirebaseAuth} deshabilitadas)`,
+    `    · Con proveedor contraseña (password/hash): ${summary.firebaseAuthBreakdown.password}`,
+    `    · Solo Google (google.com): ${summary.firebaseAuthBreakdown.googleOnly}`,
+    `    · Solo teléfono (phone): ${summary.firebaseAuthBreakdown.phoneOnly}`,
+    `    · Otro proveedor federado: ${summary.firebaseAuthBreakdown.federatedOther}`,
+    `    · Sin proveedor y sin correo (providerUserInfo=[] sin email/teléfono): ${summary.firebaseAuthBreakdown.noProviderNoEmailTotal}`,
+    `        - Coinciden con UID de /cuentas: ${summary.firebaseAuthBreakdown.noProviderNoEmailMatchingCuentaUid}`,
+    `        - Coinciden con /auth_links: ${summary.firebaseAuthBreakdown.noProviderNoEmailMatchingAuthLink}`,
+    `        - Sin vínculo en /cuentas ni /auth_links: ${summary.firebaseAuthBreakdown.noProviderNoEmailUnlinked}`,
+    `    · Con correo pero sin contraseña ni proveedor: ${summary.firebaseAuthBreakdown.emailNoPasswordNoProvider}`,
     ...domainLines,
     `  - Firestore /auth_links: ${summary.totals.authLinksTotal} documentos`,
     '',
@@ -871,8 +1124,9 @@ export function formatAnonymizedDiagnosticReport(summary: AccountRecoveryDiagnos
     '3. Estado de recuperación de cuentas activas:',
     `  - Ya activas con contraseña directa (localId === uid): ${summary.recoveryStateActiveAccounts.alreadyActivePasswordDirect}`,
     `  - Ya activas con contraseña vía /auth_links válido: ${summary.recoveryStateActiveAccounts.alreadyActivePasswordViaAuthLink}`,
-    `  - Recuperables vía B1 conservando contraseña habitual: ${summary.recoveryStateActiveAccounts.recoverableB1PreservingPassword}`,
+    `  - Recuperables vía B1 conservando contraseña habitual: ${summary.recoveryStateActiveAccounts.recoverableB1PreservingPassword} (UID directo=${summary.recoveryStateActiveAccounts.recoverableB1DirectUid}, vía /auth_links sin sobrescribir=${summary.recoveryStateActiveAccounts.recoverableB1ViaAuthLink})`,
     `  - Requieren restablecimiento individual controlado (B2): ${summary.recoveryStateActiveAccounts.requiresB2IndividualReset}`,
+    `  - Con UID existente en Firebase Auth sin contraseña (no B1): ${summary.recoveryStateActiveAccounts.existingLocalIdWithoutPassword}`,
     `  - Bloqueadas por colisión interna (revisión previa): ${summary.recoveryStateActiveAccounts.blockedCollisions}`,
     '',
     '4. Discrepancias detectadas entre /cuentas, /auth_links y Firebase Auth:',
@@ -884,7 +1138,8 @@ export function formatAnonymizedDiagnosticReport(summary: AccountRecoveryDiagnos
     `  - Cuentas vinculadas solo a Google sin identidad contraseña: ${summary.discrepancies.googleOnlyLinkedWithoutPassword}`,
     `  - tokenValidAfter heredado en milisegundos (13 dígitos): ${summary.discrepancies.legacyMsTokenValidAfter}`,
     `  - username con tildes/mayúsculas/espacios a normalizar: ${summary.discrepancies.legacyUsernameNeedsNormalization}`,
-    `  - Identidades con dominio interno heredado (@portal.local / @portal.es): ${summary.discrepancies.legacyInternalDomainInAuth}`,
+    `  - Identidades con dominio interno heredado en Firebase Auth (@portal.local / @portal.es): ${summary.discrepancies.legacyInternalDomainInAuth}`,
+    `  - Cuentas con dominio interno heredado en Firestore /cuentas (@portal.local / @portal.es): ${summary.discrepancies.legacyInternalDomainInFirestoreCuentas}`,
     '',
     '5. Simulación de lotes B1 (sin ejecutar importación):',
     ...batchLines,

@@ -96,12 +96,23 @@ export function buildLegacyTechnicalEmailCandidates(
     pushUnique(`${localPart}@${domain}`);
   }
 
-  // Variante histórica de 6c17fe0 / seedService: `<apellido>.<rol1|rol2>@portal.es` / `.local`
+  // Variante histórica de 6c17fe0 / seedService: `<apellido>.<rol1|rol2>@grupo.local` / `@portal.es` / `@portal.local`
   const rolMatch = localPart.match(/^([a-z0-9_-]+?)(rol1|rol2)$/);
   if (rolMatch && rolMatch[1] && !rolMatch[1].endsWith('.')) {
     const dottedLocal = `${rolMatch[1]}.${rolMatch[2]}`;
+    pushUnique(`${dottedLocal}@${CANONICAL_TECHNICAL_AUTH_DOMAIN}`);
     for (const domain of LEGACY_TECHNICAL_AUTH_DOMAINS) {
       pushUnique(`${dottedLocal}@${domain}`);
+    }
+  }
+
+  // Variante inversa: si el identificador tiene punto (`garcia.rol1`), ofrecer también sin punto (`garciarol1`)
+  const dottedRolMatch = localPart.match(/^([a-z0-9_-]+)\.(rol1|rol2)$/);
+  if (dottedRolMatch && dottedRolMatch[1]) {
+    const compactLocal = `${dottedRolMatch[1]}${dottedRolMatch[2]}`;
+    pushUnique(`${compactLocal}@${CANONICAL_TECHNICAL_AUTH_DOMAIN}`);
+    for (const domain of LEGACY_TECHNICAL_AUTH_DOMAINS) {
+      pushUnique(`${compactLocal}@${domain}`);
     }
   }
 
@@ -154,12 +165,29 @@ export function buildLoginTechnicalIdentifierCandidates(rawIdentifier: string): 
       : parts[0].trim().toLowerCase();
     const fullEmail = `${localPart}@${domainPart}`;
     const validInternal = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(fullEmail);
+
+    // Si el usuario introdujo explícitamente un dominio técnico interno (p. ej. `@portal.es` o `@portal.local`),
+    // ofrecer respaldo de solo lectura hacia el dominio canónico `@grupo.local` y variantes internas equivalentes.
+    const fallbackForInternalEmail: string[] = [];
+    if (validInternal && isInternalDomain) {
+      const canonicalCandidate = `${localPart}@${CANONICAL_TECHNICAL_AUTH_DOMAIN}`;
+      const pushFallback = (email: string) => {
+        if (email && email !== fullEmail && !fallbackForInternalEmail.includes(email)) {
+          fallbackForInternalEmail.push(email);
+        }
+      };
+      pushFallback(canonicalCandidate);
+      for (const candidate of buildLegacyTechnicalEmailCandidates(localPart)) {
+        pushFallback(candidate);
+      }
+    }
+
     return {
       valid: validInternal,
       rawInput,
       normalizedUsername: validInternal ? localPart : '',
       primaryTechnicalId: validInternal ? fullEmail : '',
-      fallbackTechnicalIds: [],
+      fallbackTechnicalIds: fallbackForInternalEmail,
       usedInternalDomain: validInternal && domainPart === CANONICAL_TECHNICAL_AUTH_DOMAIN,
     };
   }
