@@ -21,6 +21,7 @@ import {
 import {
   provisionarAdminZeroIam,
   provisionarCuentaZeroIamAdmin,
+  sincronizarIndicesZeroIamAdmin,
 } from '../../services/authClientService';
 import {
   normalizarApellidoParaLogin,
@@ -80,7 +81,7 @@ import {
 } from '../../services/emailProgramacionScheduleHelper';
 
 export const AdminLayout: React.FC = () => {
-  const { currentCuenta, startReadOnlyImpersonation } = useAuth();
+  const { currentCuenta, isImpersonating, startReadOnlyImpersonation } = useAuth();
   const [activeTab, setActiveTab] = useState<AdminTab>('inicio');
   const [selectedPersona, setSelectedPersona] = useState<Persona | null>(null);
   const [grupoActiva, setGrupoActiva] = useState<TipoServicio>('GUARDIA');
@@ -108,6 +109,7 @@ export const AdminLayout: React.FC = () => {
   const [mostrarModalAviso, setMostrarModalAviso] = useState(false);
   const slotsPospuestosRef = React.useRef<Set<string>>(new Set());
   const slotsNotificadosRef = React.useRef<Set<string>>(new Set());
+  const indicesSyncTriggeredRef = React.useRef<boolean>(false);
 
   const fetchAllData = async () => {
     try {
@@ -119,6 +121,16 @@ export const AdminLayout: React.FC = () => {
       setPersonas(fetchedPersonas);
       setCuentas(fetchedCuentas);
       setAuditLogs(fetchedLogs);
+
+      // Sincronización idempotente y exclusiva de ADMIN de /directorio_operativo y cupos Zero-IAM
+      if (
+        !indicesSyncTriggeredRef.current &&
+        currentCuenta?.rol === 'ADMIN' &&
+        !isImpersonating
+      ) {
+        indicesSyncTriggeredRef.current = true;
+        sincronizarIndicesZeroIamAdmin().catch(() => {});
+      }
 
       // Asegurar copias diarias en segundo plano para ambas unidades
       asegurarBackupDiario('GUARDIA', {

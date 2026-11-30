@@ -35,6 +35,7 @@ import {
 import { generateInitialMockPersonas } from './seedService';
 import { getPersonas } from './personasService';
 import { asegurarCuentasParaPersonas } from './cuentasService';
+import { sincronizarIndicesZeroIamAdmin } from './authClientService';
 import {
   extraerFotografiaRol1,
   compararFotografiasRol1,
@@ -656,6 +657,9 @@ export const confirmarCuadrante = async (
   } catch (e) {
     console.warn('Error sincronizando cuentas al confirmar cuadrante:', e);
   }
+
+  // Sincronización idempotente exclusiva ADMIN de proyecciones /directorio_operativo
+  sincronizarIndicesZeroIamAdmin().catch(() => {});
 
   // Registrar auditoría inmutable
   await registrarAuditLog({

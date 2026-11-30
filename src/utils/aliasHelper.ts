@@ -121,6 +121,24 @@ export interface AliasBearingEntity {
 }
 
 /**
+ * Resuelve EXCLUSIVAMENTE un alias expresamente aprobado (campo `alias`) de un usuario o ficha
+ * de personal (U.G. o U.S.). NUNCA recurre al campo histórico `nombre`, evitando presentar un
+ * nombre histórico como alias activo si todavía no existe un alias aprobado.
+ */
+export function resolveApprovedAlias(
+  entity?: AliasBearingEntity | null,
+  secondary?: AliasBearingEntity | null
+): string | null {
+  const candidates = [entity?.alias, secondary?.alias];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim().length > 0) {
+      return c.trim();
+    }
+  }
+  return null;
+}
+
+/**
  * Resuelve el alias visible efectivo de un usuario o ficha de personal (U.G. o U.S.).
  * Prioriza siempre el alias libre elegido; si todavía no se ha definido, devuelve
  * el identificador actual existente para preservar compatibilidad con registros históricos.

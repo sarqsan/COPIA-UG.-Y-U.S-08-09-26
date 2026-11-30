@@ -28,11 +28,15 @@ import {
   Star,
 } from 'lucide-react';
 import {
-  formatUsuarioUG,
   getRolUG,
-  getApellidoUG,
   NOMBRE_GRUPO_UG,
 } from '../../utils/ugNomenclatura';
+import {
+  buildUnitRosterForMonthlyCuadranteUG,
+  extractDailyAssignedPersonnelUG,
+  getCuadranteDisplayAlias,
+  selectInitialMonthKeyUG,
+} from '../../utils/cuadranteDisplayHelper';
 import { CuadranteImpresionA4Modal } from './CuadranteImpresionA4Modal';
 import { getPatrullas } from '../../services/patrullaService';
 import { Patrulla } from '../../types/patrullaTypes';
@@ -63,11 +67,15 @@ export const CuadranteMensualView: React.FC<CuadranteMensualViewProps> = ({
   const effectiveIsAdminForExport = Boolean(isAdmin && authIsAdmin);
   const effectivePersonaIdForExport = currentPersonaId ?? currentPersona?.id ?? null;
 
-  // Mes seleccionado (por defecto Septiembre 2026)
-  const [selectedMesKey, setSelectedMesKey] = useState<string>('2026-09');
-  const [modoVista, setModoVista] = useState<'PERSONAL' | 'GENERAL'>(
-    !isAdmin && currentPersonaId ? 'PERSONAL' : 'GENERAL'
+  // Mes seleccionado inteligentemente según el ciclo con servicios disponibles
+  const [selectedMesKey, setSelectedMesKey] = useState<string>(() =>
+    selectInitialMonthKeyUG(
+      servicios,
+      MESES_CICLO.map((m) => m.key)
+    )
   );
+  // Por defecto mostrar siempre la matriz mensual completa de la unidad (Rol 1, Rol 2 y Admin)
+  const [modoVista, setModoVista] = useState<'PERSONAL' | 'GENERAL'>('GENERAL');
   const [filtroEmpleo, setFiltroEmpleo] = useState<'TODOS' | 'ROL 1' | 'ROL 2'>('TODOS');
   const [busqueda, setBusqueda] = useState('');
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
@@ -137,63 +145,29 @@ export const CuadranteMensualView: React.FC<CuadranteMensualViewProps> = ({
     return { patrullasPorFecha: porFecha, patrullaPorPersonaYFecha: porPersonaYFecha };
   }, [patrullas]);
 
-  // Filtrar y ordenar personas activas (ROL 1 primero, luego ROL 2)
-  const personasFiltradas = useMemo(() => {
-    // Identificar personas que participan en este cuadrante
-    const idsEnCuadrante = new Set<string>();
-    servicios.forEach((s) => {
-      s.titulares?.rol1?.forEach((t) => {
-        if (t?.personaIdReal) idsEnCuadrante.add(t.personaIdReal);
-        if (t?.personaIdOriginal) idsEnCuadrante.add(t.personaIdOriginal);
-      });
-      s.titulares?.rol2?.forEach((t) => {
-        if (t?.personaIdReal) idsEnCuadrante.add(t.personaIdReal);
-        if (t?.personaIdOriginal) idsEnCuadrante.add(t.personaIdOriginal);
-      });
-      if (s.imaginarias?.rol1?.personaIdReal) idsEnCuadrante.add(s.imaginarias.rol1.personaIdReal);
-      if (s.imaginarias?.rol1?.personaIdOriginal) idsEnCuadrante.add(s.imaginarias.rol1.personaIdOriginal);
-      if (s.imaginarias?.rol2?.personaIdReal) idsEnCuadrante.add(s.imaginarias.rol2.personaIdReal);
-      if (s.imaginarias?.rol2?.personaIdOriginal) idsEnCuadrante.add(s.imaginarias.rol2.personaIdOriginal);
+  // Plantilla completa de la unidad U.G. (aislada de U.S., incluyendo personal con servicios asignados)
+  const plantillaCompletaUnidad = useMemo(() => {
+    return buildUnitRosterForMonthlyCuadranteUG(personas, servicios, {
+      filtroEmpleo: 'TODOS',
+      busqueda: '',
+      isAdmin,
     });
+  }, [personas, servicios, isAdmin]);
 
-    let activas = personas.filter((p) => p.activo);
-    if (idsEnCuadrante.size > 0) {
-      activas = activas.filter((p) => idsEnCuadrante.has(p.id));
-    }
+  const plantillaPorId = useMemo(() => {
+    const map = new Map<string, Persona>();
+    plantillaCompletaUnidad.forEach((p) => map.set(p.id, p));
+    return map;
+  }, [plantillaCompletaUnidad]);
 
-    const rol1 = activas
-      .filter((p) => p.empleo === 'ROL 1')
-      .sort(
-        (a, b) =>
-          (a.ordenRotacion ?? 999) - (b.ordenRotacion ?? 999) ||
-          a.nombre.localeCompare(b.nombre)
-      );
-    const rol2 = activas
-      .filter((p) => p.empleo === 'ROL 2')
-      .sort(
-        (a, b) =>
-          (a.ordenRotacion ?? 999) - (b.ordenRotacion ?? 999) ||
-          a.nombre.localeCompare(b.nombre)
-      );
-
-    let lista = [...rol1, ...rol2];
-
-    if (filtroEmpleo !== 'TODOS') {
-      lista = lista.filter((p) => p.empleo === filtroEmpleo);
-    }
-
-    if (busqueda.trim()) {
-      const q = busqueda.toLowerCase();
-      lista = lista.filter(
-        (p) =>
-          p.nombre.toLowerCase().includes(q) ||
-          p.grupo.toLowerCase().includes(q) ||
-          p.empleo.toLowerCase().includes(q)
-      );
-    }
-
-    return lista;
-  }, [personas, servicios, filtroEmpleo, busqueda]);
+  // Filtrar y ordenar plantilla de la unidad (ROL 1 primero, luego ROL 2, ordenado por rotación y alias)
+  const personasFiltradas = useMemo(() => {
+    return buildUnitRosterForMonthlyCuadranteUG(personas, servicios, {
+      filtroEmpleo,
+      busqueda,
+      isAdmin,
+    });
+  }, [personas, servicios, filtroEmpleo, busqueda, isAdmin]);
 
   // Generar lista de días del mes actual
   const diasDelMes = useMemo(() => {
@@ -375,7 +349,7 @@ export const CuadranteMensualView: React.FC<CuadranteMensualViewProps> = ({
                 <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
                 <input
                   type="text"
-                  placeholder="Buscar por nombre..."
+                  placeholder="Buscar por alias o rol..."
                   value={busqueda}
                   onChange={(e) => setBusqueda(e.target.value)}
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-1.5 text-xs text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-hidden dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
@@ -394,7 +368,7 @@ export const CuadranteMensualView: React.FC<CuadranteMensualViewProps> = ({
                       : 'text-slate-600 dark:text-slate-400'
                   }`}
                 >
-                  Todos ({filtroEmpleo === 'TODOS' && !busqueda.trim() ? personasFiltradas.length : personas.filter((p) => p.activo).length})
+                  Todos ({plantillaCompletaUnidad.length})
                 </button>
                 <button
                   onClick={() => setFiltroEmpleo('ROL 1')}
@@ -575,7 +549,7 @@ export const CuadranteMensualView: React.FC<CuadranteMensualViewProps> = ({
                   {getRolUG(currentPersonaObj.empleo)}
                 </span>
                 <h3 className="text-sm font-bold text-white">
-                  Calendario de {getApellidoUG(currentPersonaObj.nombre)} — {mesActualInfo.nombre}
+                  Calendario de {getCuadranteDisplayAlias(currentPersonaObj, 'GUARDIA', { isAdmin })} — {mesActualInfo.nombre}
                 </h3>
               </div>
               <p className="text-xs text-slate-300 mt-1">
@@ -795,6 +769,41 @@ export const CuadranteMensualView: React.FC<CuadranteMensualViewProps> = ({
                         Libre
                       </span>
                     )}
+
+                    {/* Compañeros con servicio asignado en este mismo día */}
+                    {d.servicio && (esServicio || esCobertura || esImaginaria) && (() => {
+                      const asignadosDia = extractDailyAssignedPersonnelUG(
+                        d.servicio,
+                        plantillaCompletaUnidad,
+                        currentPersonaObj.id,
+                        { isAdmin }
+                      ).filter((slot) => Boolean(slot.personaId));
+                      if (asignadosDia.length === 0) return null;
+                      return (
+                        <div
+                          className={`mt-2 pt-1.5 border-t space-y-0.5 text-[10px] ${
+                            esServicio || esCobertura
+                              ? 'border-white/15 text-slate-200'
+                              : 'border-amber-300/60 text-amber-950 dark:text-amber-200'
+                          }`}
+                        >
+                          <span className="block text-[9px] font-bold uppercase tracking-wider opacity-75">
+                            Servicio del día:
+                          </span>
+                          {asignadosDia.map((slot) => (
+                            <div key={slot.slotKey} className="flex items-center justify-between gap-1 truncate">
+                              <span className="truncate font-semibold">
+                                {slot.aliasVisible}
+                                {slot.esUsuarioActual ? ' (Tú)' : ''}
+                              </span>
+                              <span className="text-[8px] font-black uppercase opacity-75 shrink-0">
+                                {slot.rol}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               );
@@ -848,7 +857,7 @@ export const CuadranteMensualView: React.FC<CuadranteMensualViewProps> = ({
                         </div>
                         {tienePatrulla && (
                           <div
-                            title={`Patrulla programada: #${d.patrullas[0].numeroSecuencial} (${d.patrullas[0].hora} - ${d.patrullas[0].personaNombre})`}
+                            title={`Patrulla programada: #${d.patrullas[0].numeroSecuencial} (${d.patrullas[0].hora} - ${getCuadranteDisplayAlias(plantillaPorId.get(d.patrullas[0].personaId), 'GUARDIA', { isAdmin })})`}
                             className="flex items-center justify-center -my-0.5"
                           >
                             <span className="inline-flex items-center px-1 rounded text-[8px] font-black bg-teal-600 text-white leading-tight">
@@ -939,7 +948,7 @@ export const CuadranteMensualView: React.FC<CuadranteMensualViewProps> = ({
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1 truncate">
                               <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                                {formatUsuarioUG(persona)}
+                                {getCuadranteDisplayAlias(persona, 'GUARDIA', { isAdmin })}
                               </span>
                               {esUsuarioActual && (
                                 <span className="rounded bg-blue-600 px-1 py-0.2 text-[9px] font-black text-white shrink-0">
@@ -987,7 +996,7 @@ export const CuadranteMensualView: React.FC<CuadranteMensualViewProps> = ({
                             onMouseEnter={() =>
                               setHoveredCell({
                                 fecha: d.fechaStr,
-                                personaNombre: persona.nombre,
+                                personaNombre: getCuadranteDisplayAlias(persona, 'GUARDIA', { isAdmin }),
                                 empleo: persona.empleo,
                                 estado,
                               })

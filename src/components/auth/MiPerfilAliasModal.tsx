@@ -7,13 +7,14 @@ import {
   ALIAS_MAX_LENGTH,
   ALIAS_MIN_LENGTH,
   getNeutralTemporaryAlias,
-  resolveCurrentAlias,
+  resolveApprovedAlias,
   validateFreeAlias,
 } from '../../utils/aliasHelper';
 
 interface MiPerfilAliasModalProps {
   isOpen: boolean;
   onClose: () => void;
+  initialPendingProposal?: AliasProposalRecord | null;
 }
 
 const MENSAJE_EN_REVISION =
@@ -29,13 +30,21 @@ const MENSAJE_EN_REVISION =
  * - Mientras se revisa o si es rechazada, se conserva visible el alias aprobado anterior (o denominación neutra temporal).
  * - En modo simulación ("Ver como usuario") permanece bloqueado en solo lectura.
  */
-export const MiPerfilAliasModal: React.FC<MiPerfilAliasModalProps> = ({ isOpen, onClose }) => {
+export const MiPerfilAliasModal: React.FC<MiPerfilAliasModalProps> = ({
+  isOpen,
+  onClose,
+  initialPendingProposal = null,
+}) => {
   const { currentCuenta, currentPersona, isImpersonating, updateMyAlias } = useAuth();
-  const aliasLocal = resolveCurrentAlias(currentCuenta, currentPersona);
+  const aliasLocal = resolveApprovedAlias(currentCuenta, currentPersona);
 
   const [aliasAprobado, setAliasAprobado] = useState<string | null>(aliasLocal);
-  const [propuestaPendiente, setPropuestaPendiente] = useState<AliasProposalRecord | null>(null);
-  const [ultimaPropuesta, setUltimaPropuesta] = useState<AliasProposalRecord | null>(null);
+  const [propuestaPendiente, setPropuestaPendiente] = useState<AliasProposalRecord | null>(
+    initialPendingProposal
+  );
+  const [ultimaPropuesta, setUltimaPropuesta] = useState<AliasProposalRecord | null>(
+    initialPendingProposal
+  );
   const [nuevoAlias, setNuevoAlias] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -56,7 +65,7 @@ export const MiPerfilAliasModal: React.FC<MiPerfilAliasModalProps> = ({ isOpen, 
         setPropuestaPendiente(res.perfil.propuestaPendiente || null);
         setUltimaPropuesta(res.perfil.ultimaPropuesta || null);
       } else {
-        setAliasAprobado(resolveCurrentAlias(currentCuenta, currentPersona));
+        setAliasAprobado(resolveApprovedAlias(currentCuenta, currentPersona));
       }
     };
     loadProfile();

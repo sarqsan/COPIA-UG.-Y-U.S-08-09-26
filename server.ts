@@ -95,7 +95,7 @@ import {
   findDisallowedProfileFields,
   getApprovedVisibleAlias,
   getNeutralTemporaryAlias,
-  resolveCurrentAlias,
+  resolveApprovedAlias,
   validateFreeAlias,
 } from './src/utils/aliasHelper.js';
 import {
@@ -835,7 +835,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             const propuestaPendiente = await store
               .getPendingAliasProposalForUser(account.uid)
               .catch(() => null);
-            const aliasActual = resolveCurrentAlias(account, persona);
+            const aliasActual = resolveApprovedAlias(account, persona);
             const aliasVisible = aliasActual || getNeutralTemporaryAlias(tipoServicio);
 
             recordSecurityAudit(
@@ -1086,7 +1086,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       const persona = account.personaId ? await store.getPersonaById(account.personaId) : null;
       const ultimaDecisionAlias = await store.getLatestAliasDecision(account.uid);
       const propuestaPendiente = await store.getPendingAliasProposalForUser(account.uid);
-      const aliasActual = resolveCurrentAlias(account, persona);
+      const aliasActual = resolveApprovedAlias(account, persona);
       const aliasVisible = aliasActual || getNeutralTemporaryAlias(tipoServicio);
 
       return res.status(200).json({
@@ -1155,7 +1155,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       : null;
     const ultimaDecisionAlias = await store.getLatestAliasDecision(account.uid);
     const propuestaPendiente = await store.getPendingAliasProposalForUser(account.uid);
-    const aliasActual = resolveCurrentAlias(account, persona);
+    const aliasActual = resolveApprovedAlias(account, persona);
     const aliasVisible = aliasActual || getNeutralTemporaryAlias(tipoServicio);
 
     const isGoogleRecoverySession = isExternalOrGoogleAuthSession({
@@ -1893,39 +1893,56 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         }
 
         const ownPersonaId = req.authUser!.personaId || null;
-        const proyectadas = filtrada.map((p) => {
-          const pUnit: TipoServicio =
-            p.tipoServicio === 'US' || p.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA';
-          const approvedAlias =
-            typeof p.alias === 'string' && p.alias.trim().length > 0 ? p.alias.trim() : undefined;
-          const visibleLabel = getApprovedVisibleAlias(p, pUnit);
-          const isSelf = Boolean(ownPersonaId && p.id === ownPersonaId);
+        const ownAccount = ownPersonaId
+          ? await store.getAccountByUid(req.authUser!.uid).catch(() => null)
+          : null;
+        const ownAccountApprovedAlias = resolveApprovedAlias(ownAccount);
 
-          return {
-            id: p.id,
-            ...(approvedAlias ? { alias: approvedAlias } : {}),
-            nombre: visibleLabel,
-            empleo: p.empleo,
-            grupo: p.grupo,
-            tipoServicio: pUnit,
-            activo: p.activo,
-            ...(p.ordenRotacion !== undefined ? { ordenRotacion: p.ordenRotacion } : {}),
-            ...(p.cicloId ? { cicloId: p.cicloId } : {}),
-            ...(isSelf && p.diasVacacionesAsignados !== undefined
-              ? { diasVacacionesAsignados: p.diasVacacionesAsignados }
-              : {}),
-            ...(isSelf && p.diasAsuntosPropiosAsignados !== undefined
-              ? { diasAsuntosPropiosAsignados: p.diasAsuntosPropiosAsignados }
-              : {}),
-            ...(isSelf && p.diasPermisoAsignados !== undefined
-              ? { diasPermisoAsignados: p.diasPermisoAsignados }
-              : {}),
-            telefono: '',
-            notas: '',
-            fechaCreacion: '',
-            fechaActualizacion: '',
-          };
-        });
+        const proyectadas = filtrada
+          .filter((p) => {
+            const pUnit: TipoServicio =
+              p.tipoServicio === 'US' || p.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA';
+            return pUnit === ownUnit;
+          })
+          .map((p) => {
+            const pUnit: TipoServicio =
+              p.tipoServicio === 'US' || p.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA';
+            const isSelf = Boolean(ownPersonaId && p.id === ownPersonaId);
+            const approvedAlias =
+              resolveApprovedAlias(
+                p,
+                isSelf && ownAccountApprovedAlias ? { alias: ownAccountApprovedAlias } : null
+              ) || undefined;
+            const visibleLabel = getApprovedVisibleAlias(
+              approvedAlias ? { alias: approvedAlias } : p,
+              pUnit
+            );
+
+            return {
+              id: p.id,
+              ...(approvedAlias ? { alias: approvedAlias } : {}),
+              nombre: visibleLabel,
+              empleo: p.empleo,
+              grupo: p.grupo,
+              tipoServicio: pUnit,
+              activo: p.activo,
+              ...(p.ordenRotacion !== undefined ? { ordenRotacion: p.ordenRotacion } : {}),
+              ...(p.cicloId ? { cicloId: p.cicloId } : {}),
+              ...(isSelf && p.diasVacacionesAsignados !== undefined
+                ? { diasVacacionesAsignados: p.diasVacacionesAsignados }
+                : {}),
+              ...(isSelf && p.diasAsuntosPropiosAsignados !== undefined
+                ? { diasAsuntosPropiosAsignados: p.diasAsuntosPropiosAsignados }
+                : {}),
+              ...(isSelf && p.diasPermisoAsignados !== undefined
+                ? { diasPermisoAsignados: p.diasPermisoAsignados }
+                : {}),
+              telefono: '',
+              notas: '',
+              fechaCreacion: '',
+              fechaActualizacion: '',
+            };
+          });
 
         return res.status(200).json({
           success: true,
@@ -2060,7 +2077,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     const propuestaPendiente =
       propuestasPropias.find((p) => p.estado === 'PENDIENTE_REVISION') || null;
     const ultimaPropuesta = propuestasPropias[0] || null;
-    const aliasActual = resolveCurrentAlias(account, persona);
+    const aliasActual = resolveApprovedAlias(account, persona);
     const aliasVisible = aliasActual || getNeutralTemporaryAlias(tipoServicio);
 
     return res.status(200).json({
@@ -2126,7 +2143,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     }
 
     const tipoServicio: TipoServicio = account.tipoServicio === 'US' ? 'US' : 'GUARDIA';
-    const aliasAnterior = resolveCurrentAlias(account, persona);
+    const aliasAnterior = resolveApprovedAlias(account, persona);
     const aliasVisible = aliasAnterior || getNeutralTemporaryAlias(tipoServicio);
     const nowIso = new Date().toISOString();
     const proposalId = `prop-alias-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
@@ -2227,7 +2244,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         const persona = account.personaId
           ? await store.getPersonaById(account.personaId).catch(() => null)
           : null;
-        const aliasAnterior = resolveCurrentAlias(account, persona);
+        const aliasAnterior = resolveApprovedAlias(account, persona);
 
         const rawDecision = String(body.decision || '').trim().toUpperCase() as AliasDecisionType;
         if (!['MANTENER', 'MODIFICAR', 'ELEGIR_INICIAL'].includes(rawDecision)) {
@@ -3137,7 +3154,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       if (invite.personaId) {
         persona = await store.getPersonaById(invite.personaId);
         if (persona) {
-          existingApprovedAlias = resolveCurrentAlias(null, persona);
+          existingApprovedAlias = resolveApprovedAlias(null, persona);
         }
       }
       if (!persona) {

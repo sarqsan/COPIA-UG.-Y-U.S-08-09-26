@@ -627,6 +627,7 @@ export interface ServerDataStore extends PersistentLockoutStore {
   ): Promise<WebPushMulticastResult>;
   syncOperationalProjectionsAdmin?(): Promise<{
     directorioCount: number;
+    directorioActualizadosCount?: number;
     ausenciasCuposCount: number;
     cuentasNormalizadasCount?: number;
     cuadrantesNormalizadosCount?: number;

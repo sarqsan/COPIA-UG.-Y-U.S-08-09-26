@@ -13,6 +13,10 @@ import {
   extraerDatosVisualesDesdeWorkbookUS,
 } from '../../services/excelUSCuadranteExport';
 import {
+  buildUnitRosterForMonthlyCuadranteUG,
+  buildUnitRosterForMonthlyCuadranteUS,
+} from '../../utils/cuadranteDisplayHelper';
+import {
   FileSpreadsheet,
   Search,
   ZoomIn,
@@ -61,11 +65,13 @@ export const CuadranteGeneralExcelView: React.FC<CuadranteGeneralExcelViewProps>
         setError(null);
 
         if (isUS) {
-          // Generar estrictamente el Excel de la U.S.
+          // Generar estrictamente el Excel de la U.S. con plantilla completa y aislada de la unidad
+          const serviciosUSTyped = servicios as unknown as ServicioDiaUS[];
+          const plantillaUS = buildUnitRosterForMonthlyCuadranteUS(personas, serviciosUSTyped);
           const workbook = generarWorkbookCuadranteUS(
             cuadrante,
-            servicios as unknown as ServicioDiaUS[],
-            personas
+            serviciosUSTyped,
+            plantillaUS
           );
           const visualSheets = extraerDatosVisualesDesdeWorkbookUS(workbook);
           if (isMounted) {
@@ -73,11 +79,12 @@ export const CuadranteGeneralExcelView: React.FC<CuadranteGeneralExcelViewProps>
             setActiveSheetIndex(0);
           }
         } else {
-          // Generar estrictamente el Excel de la U.G.
+          // Generar estrictamente el Excel de la U.G. con plantilla completa y aislada de la unidad
+          const plantillaUG = buildUnitRosterForMonthlyCuadranteUG(personas, servicios);
           const workbook = await generarWorkbookCuadranteExcel(
             cuadrante,
             servicios,
-            personas,
+            plantillaUG,
             patrullas
           );
           const visualSheets = extraerDatosVisualesDesdeExcelJSWorkbook(workbook);

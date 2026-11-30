@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import {
   User,
   onAuthStateChanged,
@@ -43,7 +43,7 @@ import {
   rescatarDatosNoSincronizadosLocalStorage,
 } from '../services/dataIntegrityInventoryService';
 import { desconectarGmailOAuth } from '../services/gmailAuthService';
-import { resolveCurrentAlias } from '../utils/aliasHelper';
+import { resolveApprovedAlias } from '../utils/aliasHelper';
 import {
   PROTECCION_DATOS_AVISO_VERSION,
   PROTECCION_DATOS_TEXTO_ID,
@@ -54,7 +54,7 @@ import {
   type DataProtectionStatus,
 } from '../constants/proteccionDatosAviso';
 
-interface AuthContextType {
+export interface AuthContextType {
   firebaseUser: User | null;
   currentCuenta: Cuenta | null;
   currentPersona: Persona | null;
@@ -112,7 +112,7 @@ interface AuthContextType {
   refreshProfile: () => Promise<void>;
 }
 
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
+export const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 const DEFAULT_PENDING_DP_STATUS: DataProtectionStatus = {
   aceptadoVigente: false,
@@ -124,6 +124,8 @@ const DEFAULT_PENDING_DP_STATUS: DataProtectionStatus = {
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [currentCuenta, setCurrentCuenta] = useState<Cuenta | null>(null);
+  const latestCuentaRef = useRef<Cuenta | null>(null);
+  latestCuentaRef.current = currentCuenta;
   const [realAdminCuenta, setRealAdminCuenta] = useState<Cuenta | null>(null);
   const [currentPersona, setCurrentPersona] = useState<Persona | null>(null);
   const [personas, setPersonas] = useState<Persona[]>([]);
@@ -158,9 +160,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         requesterPersonaId: cuenta.personaId,
         ...(esAdmin ? {} : { tipoServicio: cuenta.tipoServicio || 'GUARDIA' }),
       });
-      setPersonas(lista);
+
+      const approvedCuentaAlias = resolveApprovedAlias(cuenta);
+      const hydratedLista =
+        !esAdmin && cuenta.personaId && approvedCuentaAlias
+          ? lista.map((p) => {
+              if (p.id !== cuenta.personaId) return p;
+              const existingAlias = resolveApprovedAlias(p);
+              if (existingAlias) return p;
+              return {
+                ...p,
+                alias: approvedCuentaAlias,
+                nombre: approvedCuentaAlias,
+              };
+            })
+          : lista;
+
+      setPersonas(hydratedLista);
       if (cuenta.personaId) {
-        const match = lista.find((p) => p.id === cuenta.personaId) || null;
+        const match = hydratedLista.find((p) => p.id === cuenta.personaId) || null;
         setCurrentPersona(match);
       } else {
         setCurrentPersona(null);
@@ -442,8 +460,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     await syncFirebaseCustomToken(res.firebaseCustomToken);
     setDataProtectionStatus(res.proteccionDatos);
 
-    if (currentCuenta) {
-      await loadPersonasForSession(currentCuenta);
+    const activeCuenta = latestCuentaRef.current || currentCuenta;
+    if (activeCuenta) {
+      await loadPersonasForSession(activeCuenta);
     }
     return { success: true };
   };
@@ -706,7 +725,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const rol: RolUsuario | null = currentCuenta?.rol || null;
   const isAdmin = rol === 'ADMIN' && !impersonationState.active;
   const isUsuario = rol === 'USUARIO' || impersonationState.active;
-  const currentAlias = resolveCurrentAlias(currentCuenta, currentPersona);
+  const currentAlias = resolveApprovedAlias(currentCuenta, currentPersona);
   const isGoogleRecoverySession = Boolean(
     authSessionInfo?.isGoogleRecoverySession ||
       (firebaseUser?.email && !firebaseUser.email.toLowerCase().endsWith('@grupo.local'))
