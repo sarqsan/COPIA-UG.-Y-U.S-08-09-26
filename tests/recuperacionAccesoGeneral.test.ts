@@ -32,12 +32,14 @@ import {
 import { hashPasswordPbkdf2 } from '../src/utils/cryptoHelper.js';
 import {
   buildDeterministicLinkedB1Uid,
+  buildIsolatedB1Pbkdf2ProbeFixture,
   buildIsolatedB1ProbeFixture,
   buildSafeB1MigrationPlan,
   classifyFirebaseAuthUserProvider,
   classifyHistoricalPasswordHash,
   convertHistoricalAccountToFirebaseAuthImportRecord,
   diagnoseAccountRecoveryReadOnly,
+  diagnoseB1ProductionCompatibilityRisks,
   formatAnonymizedDiagnosticReport,
   verifyFirebaseAuthImportEquivalence,
 } from '../scripts/prepararImportacionAuthB1.js';
@@ -47,6 +49,7 @@ import {
   assertPathOutsideGitRepository,
   buildBatchCreatePayload,
   canProceedToCreateArquero,
+  comparePreExistingFirebaseAuthIdentities,
   createExclusivePrivateDirectory,
   createReadOnlyFetch,
   decodeFirestoreDocument,
@@ -54,6 +57,9 @@ import {
   generateSafeTemporaryPassword,
   redactHomePath,
   runFaseDiagnostico,
+  runFaseEjecutarB1,
+  runFasePrecheckB1,
+  runFaseValidarSonda,
   verifyBackupManifestIntegrity,
   writePrivateFile,
 } from '../scripts/operacionRecuperacionZeroIam.js';
@@ -2146,6 +2152,619 @@ async function run() {
           /JSON ilegible/i
         );
         assert.equal(fs.existsSync(dir3), false, 'No debe crear copia parcial ante respuesta JSON corrupta');
+      } finally {
+        fs.rmSync(baseTmp, { recursive: true, force: true });
+      }
+    });
+
+    await test('R-16: Sonda dual aislada (SHA256_V1 + PBKDF2_SHA256 100000 rondas), login real, borrado y preservación 14/14', async () => {
+      const baseTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sonda_dual_b1_'));
+      const backupDir = path.join(baseTmp, 'respaldo_sonda');
+      const canaryToken = `ya29.SONDA_DUAL_TOKEN_${crypto.randomBytes(6).toString('hex')}`;
+
+      try {
+        // Sonda PBKDF2_SHA256 local verificada matemáticamente
+        const pbkFixture = buildIsolatedB1Pbkdf2ProbeFixture({
+          projectId: PROJECT_ID,
+          syntheticPassword: 'ClavePbkdf2Sonda#2026!',
+          rounds: 100000,
+        });
+        assert.equal(pbkFixture.equivalenceVerified, true);
+        assert.equal(pbkFixture.rounds, 100000);
+        assert.equal(pbkFixture.firebaseImportPayload.users[0].localId, 'probe-b1-pbkdf2-isolated-only');
+
+        // Estado inicial realista: 14 identidades preexistentes (1 Google + 13 sin proveedor/email/teléfono)
+        const authUsers = new Map<string, any>();
+        authUsers.set('google-admin-exist-01', {
+          localId: 'google-admin-exist-01',
+          email: 'owner.google@gmail.com',
+          providerUserInfo: [{ providerId: 'google.com' }],
+          disabled: false,
+        });
+        for (let i = 1; i <= 13; i++) {
+          const lid = `no-prov-exist-${String(i).padStart(2, '0')}`;
+          authUsers.set(lid, { localId: lid, providerUserInfo: [], disabled: false });
+        }
+
+        // Cuenta PBKDF2 en Firestore para verificar detección automática de rondas
+        const samplePbkSalt = crypto.randomBytes(16).toString('hex');
+        const samplePbkHex = crypto.pbkdf2Sync('ClaveRealPbk#123!', samplePbkSalt, 100000, 32, 'sha256').toString('hex');
+        const firestoreDocs: Record<string, Array<{ id: string; data: Record<string, any> }>> = {
+          cuentas: [
+            {
+              id: 'hist-uid-pbk-01',
+              data: {
+                id: 'hist-uid-pbk-01',
+                uid: 'hist-uid-pbk-01',
+                username: 'usuariopbk',
+                email: 'usuariopbk@grupo.local',
+                nombre: 'Usuario PBK',
+                rol: 'ADMIN',
+                tipoServicio: 'GUARDIA',
+                activo: true,
+                passwordHash: `pbkdf2_sha256$100000$${samplePbkHex}`,
+                passwordSalt: samplePbkSalt,
+              },
+            },
+          ],
+          auth_links: [],
+          personas: [],
+          aceptaciones_proteccion_datos: [],
+        };
+
+        const batchCreateAlgorithms: Array<{ algo: string; rounds: number; allowOverwrite: boolean }> = [];
+        const deletedProbeIds: string[] = [];
+
+        const mockFetch = (async (input: any, init?: RequestInit) => {
+          const url = String(input);
+          const method = String(init?.method || 'GET').toUpperCase();
+
+          if (url.includes('/accounts:batchGet') && method === 'GET') {
+            return new Response(JSON.stringify({ users: Array.from(authUsers.values()) }), { status: 200 });
+          }
+          if (url.includes('/accounts:batchCreate') && method === 'POST') {
+            const body = JSON.parse(String(init?.body || '{}'));
+            batchCreateAlgorithms.push({
+              algo: String(body.hashAlgorithm),
+              rounds: Number(body.rounds),
+              allowOverwrite: Boolean(body.allowOverwrite),
+            });
+            for (const u of body.users || []) {
+              if (authUsers.has(u.localId) && body.allowOverwrite === false) {
+                return new Response(JSON.stringify({ error: [{ index: 0, message: 'DUPLICATE_LOCAL_ID' }] }), { status: 200 });
+              }
+              authUsers.set(u.localId, {
+                ...u,
+                _hashAlgorithm: body.hashAlgorithm,
+                _rounds: body.rounds,
+                _passwordHashOrder: body.passwordHashOrder,
+                providerUserInfo: [{ providerId: 'password' }],
+              });
+            }
+            return new Response(JSON.stringify({}), { status: 200 });
+          }
+          if (url.includes('/accounts:signInWithPassword') && method === 'POST') {
+            const body = JSON.parse(String(init?.body || '{}'));
+            const found = Array.from(authUsers.values()).find(
+              (u) => String(u.email || '').toLowerCase() === String(body.email || '').toLowerCase()
+            );
+            if (!found || !found.passwordHash) {
+              return new Response(JSON.stringify({ error: { message: 'EMAIL_NOT_FOUND' } }), { status: 400 });
+            }
+            // Verificar realmente el hash importado (SHA256 o PBKDF2_SHA256) igual que Identity Platform
+            const expectedHash = Buffer.from(found.passwordHash, 'base64');
+            const saltBytes = Buffer.from(found.salt || '', 'base64');
+            const pwdBytes = Buffer.from(String(body.password || ''), 'utf8');
+            let computed: Buffer;
+            if (found._hashAlgorithm === 'SHA256') {
+              assert.equal(found._passwordHashOrder, 'SALT_AND_PASSWORD');
+              assert.equal(found._rounds, 1);
+              computed = crypto.createHash('sha256').update(Buffer.concat([saltBytes, pwdBytes])).digest();
+            } else if (found._hashAlgorithm === 'PBKDF2_SHA256') {
+              computed = crypto.pbkdf2Sync(pwdBytes, saltBytes, Number(found._rounds), 32, 'sha256');
+            } else {
+              throw new Error(`Algoritmo inesperado: ${found._hashAlgorithm}`);
+            }
+            if (!crypto.timingSafeEqual(computed, expectedHash)) {
+              return new Response(JSON.stringify({ error: { message: 'INVALID_PASSWORD' } }), { status: 400 });
+            }
+            return new Response(
+              JSON.stringify({ idToken: `probe-tok:${found.localId}`, localId: found.localId, email: found.email }),
+              { status: 200 }
+            );
+          }
+          if (url.includes('/accounts:delete') && method === 'POST') {
+            const body = JSON.parse(String(init?.body || '{}'));
+            const lid = String(body.idToken || '').replace(/^probe-tok:/, '');
+            authUsers.delete(lid);
+            deletedProbeIds.push(lid);
+            return new Response(JSON.stringify({ kind: 'identitytoolkit#DeleteAccountResponse' }), { status: 200 });
+          }
+          for (const col of Object.keys(firestoreDocs)) {
+            if (url.includes(`/documents/${col}`) && method === 'GET') {
+              return new Response(
+                JSON.stringify({
+                  documents: firestoreDocs[col].map((d) => ({
+                    name: `projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents/${col}/${d.id}`,
+                    fields: encodeOpFirestoreFields(d.data),
+                  })),
+                }),
+                { status: 200 }
+              );
+            }
+          }
+          throw new Error(`Llamada inesperada: ${method} ${url}`);
+        }) as typeof fetch;
+
+        // 1. Crear copia previa verificada
+        await runFaseDiagnostico(
+          { projectId: PROJECT_ID, firestoreDatabaseId: DATABASE_ID, apiKey: 'test-key' },
+          { workDir: backupDir, accessToken: canaryToken, fetchImpl: mockFetch, outputWriter: () => {} }
+        );
+
+        // 2. Ejecutar sonda dual aislada (SHA256 + PBKDF2_SHA256)
+        const probeLogs: string[] = [];
+        const marker = await runFaseValidarSonda(
+          { projectId: PROJECT_ID, firestoreDatabaseId: DATABASE_ID, apiKey: 'test-key' },
+          backupDir,
+          { accessToken: canaryToken, fetchImpl: mockFetch, outputWriter: (t) => probeLogs.push(t) }
+        );
+
+        assert.deepEqual(marker.validatedAlgorithms, ['SHA256_V1', 'PBKDF2_SHA256']);
+        assert.deepEqual(marker.validatedPbkdf2Rounds, [100000]);
+        assert.equal(marker.realSignInVerified, true);
+        assert.equal(marker.cleanupVerified, true);
+        assert.equal(marker.preExistingIdentitiesPreserved, true);
+        assert.equal(marker.preExistingIdentitiesCount, 14);
+        assert.equal(marker.realAccountsTouched, 0);
+
+        assert.equal(batchCreateAlgorithms.length, 2);
+        assert.deepEqual(batchCreateAlgorithms[0], { algo: 'SHA256', rounds: 1, allowOverwrite: false });
+        assert.deepEqual(batchCreateAlgorithms[1], { algo: 'PBKDF2_SHA256', rounds: 100000, allowOverwrite: false });
+        assert.deepEqual(deletedProbeIds, ['probe-b1-isolated-test-only', 'probe-b1-pbkdf2-isolated-only']);
+        assert.equal(authUsers.size, 14, 'Tras borrar ambas sondas deben permanecer exactas las 14 identidades previas');
+
+        const probeFileMode = fs.statSync(path.join(backupDir, 'PROBE_VALIDATED.json')).mode & 0o777;
+        assert.equal(probeFileMode, 0o600, 'PROBE_VALIDATED.json debe tener permisos 600');
+        assert.equal(probeLogs.join('\n').includes(canaryToken), false);
+      } finally {
+        fs.rmSync(baseTmp, { recursive: true, force: true });
+      }
+    });
+
+    await test('R-17: Simulación fiel de producción (42 cuentas: 3 ADMIN + 18 Rol 1 + 21 Rol 2; 41 SHA256 + 1 PBKDF2; 14 identidades previas intactas; 0 writes /cuentas)', async () => {
+      const baseTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sim_prod_42_14_'));
+      const backupDir = path.join(baseTmp, 'respaldo_42');
+      const canaryToken = `ya29.B1_SIM42_TOKEN_${crypto.randomBytes(6).toString('hex')}`;
+
+      try {
+        // Construir topología EXACTA de producción:
+        // 14 identidades preexistentes (1 Google + 13 sin proveedor/email/teléfono)
+        const authUsers = new Map<string, any>();
+        authUsers.set('fb-google-owner-uid', {
+          localId: 'fb-google-owner-uid',
+          email: 'propietario.privado@gmail.com',
+          providerUserInfo: [{ providerId: 'google.com' }],
+          disabled: false,
+        });
+        for (let i = 1; i <= 13; i++) {
+          const lid = `fb-legacy-noprov-${String(i).padStart(2, '0')}`;
+          authUsers.set(lid, { localId: lid, providerUserInfo: [], disabled: false });
+        }
+        const snapshotBefore = Array.from(authUsers.values()).map((u) => JSON.parse(JSON.stringify(u)));
+
+        // 42 cuentas activas en Firestore: 3 ADMIN, 18 Rol 1, 21 Rol 2; 41 SHA256_V1 + 1 PBKDF2_SHA256
+        const cuentasDocs: Array<{ id: string; data: Record<string, any> }> = [];
+        const personasDocs: Array<{ id: string; data: Record<string, any> }> = [];
+        const plainPasswordsByUid = new Map<string, { email: string; password: string }>();
+
+        for (let i = 1; i <= 42; i++) {
+          const uid = `hist-prod-uid-${String(i).padStart(3, '0')}`;
+          const isAdmin = i <= 3;
+          const isRol1 = i > 3 && i <= 21; // 18 cuentas
+          const personaId = isAdmin ? null : `pers-${String(i).padStart(3, '0')}`;
+          const username = isAdmin
+            ? `adminhist${i}`
+            : isRol1
+              ? `rol1user${i}`
+              : `rol2user${i}`;
+          const email = `${username}@grupo.local`;
+          const password = `ClaveHabitual#${i}!Safe2026`;
+          const salt = crypto.randomBytes(16).toString('hex');
+          // Cuenta #42 usa PBKDF2_SHA256 (100000 rondas); las 41 restantes usan SHA256_V1
+          const passwordHash =
+            i === 42
+              ? `pbkdf2_sha256$100000$${crypto.pbkdf2Sync(password, salt, 100000, 32, 'sha256').toString('hex')}`
+              : crypto.createHash('sha256').update(`${salt}:${password}`, 'utf8').digest('hex');
+
+          plainPasswordsByUid.set(uid, { email, password });
+
+          if (personaId) {
+            personasDocs.push({
+              id: personaId,
+              data: {
+                id: personaId,
+                empleo: isRol1 ? 'Rol 1' : 'Rol 2',
+                grupo: i % 2 === 0 ? 'G1' : 'G2',
+                tipoServicio: i % 2 === 0 ? 'US' : 'GUARDIA',
+                activo: true,
+              },
+            });
+          }
+
+          cuentasDocs.push({
+            id: uid,
+            data: {
+              id: uid,
+              uid,
+              personaId,
+              username,
+              email,
+              nombre: `Perfil Histórico ${i}`,
+              rol: isAdmin ? 'ADMIN' : 'USUARIO',
+              tipoServicio: i % 2 === 0 ? 'US' : 'GUARDIA',
+              activo: true,
+              passwordHash,
+              passwordSalt: salt,
+            },
+          });
+        }
+
+        const authLinksDocs = new Map<string, Record<string, any>>();
+        // Vínculo Google preexistente que JAMÁS debe sobrescribirse
+        authLinksDocs.set('fb-google-owner-uid', {
+          firebaseUid: 'fb-google-owner-uid',
+          cuentaUid: 'hist-prod-uid-001',
+          authMethod: 'GOOGLE_RECOVERY',
+          activo: true,
+        });
+
+        let cuentasWritesCount = 0;
+        let personasWritesCount = 0;
+        let authLinkWritesWithMustNotExist = 0;
+
+        const mockFetch = (async (input: any, init?: RequestInit) => {
+          const url = String(input);
+          const method = String(init?.method || 'GET').toUpperCase();
+
+          if (url.includes('/accounts:batchGet') && method === 'GET') {
+            return new Response(JSON.stringify({ users: Array.from(authUsers.values()) }), { status: 200 });
+          }
+          if (url.includes('/accounts:batchCreate') && method === 'POST') {
+            const body = JSON.parse(String(init?.body || '{}'));
+            assert.equal(body.allowOverwrite, false, 'allowOverwrite debe ser siempre false');
+            for (const u of body.users || []) {
+              if (authUsers.has(u.localId)) {
+                return new Response(JSON.stringify({ error: [{ index: 0, message: 'DUPLICATE_LOCAL_ID' }] }), { status: 200 });
+              }
+              authUsers.set(u.localId, {
+                ...u,
+                _hashAlgorithm: body.hashAlgorithm,
+                _rounds: body.rounds,
+                _passwordHashOrder: body.passwordHashOrder,
+                providerUserInfo: [{ providerId: 'password' }],
+              });
+            }
+            return new Response(JSON.stringify({}), { status: 200 });
+          }
+          if (url.includes('/accounts:signInWithPassword') && method === 'POST') {
+            const body = JSON.parse(String(init?.body || '{}'));
+            const found = Array.from(authUsers.values()).find(
+              (u) => String(u.email || '').toLowerCase() === String(body.email || '').toLowerCase()
+            );
+            if (!found || !found.passwordHash) {
+              return new Response(JSON.stringify({ error: { message: 'EMAIL_NOT_FOUND' } }), { status: 400 });
+            }
+            const expectedHash = Buffer.from(found.passwordHash, 'base64');
+            const saltBytes = Buffer.from(found.salt || '', 'base64');
+            const pwdBytes = Buffer.from(String(body.password || ''), 'utf8');
+            const computed =
+              found._hashAlgorithm === 'SHA256'
+                ? crypto.createHash('sha256').update(Buffer.concat([saltBytes, pwdBytes])).digest()
+                : crypto.pbkdf2Sync(pwdBytes, saltBytes, Number(found._rounds), 32, 'sha256');
+            if (!crypto.timingSafeEqual(computed, expectedHash)) {
+              return new Response(JSON.stringify({ error: { message: 'INVALID_PASSWORD' } }), { status: 400 });
+            }
+            return new Response(
+              JSON.stringify({ idToken: `tok:${found.localId}`, localId: found.localId, email: found.email }),
+              { status: 200 }
+            );
+          }
+          if (url.includes('/accounts:delete') && method === 'POST') {
+            const body = JSON.parse(String(init?.body || '{}'));
+            const lid = String(body.idToken || '').replace(/^tok:/, '');
+            authUsers.delete(lid);
+            return new Response(JSON.stringify({}), { status: 200 });
+          }
+          if (url.includes('/documents/cuentas') && method === 'GET') {
+            return new Response(
+              JSON.stringify({
+                documents: cuentasDocs.map((d) => ({
+                  name: `projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents/cuentas/${d.id}`,
+                  fields: encodeOpFirestoreFields(d.data),
+                })),
+              }),
+              { status: 200 }
+            );
+          }
+          if (url.includes('/documents/personas') && method === 'GET') {
+            return new Response(
+              JSON.stringify({
+                documents: personasDocs.map((d) => ({
+                  name: `projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents/personas/${d.id}`,
+                  fields: encodeOpFirestoreFields(d.data),
+                })),
+              }),
+              { status: 200 }
+            );
+          }
+          if (url.includes('/documents/aceptaciones_proteccion_datos') && method === 'GET') {
+            return new Response(JSON.stringify({ documents: [] }), { status: 200 });
+          }
+          if (url.includes('/documents/auth_links') && method === 'GET') {
+            return new Response(
+              JSON.stringify({
+                documents: Array.from(authLinksDocs.entries()).map(([id, data]) => ({
+                  name: `projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents/auth_links/${id}`,
+                  fields: encodeOpFirestoreFields(data),
+                })),
+              }),
+              { status: 200 }
+            );
+          }
+          if (url.includes('/documents/auth_links/') && method === 'PATCH') {
+            const parsedUrl = new URL(url);
+            assert.equal(
+              parsedUrl.searchParams.get('currentDocument.exists'),
+              'false',
+              'Todo /auth_links creado por B1 debe exigir currentDocument.exists=false para impedir sobrescrituras'
+            );
+            authLinkWritesWithMustNotExist += 1;
+            const docId = decodeURIComponent(parsedUrl.pathname.split('/documents/auth_links/')[1]);
+            assert.equal(authLinksDocs.has(docId), false, `Jamás sobrescribir auth_links/${docId}`);
+            const body = JSON.parse(String(init?.body || '{}'));
+            authLinksDocs.set(docId, decodeFirestoreDocument({ name: `.../auth_links/${docId}`, fields: body.fields }).data);
+            return new Response(JSON.stringify({}), { status: 200 });
+          }
+          if (url.includes('/documents/cuentas/') && method === 'PATCH') {
+            cuentasWritesCount += 1;
+            return new Response(JSON.stringify({}), { status: 200 });
+          }
+          if (url.includes('/documents/personas/') && method === 'PATCH') {
+            personasWritesCount += 1;
+            return new Response(JSON.stringify({}), { status: 200 });
+          }
+          throw new Error(`Llamada inesperada: ${method} ${url}`);
+        }) as typeof fetch;
+
+        // 1. Diagnóstico + copia verificada
+        const diag = await runFaseDiagnostico(
+          { projectId: PROJECT_ID, firestoreDatabaseId: DATABASE_ID, apiKey: 'test-key' },
+          { workDir: backupDir, accessToken: canaryToken, fetchImpl: mockFetch, outputWriter: () => {} }
+        );
+        assert.equal(diag.summary.roleBreakdownActive.ADMIN, 3);
+        assert.equal(diag.summary.roleBreakdownActive.ROL_1, 18);
+        assert.equal(diag.summary.roleBreakdownActive.ROL_2, 21);
+        assert.equal(diag.summary.hashesInFirestore.sha256V1, 41);
+        assert.equal(diag.summary.hashesInFirestore.pbkdf2Sha256, 1);
+        assert.equal(diag.summary.recoveryStateActiveAccounts.recoverableB1DirectUid, 42);
+        assert.equal(diag.summary.recoveryStateActiveAccounts.recoverableB1ViaAuthLink, 0);
+
+        // 2. Precheck B1 (100 % solo lectura)
+        const pre = await runFasePrecheckB1(
+          { projectId: PROJECT_ID, firestoreDatabaseId: DATABASE_ID, apiKey: 'test-key' },
+          backupDir,
+          { accessToken: canaryToken, fetchImpl: mockFetch, outputWriter: () => {} }
+        );
+        assert.equal(pre.readyForStrictDirectUidB1, true);
+        assert.equal(pre.strictDirectUidCount, 42);
+        assert.equal(pre.preExistingFirebaseAuthCount, 14);
+        assert.deepEqual(pre.risks.pbkdf2RoundsSet, [100000]);
+
+        // 3. Bloqueo fail-closed si la sonda SOLO hubiera validado SHA256 y NO PBKDF2_SHA256
+        writePrivateFile(
+          path.join(backupDir, 'PROBE_VALIDATED.json'),
+          JSON.stringify({ hashAlgorithm: 'SHA256', rounds: 1, realSignInVerified: true, cleanupVerified: true })
+        );
+        await assert.rejects(
+          () =>
+            runFaseEjecutarB1(
+              { projectId: PROJECT_ID, firestoreDatabaseId: DATABASE_ID, apiKey: 'test-key' },
+              backupDir,
+              true,
+              { accessToken: canaryToken, fetchImpl: mockFetch, outputWriter: () => {} }
+            ),
+          /PBKDF2_SHA256.*no ha sido validado/i
+        );
+        assert.equal(authUsers.size, 14, 'Ante bloqueo por sonda incompleta no debe importarse ninguna cuenta');
+
+        // 4. Validar sonda dual (SHA256_V1 + PBKDF2_SHA256)
+        await runFaseValidarSonda(
+          { projectId: PROJECT_ID, firestoreDatabaseId: DATABASE_ID, apiKey: 'test-key' },
+          backupDir,
+          { accessToken: canaryToken, fetchImpl: mockFetch, outputWriter: () => {} }
+        );
+
+        // 5. Ejecutar B1 controlada en modo estricto UID directo
+        const b1Logs: string[] = [];
+        const b1Summary = await runFaseEjecutarB1(
+          { projectId: PROJECT_ID, firestoreDatabaseId: DATABASE_ID, apiKey: 'test-key' },
+          backupDir,
+          true,
+          { accessToken: canaryToken, fetchImpl: mockFetch, outputWriter: (t) => b1Logs.push(t) }
+        );
+
+        assert.equal(b1Summary.strictDirectUidMode, true);
+        assert.equal(b1Summary.plannedUsersTotal, 42);
+        assert.equal(b1Summary.importedUsers, 42);
+        assert.equal(b1Summary.importErrors, 0);
+        assert.equal(b1Summary.preExistingFirebaseAuthCount, 14);
+        assert.equal(b1Summary.postFirebaseAuthCount, 56);
+        assert.equal(b1Summary.preExistingIdentitiesPreservedIntact, 14);
+        assert.equal(b1Summary.preExistingIdentitiesMissing, 0);
+        assert.equal(b1Summary.preExistingIdentitiesAltered, 0);
+        assert.equal(b1Summary.firestoreCuentasModified, 0);
+        assert.equal(b1Summary.firestorePersonasModified, 0);
+        assert.equal(cuentasWritesCount, 0, 'B1 JAMÁS debe modificar /cuentas');
+        assert.equal(personasWritesCount, 0, 'B1 JAMÁS debe modificar /personas');
+        assert.equal(authLinkWritesWithMustNotExist, 42);
+        assert.equal(authLinksDocs.get('fb-google-owner-uid')?.authMethod, 'GOOGLE_RECOVERY', 'El vínculo Google previo debe quedar 100 % intacto');
+
+        // Verificar conservación 14/14 con comparador independiente
+        const cmp = comparePreExistingFirebaseAuthIdentities(snapshotBefore, Array.from(authUsers.values()));
+        assert.equal(cmp.allPreservedIntact, true);
+        assert.equal(cmp.preservedIntactCount, 14);
+
+        // Verificar inicio de sesión real con contraseña habitual para ADMIN (SHA256), Rol 1 (SHA256) y Rol 2 (PBKDF2_SHA256 #42)
+        for (const testUid of ['hist-prod-uid-001', 'hist-prod-uid-005', 'hist-prod-uid-042']) {
+          const creds = plainPasswordsByUid.get(testUid)!;
+          const loginResp = await mockFetch(
+            'https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=test-key',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ email: creds.email, password: creds.password, returnSecureToken: true }),
+            }
+          );
+          assert.equal(loginResp.status, 200, `Login con contraseña habitual debe funcionar para ${testUid}`);
+          const loginJson: any = await loginResp.json();
+          assert.equal(loginJson.localId, testUid, `El UID autenticado debe ser idéntico al UID histórico ${testUid}`);
+        }
+
+        // Confirmar ausencia total de PII/secretos en salida y resumen B1
+        const summaryText = fs.readFileSync(path.join(backupDir, 'B1_EXECUTION_SUMMARY.json'), 'utf8');
+        const combinedLogs = `${b1Logs.join('\n')}\n${summaryText}`;
+        assert.equal(combinedLogs.includes(canaryToken), false);
+        assert.equal(combinedLogs.includes('hist-prod-uid-001'), false);
+        assert.equal(combinedLogs.includes('propietario.privado@gmail.com'), false);
+        assert.equal((fs.statSync(path.join(backupDir, 'B1_EXECUTION_SUMMARY.json')).mode & 0o777), 0o600);
+      } finally {
+        fs.rmSync(baseTmp, { recursive: true, force: true });
+      }
+    });
+
+    await test('R-18: Fallo aislado de 1 cuenta en B1 no afecta al resto y la deja limpia para B2 individual', async () => {
+      const baseTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'b1_partial_fail_'));
+      const backupDir = path.join(baseTmp, 'respaldo_partial');
+      const canaryToken = `ya29.B1_PARTIAL_${crypto.randomBytes(6).toString('hex')}`;
+
+      try {
+        const authUsers = new Map<string, any>();
+        authUsers.set('prev-google-01', {
+          localId: 'prev-google-01',
+          email: 'prev@gmail.com',
+          providerUserInfo: [{ providerId: 'google.com' }],
+          disabled: false,
+        });
+        const salt1 = crypto.randomBytes(16).toString('hex');
+        const salt2 = crypto.randomBytes(16).toString('hex');
+        const cuentasDocs = [
+          {
+            id: 'uid-ok-01',
+            data: {
+              id: 'uid-ok-01',
+              uid: 'uid-ok-01',
+              username: 'cuentaok',
+              email: 'cuentaok@grupo.local',
+              nombre: 'Cuenta OK',
+              rol: 'ADMIN',
+              tipoServicio: 'GUARDIA',
+              activo: true,
+              passwordHash: crypto.createHash('sha256').update(`${salt1}:PassOk#123!`, 'utf8').digest('hex'),
+              passwordSalt: salt1,
+            },
+          },
+          {
+            id: 'uid-fail-02',
+            data: {
+              id: 'uid-fail-02',
+              uid: 'uid-fail-02',
+              username: 'cuentafallob1',
+              email: 'cuentafallob1@grupo.local',
+              nombre: 'Cuenta Fallo Aislado',
+              rol: 'USUARIO',
+              tipoServicio: 'US',
+              activo: true,
+              passwordHash: crypto.createHash('sha256').update(`${salt2}:PassFail#123!`, 'utf8').digest('hex'),
+              passwordSalt: salt2,
+            },
+          },
+        ];
+
+        const createdAuthLinks: string[] = [];
+        const mockFetch = (async (input: any, init?: RequestInit) => {
+          const url = String(input);
+          const method = String(init?.method || 'GET').toUpperCase();
+
+          if (url.includes('/accounts:batchGet') && method === 'GET') {
+            return new Response(JSON.stringify({ users: Array.from(authUsers.values()) }), { status: 200 });
+          }
+          if (url.includes('/accounts:batchCreate') && method === 'POST') {
+            const body = JSON.parse(String(init?.body || '{}'));
+            const errs: Array<{ index: number; message: string }> = [];
+            (body.users || []).forEach((u: any, idx: number) => {
+              if (u.localId === 'uid-fail-02') {
+                errs.push({ index: idx, message: 'INVALID_PASSWORD_HASH' });
+                return;
+              }
+              authUsers.set(u.localId, { ...u, providerUserInfo: [{ providerId: 'password' }] });
+            });
+            return new Response(JSON.stringify(errs.length ? { error: errs } : {}), { status: 200 });
+          }
+          if (url.includes('/documents/cuentas') && method === 'GET') {
+            return new Response(
+              JSON.stringify({
+                documents: cuentasDocs.map((d) => ({
+                  name: `projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents/cuentas/${d.id}`,
+                  fields: encodeOpFirestoreFields(d.data),
+                })),
+              }),
+              { status: 200 }
+            );
+          }
+          if (url.includes('/documents/auth_links/') && method === 'PATCH') {
+            const docId = decodeURIComponent(new URL(url).pathname.split('/documents/auth_links/')[1]);
+            createdAuthLinks.push(docId);
+            return new Response(JSON.stringify({}), { status: 200 });
+          }
+          if (method === 'GET') {
+            return new Response(JSON.stringify({ documents: [] }), { status: 200 });
+          }
+          throw new Error(`Llamada inesperada: ${method} ${url}`);
+        }) as typeof fetch;
+
+        await runFaseDiagnostico(
+          { projectId: PROJECT_ID, firestoreDatabaseId: DATABASE_ID, apiKey: 'test-key' },
+          { workDir: backupDir, accessToken: canaryToken, fetchImpl: mockFetch, outputWriter: () => {} }
+        );
+        writePrivateFile(
+          path.join(backupDir, 'PROBE_VALIDATED.json'),
+          JSON.stringify({
+            schemaVersion: 2,
+            hashAlgorithm: 'SHA256',
+            rounds: 1,
+            validatedAlgorithms: ['SHA256_V1', 'PBKDF2_SHA256'],
+            validatedPbkdf2Rounds: [100000],
+            realSignInVerified: true,
+            cleanupVerified: true,
+          })
+        );
+
+        const summary = await runFaseEjecutarB1(
+          { projectId: PROJECT_ID, firestoreDatabaseId: DATABASE_ID, apiKey: 'test-key' },
+          backupDir,
+          true,
+          { accessToken: canaryToken, fetchImpl: mockFetch, outputWriter: () => {} }
+        );
+
+        assert.equal(summary.plannedUsersTotal, 2);
+        assert.equal(summary.importedUsers, 1, 'La cuenta válida debe migrar sin verse afectada por el fallo de la otra');
+        assert.equal(summary.importErrors, 1);
+        assert.equal(summary.remainingForIndividualB2, 1, 'Solo la cuenta fallida queda pendiente para B2 individual');
+        assert.equal(summary.preExistingIdentitiesPreservedIntact, 1);
+        assert.deepEqual(createdAuthLinks, ['uid-ok-01'], 'Jamás crear /auth_links para una cuenta que falló en batchCreate');
+        assert.equal(authUsers.has('uid-ok-01'), true);
+        assert.equal(authUsers.has('uid-fail-02'), false);
       } finally {
         fs.rmSync(baseTmp, { recursive: true, force: true });
       }

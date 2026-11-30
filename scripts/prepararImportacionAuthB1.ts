@@ -712,6 +712,199 @@ export function buildIsolatedB1ProbeFixture(options?: {
   };
 }
 
+/**
+ * Construye una prueba aislada 100 % sintética para validar `accounts:batchCreate`
+ * con `PBKDF2_SHA256` (p. ej. `rounds=100000`, formato `pbkdf2_sha256$<rounds>$<64-hex>`)
+ * SIN afectar a ninguna cuenta real.
+ */
+export function buildIsolatedB1Pbkdf2ProbeFixture(options?: {
+  projectId?: string;
+  syntheticPassword?: string;
+  rounds?: number;
+}): {
+  localId: string;
+  email: string;
+  rounds: number;
+  syntheticSalt: string;
+  legacyPbkdf2Hash: string;
+  firebaseImportPayload: { users: FirebaseAuthImportUserRecord[] };
+  importCommand: string;
+  cleanupInstruction: string;
+  equivalenceVerified: boolean;
+} {
+  const projectId = (options?.projectId || DEFAULT_FIREBASE_PROJECT_ID).trim();
+  const rounds =
+    typeof options?.rounds === 'number' && Number.isInteger(options.rounds)
+      ? options.rounds
+      : 100000;
+  if (rounds < 1 || rounds > 120000) {
+    throw new Error(
+      `Número de rondas PBKDF2_SHA256 fuera del rango soportado por Firebase Auth (1..120000): ${rounds}`
+    );
+  }
+  const localId =
+    rounds === 100000
+      ? 'probe-b1-pbkdf2-isolated-only'
+      : `probe-b1-pbkdf2-r${rounds}-isolated`;
+  const email =
+    rounds === 100000
+      ? 'probe.b1.pbkdf2@grupo.local'
+      : `probe.b1.pbkdf2.r${rounds}@grupo.local`;
+  const syntheticPassword =
+    options?.syntheticPassword || `ProbeB1Pbk#${crypto.randomBytes(8).toString('hex')}!`;
+  const syntheticSalt = crypto.randomBytes(16).toString('hex');
+
+  // Fórmula exacta de src/utils/cryptoHelper.ts (hashPasswordPbkdf2):
+  // PBKDF2-HMAC-SHA256, 256 bits (32 bytes), salt UTF-8, formato `pbkdf2_sha256$<rounds>$<64-hex>`
+  const derivedHex = crypto
+    .pbkdf2Sync(syntheticPassword, syntheticSalt, rounds, 32, 'sha256')
+    .toString('hex');
+  const legacyPbkdf2Hash = `pbkdf2_sha256$${rounds}$${derivedHex}`;
+
+  const converted = convertHistoricalAccountToFirebaseAuthImportRecord({
+    uid: localId,
+    username: email.split('@')[0],
+    email,
+    nombre: 'Prueba Aislada B1 PBKDF2 (NO REAL)',
+    rol: 'USUARIO',
+    activo: true,
+    passwordHash: legacyPbkdf2Hash,
+    passwordSalt: syntheticSalt,
+  });
+
+  if (!converted.ok || !converted.record) {
+    throw new Error('No se pudo construir la sonda aislada B1 PBKDF2_SHA256.');
+  }
+
+  const equivalenceVerified = verifyFirebaseAuthImportEquivalence({
+    record: converted.record,
+    classification: converted.classification,
+    candidatePassword: syntheticPassword,
+  });
+
+  return {
+    localId,
+    email,
+    rounds,
+    syntheticSalt,
+    legacyPbkdf2Hash,
+    firebaseImportPayload: { users: [converted.record] },
+    importCommand: `firebase auth:import probe_b1_pbkdf2_r${rounds}.json --project ${projectId} --hash-algo=PBKDF2_SHA256 --rounds=${rounds}`,
+    cleanupInstruction: `Eliminar únicamente el usuario de prueba "${email}" (UID: ${localId}) tras validar el inicio de sesión.`,
+    equivalenceVerified,
+  };
+}
+
+export interface B1ProductionCompatibilityRisks {
+  activeAccountsTotal: number;
+  activeWithMsTokenValidAfter: number;
+  activeWithLegacyEmailDomain: number;
+  activeWithAccentedOrSpacedUsername: number;
+  pbkdf2RoundsSet: number[];
+  pbkdf2OutOfRangeRoundsCount: number;
+  allActiveUidDisjointFromExistingAuth: boolean;
+  allActiveEmailDisjointFromExistingAuth: boolean;
+  internalUidCollisions: number;
+  internalCanonicalEmailCollisions: number;
+}
+
+/**
+ * Evalúa riesgos de compatibilidad previos a B1 devolviendo EXCLUSIVAMENTE
+ * recuentos anonimizados y booleanos (cero PII, cero correos, cero UIDs).
+ */
+export function diagnoseB1ProductionCompatibilityRisks(params: {
+  cuentas: HistoricalAccountInput[];
+  existingFirebaseUsers: ExistingFirebaseAuthUserSummary[];
+}): B1ProductionCompatibilityRisks {
+  const existingLocalIds = new Set<string>();
+  const existingEmails = new Set<string>();
+  for (const u of params.existingFirebaseUsers || []) {
+    const lid = String(u.localId || '').trim();
+    if (lid) existingLocalIds.add(lid);
+    const em = String(u.email || '').trim().toLowerCase();
+    if (em) existingEmails.add(em);
+  }
+
+  let activeAccountsTotal = 0;
+  let activeWithMsTokenValidAfter = 0;
+  let activeWithLegacyEmailDomain = 0;
+  let activeWithAccentedOrSpacedUsername = 0;
+  let pbkdf2OutOfRangeRoundsCount = 0;
+  const pbkdf2Rounds = new Set<number>();
+
+  let allActiveUidDisjointFromExistingAuth = true;
+  let allActiveEmailDisjointFromExistingAuth = true;
+
+  const uidCounts = new Map<string, number>();
+  const emailCounts = new Map<string, number>();
+
+  for (const acc of params.cuentas || []) {
+    if (acc.activo === false) continue;
+    activeAccountsTotal += 1;
+
+    const uid = String(acc.uid || acc.id || '').trim();
+    if (uid) {
+      uidCounts.set(uid, (uidCounts.get(uid) || 0) + 1);
+      if (existingLocalIds.has(uid)) allActiveUidDisjointFromExistingAuth = false;
+    }
+
+    const canonicalEmail = buildCanonicalTechnicalEmailForAccount(acc);
+    if (canonicalEmail) {
+      const lowerEmail = canonicalEmail.toLowerCase();
+      emailCounts.set(lowerEmail, (emailCounts.get(lowerEmail) || 0) + 1);
+      if (existingEmails.has(lowerEmail)) allActiveEmailDisjointFromExistingAuth = false;
+    }
+
+    const rawTva = (acc as Record<string, any>).tokenValidAfter;
+    const numTva = typeof rawTva === 'number' ? rawTva : Number(rawTva);
+    if (Number.isFinite(numTva) && numTva >= 1e12) {
+      activeWithMsTokenValidAfter += 1;
+    }
+
+    const rawEmail = String(acc.email || '').trim().toLowerCase();
+    if (rawEmail.endsWith('@portal.es') || rawEmail.endsWith('@portal.local')) {
+      activeWithLegacyEmailDomain += 1;
+    }
+
+    const rawUsername = String(acc.username || '').trim();
+    if (rawUsername && rawUsername !== resolveHistoricalAccountUsername(acc)) {
+      activeWithAccentedOrSpacedUsername += 1;
+    }
+
+    const cls = classifyHistoricalPasswordHash(acc);
+    if (cls.kind === 'PBKDF2_SHA256') {
+      const rounds = cls.rounds || 0;
+      if (rounds >= 1 && rounds <= 120000) {
+        pbkdf2Rounds.add(rounds);
+      } else {
+        pbkdf2OutOfRangeRoundsCount += 1;
+      }
+    }
+  }
+
+  let internalUidCollisions = 0;
+  uidCounts.forEach((count) => {
+    if (count > 1) internalUidCollisions += 1;
+  });
+  let internalCanonicalEmailCollisions = 0;
+  emailCounts.forEach((count) => {
+    if (count > 1) internalCanonicalEmailCollisions += 1;
+  });
+
+  return {
+    activeAccountsTotal,
+    activeWithMsTokenValidAfter,
+    activeWithLegacyEmailDomain,
+    activeWithAccentedOrSpacedUsername,
+    pbkdf2RoundsSet: Array.from(pbkdf2Rounds).sort((a, b) => a - b),
+    pbkdf2OutOfRangeRoundsCount,
+    allActiveUidDisjointFromExistingAuth,
+    allActiveEmailDisjointFromExistingAuth,
+    internalUidCollisions,
+    internalCanonicalEmailCollisions,
+  };
+}
+
 export interface AccountRecoveryDiagnosticSummary {
   projectId: string;
   totals: {

@@ -5,13 +5,17 @@ import path from 'path';
 import { execFileSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import {
+  buildIsolatedB1Pbkdf2ProbeFixture,
   buildIsolatedB1ProbeFixture,
   buildSafeB1MigrationPlan,
+  classifyHistoricalPasswordHash,
   diagnoseAccountRecoveryReadOnly,
+  diagnoseB1ProductionCompatibilityRisks,
   formatAnonymizedDiagnosticReport,
   type AccountRecoveryDiagnosticSummary,
   type AuthLinkRecord,
   type B1ImportBatch,
+  type B1ProductionCompatibilityRisks,
   type ExistingFirebaseAuthUserSummary,
   type HistoricalAccountInput,
   type PersonaSummaryInput,
@@ -1345,7 +1349,123 @@ export async function runFaseDiagnostico(
   };
 }
 
-async function runFaseValidarSonda(cfg: FirebaseProjectRuntimeConfig, backupDir: string): Promise<void> {
+export interface PreExistingIdentityPreservationReport {
+  preExistingCount: number;
+  preservedIntactCount: number;
+  missingCount: number;
+  alteredCount: number;
+  allPreservedIntact: boolean;
+}
+
+function buildFirebaseAuthIdentityFingerprint(u: ExistingFirebaseAuthUserSummary): string {
+  const localId = String(u.localId || '').trim();
+  const email = String(u.email || '').trim().toLowerCase();
+  const phone = String(u.phoneNumber || '').trim();
+  const disabled = Boolean(u.disabled);
+  const providers = Array.isArray(u.providerUserInfo)
+    ? u.providerUserInfo
+        .map((p) => String(p?.providerId || '').trim().toLowerCase())
+        .filter(Boolean)
+        .sort()
+        .join(',')
+    : '';
+  return JSON.stringify({ localId, email, phone, disabled, providers });
+}
+
+/**
+ * Compara la instantánea previa y posterior de Firebase Authentication y verifica
+ * que TODAS las identidades preexistentes (p. ej. 1 Google + 13 sin proveedor)
+ * permanecen presentes y exactamente inalteradas (0 borradas, 0 sobrescritas,
+ * 0 fusionadas, 0 modificadas).
+ */
+export function comparePreExistingFirebaseAuthIdentities(
+  before: ExistingFirebaseAuthUserSummary[],
+  after: ExistingFirebaseAuthUserSummary[]
+): PreExistingIdentityPreservationReport {
+  const afterByLocalId = new Map<string, ExistingFirebaseAuthUserSummary>();
+  for (const u of after || []) {
+    const lid = String(u.localId || '').trim();
+    if (lid) afterByLocalId.set(lid, u);
+  }
+
+  let preExistingCount = 0;
+  let preservedIntactCount = 0;
+  let missingCount = 0;
+  let alteredCount = 0;
+
+  for (const prev of before || []) {
+    const lid = String(prev.localId || '').trim();
+    if (!lid) continue;
+    preExistingCount += 1;
+    const next = afterByLocalId.get(lid);
+    if (!next) {
+      missingCount += 1;
+      continue;
+    }
+    if (buildFirebaseAuthIdentityFingerprint(prev) === buildFirebaseAuthIdentityFingerprint(next)) {
+      preservedIntactCount += 1;
+    } else {
+      alteredCount += 1;
+    }
+  }
+
+  return {
+    preExistingCount,
+    preservedIntactCount,
+    missingCount,
+    alteredCount,
+    allPreservedIntact: missingCount === 0 && alteredCount === 0 && preservedIntactCount === preExistingCount,
+  };
+}
+
+function discoverPbkdf2RoundsFromBackupCuentas(backupDir: string): number[] {
+  const cuentasPath = path.join(path.resolve(backupDir), 'firestore_cuentas_previo.json');
+  if (!fs.existsSync(cuentasPath)) return [100000];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(cuentasPath, 'utf8'));
+    const cuentas = Array.isArray(parsed?.cuentas) ? (parsed.cuentas as HistoricalAccountInput[]) : [];
+    const roundsSet = new Set<number>();
+    for (const acc of cuentas) {
+      if (acc.activo === false) continue;
+      const cls = classifyHistoricalPasswordHash(acc);
+      if (cls.kind === 'PBKDF2_SHA256' && typeof cls.rounds === 'number' && cls.rounds >= 1 && cls.rounds <= 120000) {
+        roundsSet.add(cls.rounds);
+      }
+    }
+    if (roundsSet.size === 0) return [100000];
+    return Array.from(roundsSet).sort((a, b) => a - b);
+  } catch {
+    return [100000];
+  }
+}
+
+export interface RunPrecheckB1Options {
+  accessToken?: string;
+  fetchImpl?: typeof fetch;
+  outputWriter?: (text: string) => void;
+}
+
+export interface RunPrecheckB1Result {
+  strictDirectUidCount: number;
+  batches: Array<{ batchKey: string; hashKind: string; count: number }>;
+  preExistingFirebaseAuthCount: number;
+  collisionsCount: number;
+  requiresB2Count: number;
+  risks: B1ProductionCompatibilityRisks;
+  readyForStrictDirectUidB1: boolean;
+  anonymizedReport: string;
+}
+
+/**
+ * Comprobación previa B1 100 % SOLO LECTURA (sin escribir en Firebase Auth ni Firestore):
+ * verifica la copia privada, la disyunción estricta con las identidades existentes,
+ * el rango exacto de rondas PBKDF2 y los posibles riesgos de compatibilidad en producción.
+ */
+export async function runFasePrecheckB1(
+  cfg: FirebaseProjectRuntimeConfig,
+  backupDir: string,
+  options?: RunPrecheckB1Options
+): Promise<RunPrecheckB1Result> {
   assertPathOutsideGitRepository(backupDir);
   const integrity = verifyBackupManifestIntegrity(backupDir, {
     enforcePosixPermissions: true,
@@ -1355,88 +1475,331 @@ async function runFaseValidarSonda(cfg: FirebaseProjectRuntimeConfig, backupDir:
     throw new Error(`Validación de copia previa fallida:\n- ${integrity.errors.join('\n- ')}`);
   }
 
-  const accessToken = getOwnerOAuthAccessToken();
-  const syntheticPassword = `ProbeB1#${crypto.randomBytes(8).toString('hex')}!`;
-  const probe = buildIsolatedB1ProbeFixture({
+  const accessToken = String(options?.accessToken || '').trim() || getOwnerOAuthAccessToken();
+  const readOnlyFetch = createReadOnlyFetch(options?.fetchImpl || fetch);
+
+  const [fbUsers, rawCuentas, rawAuthLinks, rawPersonas] = await Promise.all([
+    fetchAllFirebaseAuthUsers(cfg, accessToken, readOnlyFetch),
+    fetchAllFirestoreCollectionDocs(cfg, 'cuentas', accessToken, readOnlyFetch),
+    fetchAllFirestoreCollectionDocs(cfg, 'auth_links', accessToken, readOnlyFetch),
+    fetchAllFirestoreCollectionDocs(cfg, 'personas', accessToken, readOnlyFetch),
+  ]);
+
+  const cuentas = normalizeCuentasDocs(rawCuentas);
+  const authLinks = normalizeAuthLinkDocs(rawAuthLinks);
+  const planStrict = buildSafeB1MigrationPlan({
+    cuentas,
+    authLinks,
+    existingFirebaseUsers: fbUsers,
     projectId: cfg.projectId,
-    syntheticPassword,
+    allowLinkedUidWhenLocalIdHasNoPassword: false,
   });
-  if (!probe.equivalenceVerified) {
-    throw new Error('La equivalencia criptográfica local de la sonda B1 falló.');
+  const risks = diagnoseB1ProductionCompatibilityRisks({
+    cuentas,
+    existingFirebaseUsers: fbUsers,
+  });
+
+  const strictDirectUidCount = planStrict.batches.reduce((acc, b) => acc + b.users.length, 0);
+  const readyForStrictDirectUidB1 =
+    strictDirectUidCount > 0 &&
+    planStrict.collisions.length === 0 &&
+    risks.allActiveUidDisjointFromExistingAuth &&
+    risks.allActiveEmailDisjointFromExistingAuth &&
+    risks.internalUidCollisions === 0 &&
+    risks.internalCanonicalEmailCollisions === 0 &&
+    risks.pbkdf2OutOfRangeRoundsCount === 0;
+
+  const lines = [
+    '=== PRE-VALIDACIÓN B1 (100 % SOLO LECTURA — CERO CAMBIOS) ===',
+    `  - Copia privada verificada (700/600 + SHA-256): OK (${redactHomePath(path.resolve(backupDir))})`,
+    `  - Identidades preexistentes en Firebase Auth (a preservar intactas): ${fbUsers.length}`,
+    `  - Cuentas activas en Firestore /cuentas: ${risks.activeAccountsTotal}`,
+    `  - Cuentas elegibles para B1 con UID directo (localId === cuenta.uid): ${strictDirectUidCount}`,
+    ...planStrict.batches.map((b) => `    · Lote ${b.batchKey} (${b.hashKind}): ${b.users.length} cuenta(s)`),
+    `  - Rondas PBKDF2_SHA256 detectadas (rango Firebase 1..120000): ${risks.pbkdf2RoundsSet.length ? risks.pbkdf2RoundsSet.join(', ') : '(ninguna)'} | fuera de rango: ${risks.pbkdf2OutOfRangeRoundsCount}`,
+    `  - Disyunción total de UID con identidades existentes: ${risks.allActiveUidDisjointFromExistingAuth ? 'OK (0 colisiones)' : 'COLISIÓN DETECTADA'}`,
+    `  - Disyunción total de email técnico con identidades existentes: ${risks.allActiveEmailDisjointFromExistingAuth ? 'OK (0 colisiones)' : 'COLISIÓN DETECTADA'}`,
+    `  - Colisiones internas (UID / email canónico): ${risks.internalUidCollisions} / ${risks.internalCanonicalEmailCollisions}`,
+    `  - Cuentas remanentes para B2 individual: ${planStrict.requiresB2Activation.length}`,
+    `  - Riesgos de compatibilidad con producción actual (418af07):`,
+    `    · Cuentas activas con tokenValidAfter en milisegundos (13 dígitos): ${risks.activeWithMsTokenValidAfter}`,
+    `    · Cuentas activas con email técnico heredado (@portal.es/@portal.local): ${risks.activeWithLegacyEmailDomain}`,
+    `    · Cuentas activas con username no normalizado (tildes/espacios/mayúsculas): ${risks.activeWithAccentedOrSpacedUsername}`,
+    `  - Estado de preparación B1 estricta (UID directo): ${readyForStrictDirectUidB1 ? 'LISTO (pendiente de autorización y sonda)' : 'BLOQUEADO (revisar hallazgos)'}`,
+    '  - Modificaciones realizadas en Firebase Auth o Firestore: 0 (SOLO LECTURA)',
+  ];
+  const fullOutput = lines.join('\n');
+
+  assertAnonymizedDiagnosticOutput(fullOutput, {
+    accessToken,
+    cuentas,
+    firebaseUsers: fbUsers,
+    rawPersonas,
+    projectId: cfg.projectId,
+  });
+
+  const writeOut = options?.outputWriter || ((text: string) => console.log(text));
+  writeOut(fullOutput);
+
+  return {
+    strictDirectUidCount,
+    batches: planStrict.batches.map((b) => ({
+      batchKey: b.batchKey,
+      hashKind: b.hashKind,
+      count: b.users.length,
+    })),
+    preExistingFirebaseAuthCount: fbUsers.length,
+    collisionsCount: planStrict.collisions.length,
+    requiresB2Count: planStrict.requiresB2Activation.length,
+    risks,
+    readyForStrictDirectUidB1,
+    anonymizedReport: fullOutput,
+  };
+}
+
+export interface RunValidarSondaOptions {
+  accessToken?: string;
+  fetchImpl?: typeof fetch;
+  outputWriter?: (text: string) => void;
+  pbkdf2RoundsList?: number[];
+}
+
+export interface ProbeValidationMarker {
+  schemaVersion: 2;
+  validatedAtIso: string;
+  projectId: string;
+  hashAlgorithm: 'SHA256';
+  rounds: 1;
+  passwordHashOrder: 'SALT_AND_PASSWORD';
+  validatedAlgorithms: Array<'SHA256_V1' | 'PBKDF2_SHA256'>;
+  validatedPbkdf2Rounds: number[];
+  realSignInVerified: boolean;
+  cleanupVerified: boolean;
+  preExistingIdentitiesPreserved: boolean;
+  preExistingIdentitiesCount: number;
+  realAccountsTouched: 0;
+}
+
+export async function runFaseValidarSonda(
+  cfg: FirebaseProjectRuntimeConfig,
+  backupDir: string,
+  options?: RunValidarSondaOptions
+): Promise<ProbeValidationMarker> {
+  assertPathOutsideGitRepository(backupDir);
+  const integrity = verifyBackupManifestIntegrity(backupDir, {
+    enforcePosixPermissions: true,
+    requireCompleteDiagnosticSet: true,
+  });
+  if (!integrity.valid) {
+    throw new Error(`Validación de copia previa fallida:\n- ${integrity.errors.join('\n- ')}`);
   }
 
-  // Verificar que la sonda no exista ya en Firebase Auth
-  const existingUsers = await fetchAllFirebaseAuthUsers(cfg, accessToken);
-  if (existingUsers.some((u) => u.localId === probe.localId || u.email === probe.email)) {
-    throw new Error('La identidad de sonda aislada ya existe en Firebase Auth; limpiar antes de reintentar.');
+  const accessToken = String(options?.accessToken || '').trim() || getOwnerOAuthAccessToken();
+  const fetchImpl = options?.fetchImpl || fetch;
+  const pbkdf2RoundsList =
+    options?.pbkdf2RoundsList && options.pbkdf2RoundsList.length > 0
+      ? Array.from(new Set(options.pbkdf2RoundsList)).sort((a, b) => a - b)
+      : discoverPbkdf2RoundsFromBackupCuentas(backupDir);
+
+  // Construir sondas sintéticas aisladas para AMBOS algoritmos reales: SHA256_V1 y PBKDF2_SHA256
+  const shaPassword = `ProbeB1Sha#${crypto.randomBytes(8).toString('hex')}!`;
+  const shaProbe = buildIsolatedB1ProbeFixture({
+    projectId: cfg.projectId,
+    syntheticPassword: shaPassword,
+  });
+  if (!shaProbe.equivalenceVerified) {
+    throw new Error('La equivalencia criptográfica local de la sonda B1 SHA256_V1 falló.');
   }
 
-  const batchResult = await identityToolkitBatchCreate(
-    cfg,
-    {
+  const pbkdf2Probes = pbkdf2RoundsList.map((rounds) => {
+    const pwd = `ProbeB1Pbk#${crypto.randomBytes(8).toString('hex')}!`;
+    const fixture = buildIsolatedB1Pbkdf2ProbeFixture({
+      projectId: cfg.projectId,
+      syntheticPassword: pwd,
+      rounds,
+    });
+    if (!fixture.equivalenceVerified) {
+      throw new Error(`La equivalencia criptográfica local de la sonda B1 PBKDF2_SHA256 (rounds=${rounds}) falló.`);
+    }
+    return { fixture, password: pwd };
+  });
+
+  // Capturar instantánea previa de identidades existentes y verificar 0 colisiones con las sondas
+  const existingUsersBefore = await fetchAllFirebaseAuthUsers(cfg, accessToken, fetchImpl);
+  const allProbeLocalIds = new Set<string>([
+    shaProbe.localId,
+    ...pbkdf2Probes.map((p) => p.fixture.localId),
+  ]);
+  const allProbeEmails = new Set<string>([
+    shaProbe.email.toLowerCase(),
+    ...pbkdf2Probes.map((p) => p.fixture.email.toLowerCase()),
+  ]);
+  if (
+    existingUsersBefore.some(
+      (u) =>
+        allProbeLocalIds.has(String(u.localId || '').trim()) ||
+        allProbeEmails.has(String(u.email || '').trim().toLowerCase())
+    )
+  ) {
+    throw new Error('Alguna identidad de sonda aislada ya existe en Firebase Auth; limpiar antes de reintentar.');
+  }
+
+  const executeAndCleanSingleProbe = async (params: {
+    label: string;
+    localId: string;
+    email: string;
+    password: string;
+    batchPayload: Record<string, any>;
+  }): Promise<void> => {
+    const batchResult = await identityToolkitBatchCreate(cfg, params.batchPayload, accessToken, fetchImpl);
+    if (batchResult.errors.length > 0) {
+      throw new Error(
+        `La importación de la sonda aislada ${params.label} devolvió errores: ${JSON.stringify(batchResult.errors)}`
+      );
+    }
+
+    let probeIdToken = '';
+    try {
+      const signedIn = await identityToolkitSignInWithPassword(
+        cfg.apiKey,
+        params.email,
+        params.password,
+        fetchImpl
+      );
+      probeIdToken = signedIn.idToken;
+      if (signedIn.localId !== params.localId) {
+        throw new Error(`El UID devuelto por Firebase Auth no coincide con el localId de la sonda ${params.label}.`);
+      }
+    } finally {
+      if (probeIdToken) {
+        await identityToolkitSelfDeleteByIdToken(cfg.apiKey, probeIdToken, fetchImpl);
+      }
+    }
+
+    let deletedVerified = false;
+    try {
+      await identityToolkitSignInWithPassword(cfg.apiKey, params.email, params.password, fetchImpl);
+    } catch {
+      deletedVerified = true;
+    }
+    if (!deletedVerified) {
+      throw new Error(`La sonda aislada ${params.label} no quedó eliminada tras la prueba.`);
+    }
+  };
+
+  // 1. Sonda sintética aislada SHA256_V1 (rounds=1, SALT_AND_PASSWORD, allowOverwrite=false)
+  await executeAndCleanSingleProbe({
+    label: 'SHA256_V1',
+    localId: shaProbe.localId,
+    email: shaProbe.email,
+    password: shaPassword,
+    batchPayload: {
       hashAlgorithm: 'SHA256',
       rounds: 1,
       passwordHashOrder: 'SALT_AND_PASSWORD',
       allowOverwrite: false,
-      users: probe.firebaseImportPayload.users,
+      users: shaProbe.firebaseImportPayload.users,
     },
-    accessToken
-  );
+  });
 
-  if (batchResult.errors.length > 0) {
-    throw new Error(`La importación de la sonda aislada devolvió errores: ${JSON.stringify(batchResult.errors)}`);
+  // 2. Sonda(s) sintética(s) aislada(s) PBKDF2_SHA256 (rounds exactos del proyecto, allowOverwrite=false)
+  for (const item of pbkdf2Probes) {
+    await executeAndCleanSingleProbe({
+      label: `PBKDF2_SHA256(rounds=${item.fixture.rounds})`,
+      localId: item.fixture.localId,
+      email: item.fixture.email,
+      password: item.password,
+      batchPayload: {
+        hashAlgorithm: 'PBKDF2_SHA256',
+        rounds: item.fixture.rounds,
+        allowOverwrite: false,
+        users: item.fixture.firebaseImportPayload.users,
+      },
+    });
   }
 
-  let probeIdToken = '';
-  try {
-    const signedIn = await identityToolkitSignInWithPassword(cfg.apiKey, probe.email, syntheticPassword);
-    probeIdToken = signedIn.idToken;
-    if (signedIn.localId !== probe.localId) {
-      throw new Error('El UID devuelto por Firebase Auth no coincide con el localId de la sonda.');
-    }
-  } finally {
-    if (probeIdToken) {
-      await identityToolkitSelfDeleteByIdToken(cfg.apiKey, probeIdToken);
-    }
+  // 3. Verificar tras la limpieza que TODAS las identidades preexistentes siguen 100 % intactas
+  const existingUsersAfter = await fetchAllFirebaseAuthUsers(cfg, accessToken, fetchImpl);
+  const preservation = comparePreExistingFirebaseAuthIdentities(existingUsersBefore, existingUsersAfter);
+  if (!preservation.allPreservedIntact || existingUsersAfter.length !== existingUsersBefore.length) {
+    throw new Error(
+      `Verificación post-sonda fallida: identidades previas=${existingUsersBefore.length}, posteriores=${existingUsersAfter.length}, preservadas=${preservation.preservedIntactCount}, faltantes=${preservation.missingCount}, alteradas=${preservation.alteredCount}.`
+    );
   }
 
-  // Confirmar que tras el borrado ya no inicia sesión
-  let deletedVerified = false;
-  try {
-    await identityToolkitSignInWithPassword(cfg.apiKey, probe.email, syntheticPassword);
-  } catch {
-    deletedVerified = true;
-  }
-  if (!deletedVerified) {
-    throw new Error('La sonda aislada no quedó eliminada tras la prueba.');
-  }
-
-  const marker = {
+  const marker: ProbeValidationMarker = {
+    schemaVersion: 2,
     validatedAtIso: new Date().toISOString(),
     projectId: cfg.projectId,
     hashAlgorithm: 'SHA256',
     rounds: 1,
     passwordHashOrder: 'SALT_AND_PASSWORD',
+    validatedAlgorithms: ['SHA256_V1', 'PBKDF2_SHA256'],
+    validatedPbkdf2Rounds: pbkdf2RoundsList,
     realSignInVerified: true,
     cleanupVerified: true,
+    preExistingIdentitiesPreserved: true,
+    preExistingIdentitiesCount: existingUsersBefore.length,
     realAccountsTouched: 0,
   };
   writePrivateFile(path.join(path.resolve(backupDir), 'PROBE_VALIDATED.json'), JSON.stringify(marker, null, 2), {
     forbiddenSubstrings: [accessToken],
   });
 
-  console.log('=== VALIDACIÓN DE SONDA SINTÉTICA AISLADA B1: PASS ===');
-  console.log('  - Importación SHA256 (rounds=1, SALT_AND_PASSWORD, allowOverwrite=false): OK');
-  console.log('  - Inicio de sesión real verificado en Firebase Authentication: OK');
-  console.log('  - Eliminación inmediata de la sonda aislada verificada: OK');
-  console.log('  - Cuentas reales modificadas: 0');
+  const outLines = [
+    '=== VALIDACIÓN DUAL DE SONDAS SINTÉTICAS AISLADAS B1: PASS ===',
+    '  - Sonda 1 — SHA256 (rounds=1, SALT_AND_PASSWORD, allowOverwrite=false): importación + login real + borrado verificados (OK)',
+    `  - Sonda 2 — PBKDF2_SHA256 (rounds=${pbkdf2RoundsList.join(',')}, allowOverwrite=false): importación + login real + borrado verificados (OK)`,
+    `  - Identidades preexistentes preservadas intactas: ${preservation.preservedIntactCount}/${preservation.preExistingCount} (0 modificadas, 0 eliminadas)`,
+    '  - Cuentas reales modificadas: 0',
+  ];
+  const writeOut = options?.outputWriter || ((text: string) => console.log(text));
+  writeOut(outLines.join('\n'));
+  return marker;
 }
 
-async function runFaseEjecutarB1(
+export interface RunEjecutarB1Options {
+  accessToken?: string;
+  fetchImpl?: typeof fetch;
+  outputWriter?: (text: string) => void;
+  allowLinkedUidFallback?: boolean;
+}
+
+export interface B1ExecutionSummary {
+  schemaVersion: 1;
+  executedAtIso: string;
+  projectId: string;
+  strictDirectUidMode: boolean;
+  preExistingFirebaseAuthCount: number;
+  postFirebaseAuthCount: number;
+  preExistingIdentitiesPreservedIntact: number;
+  preExistingIdentitiesMissing: number;
+  preExistingIdentitiesAltered: number;
+  plannedUsersTotal: number;
+  importedUsers: number;
+  importErrors: number;
+  batchResults: Array<{
+    batchKey: string;
+    hashKind: string;
+    planned: number;
+    imported: number;
+    errors: number;
+  }>;
+  authLinksCreated: number;
+  authLinksAlreadyPresentSkipped: number;
+  authLinksSkippedConflict: number;
+  firestoreCuentasModified: 0;
+  firestorePersonasModified: 0;
+  remainingForIndividualB2: number;
+  collisionsBlocked: number;
+}
+
+export async function runFaseEjecutarB1(
   cfg: FirebaseProjectRuntimeConfig,
   backupDir: string,
-  confirmed: boolean
-): Promise<void> {
+  confirmed: boolean,
+  options?: RunEjecutarB1Options
+): Promise<B1ExecutionSummary> {
   if (!confirmed) {
     throw new Error('Ejecución B1 detenida: requiere confirmación explícita --confirmar-b1.');
   }
@@ -1453,11 +1816,24 @@ async function runFaseEjecutarB1(
     throw new Error('Ejecución B1 bloqueada: debes completar primero --fase=validar-sonda.');
   }
 
-  const accessToken = getOwnerOAuthAccessToken();
-  const [fbUsers, rawCuentas, rawAuthLinks] = await Promise.all([
-    fetchAllFirebaseAuthUsers(cfg, accessToken),
-    fetchAllFirestoreCollectionDocs(cfg, 'cuentas', accessToken),
-    fetchAllFirestoreCollectionDocs(cfg, 'auth_links', accessToken),
+  let probeMarker: Partial<ProbeValidationMarker>;
+  try {
+    probeMarker = JSON.parse(fs.readFileSync(probeMarkerPath, 'utf8'));
+  } catch {
+    throw new Error('Ejecución B1 bloqueada: PROBE_VALIDATED.json es ilegible.');
+  }
+  if (!probeMarker.realSignInVerified || !probeMarker.cleanupVerified) {
+    throw new Error('Ejecución B1 bloqueada: la validación de sonda sintética no figura como completada.');
+  }
+
+  const accessToken = String(options?.accessToken || '').trim() || getOwnerOAuthAccessToken();
+  const fetchImpl = options?.fetchImpl || fetch;
+  const strictDirectUidMode = !options?.allowLinkedUidFallback;
+
+  const [fbUsersBefore, rawCuentas, rawAuthLinks] = await Promise.all([
+    fetchAllFirebaseAuthUsers(cfg, accessToken, fetchImpl),
+    fetchAllFirestoreCollectionDocs(cfg, 'cuentas', accessToken, fetchImpl),
+    fetchAllFirestoreCollectionDocs(cfg, 'auth_links', accessToken, fetchImpl),
   ]);
 
   const cuentas = normalizeCuentasDocs(rawCuentas);
@@ -1465,46 +1841,151 @@ async function runFaseEjecutarB1(
   const plan = buildSafeB1MigrationPlan({
     cuentas,
     authLinks,
-    existingFirebaseUsers: fbUsers,
+    existingFirebaseUsers: fbUsersBefore,
     projectId: cfg.projectId,
-    allowLinkedUidWhenLocalIdHasNoPassword: true,
+    allowLinkedUidWhenLocalIdHasNoPassword: !strictDirectUidMode,
   });
 
+  // 1. Verificar que la sonda haya validado TODOS los algoritmos presentes en los lotes B1 reales
+  const validatedAlgorithms = new Set<string>(
+    Array.isArray(probeMarker.validatedAlgorithms)
+      ? probeMarker.validatedAlgorithms
+      : probeMarker.hashAlgorithm === 'SHA256'
+        ? ['SHA256_V1']
+        : []
+  );
+  const validatedPbkdf2Rounds = new Set<number>(
+    Array.isArray(probeMarker.validatedPbkdf2Rounds) ? probeMarker.validatedPbkdf2Rounds : []
+  );
+  for (const batch of plan.batches) {
+    if (!validatedAlgorithms.has(batch.hashKind)) {
+      throw new Error(
+        `Ejecución B1 bloqueada: el algoritmo ${batch.hashKind} presente en el lote "${batch.batchKey}" no ha sido validado previamente con --fase=validar-sonda.`
+      );
+    }
+    if (batch.hashKind === 'PBKDF2_SHA256') {
+      const m = batch.batchKey.match(/pbkdf2_sha256_(\d+)/);
+      const rounds = m ? Number.parseInt(m[1], 10) : 100000;
+      if (!validatedPbkdf2Rounds.has(rounds)) {
+        throw new Error(
+          `Ejecución B1 bloqueada: las rondas PBKDF2_SHA256 (${rounds}) no han sido validadas previamente con --fase=validar-sonda.`
+        );
+      }
+    }
+  }
+
+  // 2. Controles estrictos pre-escritura de colisiones y preservación de las identidades existentes
+  if (plan.collisions.length > 0) {
+    throw new Error(
+      `Ejecución B1 detenida por seguridad: se detectaron ${plan.collisions.length} colisión(es) interna(s) de correo canónico. No se realizaron cambios.`
+    );
+  }
+
+  const preExistingLocalIds = new Set<string>();
+  const preExistingEmails = new Set<string>();
+  for (const u of fbUsersBefore) {
+    const lid = String(u.localId || '').trim();
+    if (lid) preExistingLocalIds.add(lid);
+    const em = String(u.email || '').trim().toLowerCase();
+    if (em) preExistingEmails.add(em);
+  }
+
+  const seenTargetLocalIds = new Set<string>();
+  const seenTargetEmails = new Set<string>();
+  let plannedUsersTotal = 0;
+
+  for (const batch of plan.batches) {
+    for (const u of batch.users) {
+      plannedUsersTotal += 1;
+      const lid = String(u.localId || '').trim();
+      const em = String(u.email || '').trim().toLowerCase();
+      if (!lid || !em) {
+        throw new Error('Ejecución B1 detenida: registro B1 sin localId o email técnico válido.');
+      }
+      if (preExistingLocalIds.has(lid) || preExistingEmails.has(em)) {
+        throw new Error(
+          'Ejecución B1 detenida por seguridad: colisión detectada contra una identidad preexistente en Firebase Authentication. No se sobrescribió ninguna cuenta.'
+        );
+      }
+      if (seenTargetLocalIds.has(lid) || seenTargetEmails.has(em)) {
+        throw new Error(
+          'Ejecución B1 detenida por seguridad: se detectó un UID o correo técnico duplicado dentro de los lotes planificados. No se realizaron cambios.'
+        );
+      }
+      seenTargetLocalIds.add(lid);
+      seenTargetEmails.add(em);
+    }
+  }
+
+  if (strictDirectUidMode) {
+    const nonDirect = plan.authLinksToCreate.filter(
+      (l) => l.mode !== 'DIRECT_UID' || l.firebaseUid !== l.cuentaUid
+    );
+    if (nonDirect.length > 0) {
+      throw new Error(
+        `Ejecución B1 detenida en modo estricto UID directo: ${nonDirect.length} cuenta(s) requerían UID alternativo. No se realizaron cambios.`
+      );
+    }
+  }
+
+  // 3. Ejecución controlada por algoritmo con allowOverwrite=false (sin tocar /cuentas ni identidades previas)
   let importedUsers = 0;
   let importErrors = 0;
   const importedLocalIds = new Set<string>();
+  const batchResults: B1ExecutionSummary['batchResults'] = [];
 
   for (const batch of plan.batches) {
+    let batchImported = 0;
+    let batchErrs = 0;
     for (let i = 0; i < batch.users.length; i += 100) {
       const slice = batch.users.slice(i, i + 100);
       const payload = buildBatchCreatePayload({ ...batch, users: slice });
-      const res = await identityToolkitBatchCreate(cfg, payload, accessToken);
+      if (payload.allowOverwrite !== false) {
+        throw new Error('Fallo de guardia interna: allowOverwrite debe ser estrictamente false.');
+      }
+      const res = await identityToolkitBatchCreate(cfg, payload, accessToken, fetchImpl);
       const failedIndices = new Set(
         res.errors.map((e) => (typeof e.index === 'number' ? e.index : -1)).filter((n) => n >= 0)
       );
+      batchErrs += res.errors.length;
       importErrors += res.errors.length;
       slice.forEach((u, idx) => {
         if (!failedIndices.has(idx)) {
           importedUsers += 1;
+          batchImported += 1;
           importedLocalIds.add(u.localId);
         }
       });
     }
+    batchResults.push({
+      batchKey: batch.batchKey,
+      hashKind: batch.hashKind,
+      planned: batch.users.length,
+      imported: batchImported,
+      errors: batchErrs,
+    });
   }
 
+  // 4. Registrar /auth_links/{cuentaUid} exclusivamente para cuentas recién importadas que NO existían,
+  //    con precondición estricta del servidor Firestore (currentDocument.exists=false -> 0 sobrescrituras).
   const existingLinkByFbUid = new Map<string, AuthLinkRecord>();
   for (const l of authLinks) {
     if (l.firebaseUid) existingLinkByFbUid.set(l.firebaseUid, l);
   }
   const nowIso = new Date().toISOString();
   let authLinksCreated = 0;
+  let authLinksAlreadyPresentSkipped = 0;
   let authLinksSkippedConflict = 0;
 
   for (const planned of plan.authLinksToCreate) {
     if (!importedLocalIds.has(planned.firebaseUid)) continue;
     const prev = existingLinkByFbUid.get(planned.firebaseUid);
-    if (prev && typeof prev.cuentaUid === 'string' && prev.cuentaUid.trim() && prev.cuentaUid.trim() !== planned.cuentaUid) {
-      authLinksSkippedConflict += 1;
+    if (prev) {
+      if (typeof prev.cuentaUid === 'string' && prev.cuentaUid.trim() === planned.cuentaUid) {
+        authLinksAlreadyPresentSkipped += 1;
+      } else {
+        authLinksSkippedConflict += 1;
+      }
       continue;
     }
     await patchFirestoreDocument(
@@ -1519,17 +2000,76 @@ async function runFaseEjecutarB1(
         vinculadoPorAdminUid: 'recuperacion-b1-propietario',
         fechaVinculacion: nowIso,
       },
-      accessToken
+      accessToken,
+      { mustNotExist: true, fetchImpl }
     );
     authLinksCreated += 1;
   }
 
-  console.log('=== EJECUCIÓN B1 (CONSERVANDO CONTRASEÑAS HABITUALES) COMPLETADA ===');
-  console.log(`  - Cuentas importadas en Firebase Auth (allowOverwrite=false): ${importedUsers}`);
-  console.log(`  - Errores reportados por lote: ${importErrors}`);
-  console.log(`  - Vínculos /auth_links registrados: ${authLinksCreated} (conflictos omitidos: ${authLinksSkippedConflict})`);
-  console.log(`  - Cuentas activas remanentes para B2 individual: ${plan.requiresB2Activation.length}`);
-  console.log(`  - Colisiones internas bloqueadas para revisión: ${plan.collisions.length}`);
+  // 5. Verificación automática post-B1 en Firebase Auth:
+  //    confirmar que las 14 (o N) identidades preexistentes siguen 100 % intactas y 0 duplicados.
+  const fbUsersAfter = await fetchAllFirebaseAuthUsers(cfg, accessToken, fetchImpl);
+  const preservation = comparePreExistingFirebaseAuthIdentities(fbUsersBefore, fbUsersAfter);
+  if (!preservation.allPreservedIntact) {
+    throw new Error(
+      `ALERTA POST-B1: verificación de preservación de identidades preexistentes falló (preservadas=${preservation.preservedIntactCount}/${preservation.preExistingCount}, faltantes=${preservation.missingCount}, alteradas=${preservation.alteredCount}).`
+    );
+  }
+
+  const expectedPostCount = fbUsersBefore.length + importedUsers;
+  if (fbUsersAfter.length !== expectedPostCount) {
+    throw new Error(
+      `ALERTA POST-B1: recuento total de identidades en Firebase Auth (${fbUsersAfter.length}) no coincide con el esperado (${expectedPostCount} = ${fbUsersBefore.length} previas + ${importedUsers} importadas).`
+    );
+  }
+
+  const summary: B1ExecutionSummary = {
+    schemaVersion: 1,
+    executedAtIso: nowIso,
+    projectId: cfg.projectId,
+    strictDirectUidMode,
+    preExistingFirebaseAuthCount: fbUsersBefore.length,
+    postFirebaseAuthCount: fbUsersAfter.length,
+    preExistingIdentitiesPreservedIntact: preservation.preservedIntactCount,
+    preExistingIdentitiesMissing: preservation.missingCount,
+    preExistingIdentitiesAltered: preservation.alteredCount,
+    plannedUsersTotal,
+    importedUsers,
+    importErrors,
+    batchResults,
+    authLinksCreated,
+    authLinksAlreadyPresentSkipped,
+    authLinksSkippedConflict,
+    firestoreCuentasModified: 0,
+    firestorePersonasModified: 0,
+    remainingForIndividualB2: plan.requiresB2Activation.length + importErrors,
+    collisionsBlocked: plan.collisions.length,
+  };
+
+  writePrivateFile(
+    path.join(path.resolve(backupDir), 'B1_EXECUTION_SUMMARY.json'),
+    JSON.stringify(summary, null, 2),
+    { forbiddenSubstrings: [accessToken] }
+  );
+
+  const outLines = [
+    '=== EJECUCIÓN B1 (CONSERVANDO CONTRASEÑAS HABITUALES) COMPLETADA ===',
+    `  - Modo estricto UID directo (localId === cuenta.uid): ${strictDirectUidMode ? 'SÍ' : 'NO'}`,
+    `  - Cuentas importadas en Firebase Auth (allowOverwrite=false): ${importedUsers}/${plannedUsersTotal}`,
+    ...batchResults.map(
+      (b) => `    · Lote ${b.batchKey} (${b.hashKind}): ${b.imported}/${b.planned} importadas | errores: ${b.errors}`
+    ),
+    `  - Errores reportados por lote (candidatas a B2 individual sin afectar al resto): ${importErrors}`,
+    `  - Identidades preexistentes preservadas 100 % intactas: ${preservation.preservedIntactCount}/${preservation.preExistingCount} (0 borradas, 0 sobrescritas, 0 modificadas)`,
+    `  - Total identidades en Firebase Auth: ${fbUsersBefore.length} -> ${fbUsersAfter.length} (delta exacto +${importedUsers}, 0 duplicadas)`,
+    `  - Documentos /cuentas y /personas modificados: 0`,
+    `  - Vínculos /auth_links creados (currentDocument.exists=false): ${authLinksCreated} (preexistentes respetados: ${authLinksAlreadyPresentSkipped}, conflictos omitidos: ${authLinksSkippedConflict})`,
+    `  - Cuentas activas remanentes para B2 individual controlado: ${summary.remainingForIndividualB2}`,
+    `  - Colisiones internas bloqueadas: ${plan.collisions.length}`,
+  ];
+  const writeOut = options?.outputWriter || ((text: string) => console.log(text));
+  writeOut(outLines.join('\n'));
+  return summary;
 }
 
 async function runFaseActivarB2(
@@ -1620,7 +2160,8 @@ async function runFaseActivarB2(
           vinculadoPorAdminUid: 'recuperacion-b2-propietario',
           fechaVinculacion: nowIso,
         },
-        accessToken
+        accessToken,
+        { mustNotExist: true }
       );
 
       const nextValidAfter = computeNextTokenValidAfterValue(acc.tokenValidAfter, nowSec);
@@ -1820,6 +2361,9 @@ if (isDirectCli) {
 
     if (fase === 'diagnostico') {
       await runFaseDiagnostico(cfg, { workDir });
+    } else if (fase === 'precheck-b1') {
+      if (!backupDir) throw new Error('Debes indicar --backup-dir=<ruta_del_respaldo>');
+      await runFasePrecheckB1(cfg, backupDir);
     } else if (fase === 'validar-sonda') {
       if (!backupDir) throw new Error('Debes indicar --backup-dir=<ruta_del_respaldo>');
       await runFaseValidarSonda(cfg, backupDir);
@@ -1837,12 +2381,13 @@ if (isDirectCli) {
       await runFaseVerificarProd(cfg, url);
     } else {
       console.log('Uso seguro (Zero-IAM / Google Cloud Shell):');
-      console.log('  npx --yes tsx scripts/operacionRecuperacionZeroIam.ts --fase=diagnostico [--work-dir=<dir_fuera_de_git>]');
-      console.log('  npx --yes tsx scripts/operacionRecuperacionZeroIam.ts --fase=validar-sonda --backup-dir=<dir>');
-      console.log('  npx --yes tsx scripts/operacionRecuperacionZeroIam.ts --fase=ejecutar-b1 --backup-dir=<dir> --confirmar-b1');
-      console.log('  npx --yes tsx scripts/operacionRecuperacionZeroIam.ts --fase=activar-b2 --backup-dir=<dir> --confirmar-b2');
-      console.log('  npx --yes tsx scripts/operacionRecuperacionZeroIam.ts --fase=crear-arquero --backup-dir=<dir> --confirmar-arquero');
-      console.log('  npx --yes tsx scripts/operacionRecuperacionZeroIam.ts --fase=verificar-prod --url=https://copia-ug-y-us.vercel.app');
+      console.log('  npx --yes tsx@4.23.15 scripts/operacionRecuperacionZeroIam.ts --fase=diagnostico [--work-dir=<dir_fuera_de_git>]');
+      console.log('  npx --yes tsx@4.23.15 scripts/operacionRecuperacionZeroIam.ts --fase=precheck-b1 --backup-dir=<dir>');
+      console.log('  npx --yes tsx@4.23.15 scripts/operacionRecuperacionZeroIam.ts --fase=validar-sonda --backup-dir=<dir>');
+      console.log('  npx --yes tsx@4.23.15 scripts/operacionRecuperacionZeroIam.ts --fase=ejecutar-b1 --backup-dir=<dir> --confirmar-b1');
+      console.log('  npx --yes tsx@4.23.15 scripts/operacionRecuperacionZeroIam.ts --fase=activar-b2 --backup-dir=<dir> --confirmar-b2');
+      console.log('  npx --yes tsx@4.23.15 scripts/operacionRecuperacionZeroIam.ts --fase=crear-arquero --backup-dir=<dir> --confirmar-arquero');
+      console.log('  npx --yes tsx@4.23.15 scripts/operacionRecuperacionZeroIam.ts --fase=verificar-prod --url=https://copia-ug-y-us.vercel.app');
     }
   })().catch((err) => {
     const envTok = String(process.env.GOOGLE_OAUTH_ACCESS_TOKEN || '').trim();
