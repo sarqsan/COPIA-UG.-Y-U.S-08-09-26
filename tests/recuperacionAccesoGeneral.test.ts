@@ -69,6 +69,7 @@ import {
   PROTECCION_DATOS_AVISO_VERSION,
   PROTECCION_DATOS_TEXTO_ID,
 } from '../src/constants/proteccionDatosAviso.js';
+import { BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO } from '../src/constants/featureFlags.js';
 import { decodeFirestoreFields, encodeFirestoreFields } from '../server/firestoreRestClient.js';
 
 const PROJECT_ID = 'recuperacion-acceso-test-proj';
@@ -1359,10 +1360,16 @@ async function run() {
       assert.equal(arqueroPwdRes.success, true, `Cambio inicial de Arquero falló: ${arqueroPwdRes.error}`);
 
       // 0c) Antes de aceptar el Aviso v4, Arquero queda retenido con 451 en rutas protegidas
+      // REVERSIÓN TEMPORAL (orden expresa): con el bloqueo desactivado no hay 451, pero la
+      // aceptación del Aviso sigue registrándose igualmente.
       const preAviso = await fetch(`${apiBase}/api/admin/cuentas/estado-auth`, {
         headers: { Authorization: `Bearer ${arqueroFreshToken}` },
       });
-      assert.equal(preAviso.status, 451, 'Arquero sin aceptación del Aviso v4 debe recibir 451');
+      if (BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO) {
+        assert.equal(preAviso.status, 451, 'Arquero sin aceptación del Aviso v4 debe recibir 451');
+      } else {
+        assert.notEqual(preAviso.status, 451, 'Reversión temporal: no debe bloquear con 451');
+      }
 
       const acceptRes = await fetch(`${apiBase}/api/proteccion-datos/aceptar`, {
         method: 'POST',

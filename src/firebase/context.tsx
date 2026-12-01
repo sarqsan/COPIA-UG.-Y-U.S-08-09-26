@@ -53,6 +53,7 @@ import {
   type AliasProposalRecord,
   type DataProtectionStatus,
 } from '../constants/proteccionDatosAviso';
+import { BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO } from '../constants/featureFlags';
 
 export interface AuthContextType {
   firebaseUser: User | null;
@@ -113,6 +114,12 @@ export interface AuthContextType {
 }
 
 export const AuthContext = createContext<AuthContextType | undefined>(undefined);
+
+// REVERSIÓN TEMPORAL (orden expresa del propietario): mientras el bloqueo del Aviso de
+// Privacidad esté desactivado, la sesión puede cargar el contexto de personas/FCM sin exigir
+// constancia vigente. Con el bloqueo reactivado, vuelve a exigirse. No borra constancias.
+const sesionPermiteCargarPersonas = (dp?: DataProtectionStatus | null): boolean =>
+  !BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO || Boolean(dp?.aceptadoVigente);
 
 const DEFAULT_PENDING_DP_STATUS: DataProtectionStatus = {
   aceptadoVigente: false,
@@ -263,11 +270,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const dataProtectionAccepted = Boolean(
-    dataProtectionStatus &&
-      dataProtectionStatus.aceptadoVigente &&
-      dataProtectionStatus.versionVigente === PROTECCION_DATOS_AVISO_VERSION
-  );
+  // REVERSIÓN TEMPORAL (orden expresa): con el bloqueo desactivado, el acceso se considera
+  // permitido a efectos de sesión (carga de datos, FCM, avisos). La constancia histórica
+  // registrada no se modifica ni se pierde.
+  const dataProtectionAccepted = !BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO
+    ? true
+    : Boolean(
+        dataProtectionStatus &&
+          dataProtectionStatus.aceptadoVigente &&
+          dataProtectionStatus.versionVigente === PROTECCION_DATOS_AVISO_VERSION
+      );
 
   // Inicializar FCM solo cuando el usuario está autenticado, ha aceptado el aviso y no está simulando
   useEffect(() => {
@@ -356,7 +368,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setAuthSessionInfo(bundle.authSessionInfo ?? null);
           setCurrentCuenta(bundle.cuenta);
           setAuthError(null);
-          if (bundle.proteccionDatos?.aceptadoVigente) {
+          if (sesionPermiteCargarPersonas(bundle.proteccionDatos)) {
             await loadPersonasForSession(bundle.cuenta);
           }
           if (active) setLoading(false);
@@ -387,7 +399,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               setAuthSessionInfo(bundle.authSessionInfo ?? null);
               setCurrentCuenta(bundle.cuenta);
               setAuthError(null);
-              if (bundle.proteccionDatos?.aceptadoVigente) {
+              if (sesionPermiteCargarPersonas(bundle.proteccionDatos)) {
                 await loadPersonasForSession(bundle.cuenta);
               }
               if (active) setLoading(false);
@@ -440,7 +452,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const { password: _p, passwordHash: _h, passwordSalt: _s, ...safeCuenta } = cuenta;
       setCurrentCuenta(safeCuenta as Cuenta);
-      if (resolvedDp.aceptadoVigente) {
+      if (sesionPermiteCargarPersonas(resolvedDp)) {
         await loadPersonasForSession(safeCuenta as Cuenta);
       }
     } finally {
@@ -643,7 +655,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (bundle) {
       setCurrentCuenta(bundle.cuenta);
       setDataProtectionStatus(bundle.proteccionDatos);
-      if (bundle.proteccionDatos?.aceptadoVigente) {
+      if (sesionPermiteCargarPersonas(bundle.proteccionDatos)) {
         await loadPersonasForSession(bundle.cuenta);
       }
     }
@@ -714,7 +726,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setCurrentCuenta(bundle.cuenta);
       setDataProtectionStatus(bundle.proteccionDatos);
       setAuthSessionInfo(bundle.authSessionInfo ?? null);
-      if (bundle.proteccionDatos?.aceptadoVigente) {
+      if (sesionPermiteCargarPersonas(bundle.proteccionDatos)) {
         await loadPersonasForSession(bundle.cuenta);
       }
     } else if (firebaseUser?.uid) {

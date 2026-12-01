@@ -44,6 +44,7 @@ import {
   PROTECCION_DATOS_AVISO_VERSION,
   PROTECCION_DATOS_TEXTO_ID,
 } from '../src/constants/proteccionDatosAviso';
+import { BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO } from '../src/constants/featureFlags';
 
 const webpush: typeof webpushModule =
   (webpushModule as any).default && typeof (webpushModule as any).default.generateVAPIDKeys === 'function'
@@ -904,13 +905,17 @@ async function runSuite() {
         // Z-05: Aviso v4, flujo alias, proyecciones mínimas y retirada de matrículas/OCR
         // -------------------------------------------------------------------
         await test('Z-05: Aviso v4 inmutable, flujo alias con revisión ADMIN, proyecciones mínimas y endpoints de matrículas/OCR retirados (404)', async () => {
-          // Usuario heredado bloqueado con 451 hasta aceptar Aviso v4
+          // Usuario heredado bloqueado con 451 hasta aceptar Aviso v4 (solo con interruptor activo)
           const rBlocked451 = await fetch(`${apiBase}/api/ausencias-us/resumen-operativo`, {
             headers: {
               Authorization: `Bearer ${legacyFbToken}`,
             },
           });
-          assert.equal(rBlocked451.status, 451);
+          if (BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO) {
+            assert.equal(rBlocked451.status, 451);
+          } else {
+            assert.notEqual(rBlocked451.status, 451, 'Reversión temporal: no debe bloquear con 451');
+          }
 
           // Aceptar Aviso v4
           const rAccept = await fetch(`${apiBase}/api/proteccion-datos/aceptar`, {

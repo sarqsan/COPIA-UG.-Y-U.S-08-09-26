@@ -10,6 +10,7 @@ import {
   PROTECCION_DATOS_MENSAJE_RECHAZO,
   type DataProtectionAcceptanceRecord,
 } from '../src/constants/proteccionDatosAviso.js';
+import { BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO } from '../src/constants/featureFlags.js';
 
 import {
   runWithZeroIamAuthContext,
@@ -599,6 +600,13 @@ export function createRequireDataProtectionMiddleware(
   return async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     if (!req.authUser) {
       return res.status(401).json({ success: false, error: 'Autenticación requerida.' });
+    }
+
+    // REVERSIÓN TEMPORAL (orden expresa del propietario): mientras el interruptor esté
+    // desactivado, el bloqueo 451 por Aviso de Privacidad queda desactivado y el acceso
+    // se comporta como antes de la implantación. Reactivación SOLO por orden expresa.
+    if (!BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO) {
+      return next();
     }
 
     const acceptance = await getAcceptance(req.authUser.uid);

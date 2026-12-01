@@ -146,6 +146,7 @@ async function run() {
       'src/utils/authIdentifierHelper.ts',
       'src/utils/ausenciaSobrevenidaValidator.ts',
       'src/constants/proteccionDatosAviso.ts',
+      'src/constants/featureFlags.ts',
     ];
 
     const violations: string[] = [];
@@ -205,6 +206,7 @@ async function run() {
         'src/utils/authIdentifierHelper.ts',
         'src/utils/ausenciaSobrevenidaValidator.ts',
         'src/constants/proteccionDatosAviso.ts',
+        'src/constants/featureFlags.ts',
       ];
 
       const esbuildBin = path.join(

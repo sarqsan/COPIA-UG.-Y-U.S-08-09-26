@@ -5,6 +5,7 @@ import { UserPortalPage } from './pages/UserPortalPage';
 import { LoginPage } from './pages/LoginPage';
 import { AltaPublicaView } from './components/auth/AltaPublicaView';
 import { AvisoProteccionDatosModal } from './components/auth/AvisoProteccionDatosModal';
+import { BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO } from './constants/featureFlags';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 
 const AppContent: React.FC = () => {
@@ -50,9 +51,10 @@ const AppContent: React.FC = () => {
     return <LoginPage forcedInitialAccount={currentCuenta} />;
   }
 
-  // BLOQUE 4: Bloqueo obligatorio en frontend si no existe aceptación vigente acreditada por el servidor.
-  // No es eludible por hash, URL interna, recarga ni tipo de perfil (ADMIN, U.G. o U.S.).
-  if (!dataProtectionAccepted) {
+  // BLOQUE 4 (REVERSIÓN TEMPORAL por orden expresa del propietario):
+  // la pantalla bloqueante con la elección obligatoria del alias y la constancia del Aviso
+  // de Privacidad queda desactivada hasta nueva orden expresa. El trabajo técnico se conserva.
+  if (BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO && !dataProtectionAccepted) {
     return <AvisoProteccionDatosModal />;
   }
 

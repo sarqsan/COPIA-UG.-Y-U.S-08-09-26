@@ -24,6 +24,7 @@ import {
 } from '../server/securityConfig';
 import { createInMemoryServerStore } from '../server/firebaseAdminStore';
 import { validateStrongPassword } from '../src/utils/passwordPolicy';
+import { BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO } from '../src/constants/featureFlags';
 import {
   activateImpersonationMode,
   clearImpersonationMode,
@@ -291,12 +292,16 @@ async function runSuite() {
       assert.equal(lockedRes.status, 429, 'Debe devolver HTTP 429 tras agotar intentos fallidos');
     });
 
-    await test('R-02.6 Flujo completo MFA TOTP (RFC 6238): bloqueo HTTP 451 previo a aviso PD -> aceptación -> setup -> verify -> login', async () => {
-      // Bloque 4: antes de aceptar el Aviso Obligatorio de Protección de Datos, el servidor bloquea con HTTP 451
-      const blockedBeforeDp = await httpRequest(baseUrl, 'POST', '/api/auth/mfa/setup', {
-        headers: { Authorization: `Bearer ${adminToken}` },
-      });
-      assert.equal(blockedBeforeDp.status, 451, 'Sin aceptar Aviso PD debe bloquear con HTTP 451');
+    await test('R-02.6 Flujo MFA TOTP (RFC 6238): gate Aviso PD condicional al interruptor temporal -> aceptación -> setup -> verify -> login', async () => {
+      // Bloque 4: antes de aceptar el Aviso Obligatorio de Protección de Datos, el servidor bloquea con HTTP 451.
+      // REVERSIÓN TEMPORAL (orden expresa): con el bloqueo desactivado no hay 451; la constancia
+      // y la aceptación siguen registrándose normalmente.
+      if (BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO) {
+        const blockedBeforeDp = await httpRequest(baseUrl, 'POST', '/api/auth/mfa/setup', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        });
+        assert.equal(blockedBeforeDp.status, 451, 'Sin aceptar Aviso PD debe bloquear con HTTP 451');
+      }
 
       // Aceptar aviso para admin y usuario normal con versión y textoId vigentes
       const staleVersionRes = await httpRequest(baseUrl, 'POST', '/api/proteccion-datos/aceptar', {
