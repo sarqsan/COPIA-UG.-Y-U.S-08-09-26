@@ -1257,6 +1257,177 @@ async function run() {
       }
     });
 
+    // T-16 — Ciclo completo de ACTIVACIÓN INICIAL (B): entrar con credenciales iniciales,
+    //        obligación de cambio, definitiva válida, inicial rechazada después
+    await test('T-16: cuenta nunca activada entra con identificador/contraseña inicial (apellido+rol) y es obligada a cambiar', async () => {
+      // ORTIZ fue activada en T-11 con credenciales iniciales ortizrol1
+      const resLogin = await loginViaServer({
+        identifier: 'ortizrol1',
+        password: 'ortizrol1',
+        enableLegacyDomainFallback: true,
+        clientAuthAdapter: {
+          signInWithEmailAndPassword: async (technicalId, pwd) => {
+            const found = mockAuth.usersByEmail.get(technicalId);
+            if (!found || found.password !== pwd) {
+              const err: any = new Error('auth/invalid-credential');
+              err.code = 'auth/invalid-credential';
+              throw err;
+            }
+            const token = signTestFirebaseIdToken({
+              uid: found.localId,
+              email: found.email,
+              signInProvider: 'password',
+            });
+            return { getIdToken: async () => token };
+          },
+          signOut: async () => {},
+          fetchImpl: ((url: any, init?: any) => fetch(`${apiBase}${url}`, init)) as typeof fetch,
+        },
+      });
+      assert.equal(resLogin.success, true, `login inicial falló: ${resLogin.error}`);
+      assert.equal(resLogin.cuenta?.requiereCambioCredenciales, true);
+
+      // Cambio obligatorio → definitiva personal
+      const ortizUser = mockAuth.usersByEmail.get('ortizrol1@grupo.local')!;
+      const chg = await changePasswordViaServer({
+        currentPassword: 'ortizrol1',
+        newPassword: 'ClavePersonal#DefinitivaOrtiz2026!',
+        expectedUsername: 'ortizrol1',
+        clientPasswordAdapter: {
+          getCurrentUserIdentifier: () => 'ortizrol1@grupo.local',
+          getCurrentSignInProvider: () => 'password',
+          reauthenticate: async (pwd: string) => {
+            if (ortizUser.password !== pwd) {
+              const err: any = new Error('auth/wrong-password');
+              err.code = 'auth/wrong-password';
+              throw err;
+            }
+          },
+          updatePasswordAndRefreshToken: async (newPwd: string) => {
+            ortizUser.password = newPwd;
+            return signTestFirebaseIdToken({
+              uid: ortizUser.localId,
+              email: ortizUser.email,
+              signInProvider: 'password',
+            });
+          },
+          fetchImpl: ((url: any, init?: any) => fetch(`${apiBase}${url}`, init)) as typeof fetch,
+        },
+      });
+      assert.equal(chg.success, true, `cambio obligatorio falló: ${chg.error}`);
+
+      // La definitiva da acceso sin cambio pendiente
+      const resDef = await loginViaServer({
+        identifier: 'ortizrol1',
+        password: 'ClavePersonal#DefinitivaOrtiz2026!',
+        enableLegacyDomainFallback: true,
+        clientAuthAdapter: {
+          signInWithEmailAndPassword: async (technicalId, pwd) => {
+            const found = mockAuth.usersByEmail.get(technicalId);
+            if (!found || found.password !== pwd) {
+              const err: any = new Error('auth/invalid-credential');
+              err.code = 'auth/invalid-credential';
+              throw err;
+            }
+            const token = signTestFirebaseIdToken({
+              uid: found.localId,
+              email: found.email,
+              signInProvider: 'password',
+            });
+            return { getIdToken: async () => token };
+          },
+          signOut: async () => {},
+          fetchImpl: ((url: any, init?: any) => fetch(`${apiBase}${url}`, init)) as typeof fetch,
+        },
+      });
+      assert.equal(resDef.success, true, `login definitiva falló: ${resDef.error}`);
+      assert.equal(resDef.cuenta?.requiereCambioCredenciales, false);
+
+      // La contraseña INICIAL ya no es válida
+      const resOld = await loginViaServer({
+        identifier: 'ortizrol1',
+        password: 'ortizrol1',
+        enableLegacyDomainFallback: true,
+        clientAuthAdapter: {
+          signInWithEmailAndPassword: async (technicalId, pwd) => {
+            const found = mockAuth.usersByEmail.get(technicalId);
+            if (!found || found.password !== pwd) {
+              const err: any = new Error('auth/invalid-credential');
+              err.code = 'auth/invalid-credential';
+              throw err;
+            }
+            const token = signTestFirebaseIdToken({
+              uid: found.localId,
+              email: found.email,
+              signInProvider: 'password',
+            });
+            return { getIdToken: async () => token };
+          },
+          signOut: async () => {},
+          fetchImpl: ((url: any, init?: any) => fetch(`${apiBase}${url}`, init)) as typeof fetch,
+        },
+      });
+      assert.equal(resOld.success, false, 'la contraseña inicial NO debe seguir siendo válida tras el cambio');
+    });
+
+    // T-17 — Rechazo de la contraseña anterior tras restablecimiento (A)
+    await test('T-17: la contraseña previa deja de ser válida tras restablecer (A)', async () => {
+      const anterior = 'Previa#Rechazo2026!';
+      const posterior = 'Posterior#Valida2026!';
+
+      // Restablecer una vez: identidad accesible con la clave previa
+      const r1 = await postJson(apiBase, '/api/admin/cuentas/restablecer-password', adminDirectToken, {
+        cuentaUid: 'user-pers-garcia-1',
+        mode: 'MANUAL',
+        temporaryPassword: anterior,
+        confirm: true,
+      });
+      assert.equal(r1.status, 200, JSON.stringify(r1.json));
+      const okAntes = await signInWithEmailPasswordRest('garcia.rol1@portal.es', anterior, {
+        fetchImpl: mockAuth.buildRestFetchImpl(),
+      });
+      assert.ok(okAntes.localId, 'la previa restablecida debe permitir el acceso');
+
+      // Segundo restablecimiento: la previa debe quedar rechazada, la nueva válida
+      const r2 = await postJson(apiBase, '/api/admin/cuentas/restablecer-password', adminDirectToken, {
+        cuentaUid: 'user-pers-garcia-1',
+        mode: 'MANUAL',
+        temporaryPassword: posterior,
+        confirm: true,
+      });
+      assert.equal(r2.status, 200, JSON.stringify(r2.json));
+      await assert.rejects(
+        () =>
+          signInWithEmailPasswordRest('garcia.rol1@portal.es', anterior, {
+            fetchImpl: mockAuth.buildRestFetchImpl(),
+          }),
+        (err: any) => /INVALID_CREDENTIALS/.test(String(err?.code || err?.message || ''))
+      );
+      const okDespues = await signInWithEmailPasswordRest('garcia.rol1@portal.es', posterior, {
+        fetchImpl: mockAuth.buildRestFetchImpl(),
+      });
+      assert.ok(okDespues.localId, 'la nueva temporal debe funcionar');
+    });
+
+    // T-18 — Separación U.G. / U.S. conservada en las activaciones
+    await test('T-18: separación U.G./U.S. y ROL 1/ROL 2 preservada tras activación inicial', async () => {
+      const ortiz = mockFs.docs.get('cuentas/user-pers-ortiz-3')!;
+      const ramirez = mockFs.docs.get('cuentas/user-pers-ramirez-4')!;
+      const pOrtiz = mockFs.docs.get('personas/pers-ortiz-3')!;
+      const pRamirez = mockFs.docs.get('personas/pers-ramirez-4')!;
+      assert.equal(ortiz.tipoServicio, 'GUARDIA');
+      assert.equal(pOrtiz.tipoServicio, 'GUARDIA');
+      assert.equal(pOrtiz.grupo, 'U.G.');
+      assert.equal(pOrtiz.empleo, 'ROL 1');
+      assert.equal(ramirez.tipoServicio, 'US');
+      assert.equal(pRamirez.tipoServicio, 'US');
+      assert.equal(pRamirez.grupo, 'US_SEGURIDAD');
+      assert.equal(pRamirez.empleo, 'ROL 2');
+      // Ninguno de los documentos de personal/unidad fue tocado por B
+      assert.equal(pOrtiz.nombre, 'ORTIZ');
+      assert.equal(pRamirez.nombre, 'RAMÍREZ');
+    });
+
     // T-15 (extra) — Identidad sin correspondencia → MISMATCH sin tocar nada
     await test('T-15: identidad Auth existente que corresponde a OTRO uid → MISMATCH, nada se modifica', async () => {
       // Blanco: la identidad preexistente 'fb-blanco-preexistente' pertenece a otra persona.
