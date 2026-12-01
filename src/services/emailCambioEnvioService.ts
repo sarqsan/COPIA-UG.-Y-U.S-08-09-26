@@ -3,6 +3,8 @@ import { getEmailPersonalConfig, registrarEnvioEmail, comprobarEnvioPrevio, rend
 import { getGmailAccessToken, CUENTA_EMISORA_GMAIL } from './gmailAuthService';
 import { generarDocumentoCambioExcelData } from './documentoCambioExcelService';
 import { buildAuthenticatedHeaders } from './authClientService';
+import { getPersonas } from './personasService';
+import { getCuadranteDisplayAlias, getPersonaUnit } from '../utils/cuadranteDisplayHelper';
 
 // Bloqueo en memoria para evitar envíos concurrentes o duplicados por doble clic
 const enviosEnCurso = new Set<string>();
@@ -76,9 +78,23 @@ export const enviarDocumentoCambioPorGmail = async (params: {
       ? new Date(doc.fechaEmision).toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit', year: 'numeric' })
       : new Date().toLocaleDateString('es-ES');
 
+    // Etiquetas ADMIN exactas (alias aprobado o dato disponible; fallback: texto almacenado)
+    let personaANombre = doc.personaA?.nombre || '';
+    let personaBNombre = doc.personaB?.nombre || '';
+    try {
+      const directorio =
+        personasProp && personasProp.length > 0 ? personasProp : await getPersonas();
+      const a = doc.personaA?.id ? directorio.find((p) => p.id === doc.personaA.id) : undefined;
+      const b = doc.personaB?.id ? directorio.find((p) => p.id === doc.personaB.id) : undefined;
+      if (a) personaANombre = getCuadranteDisplayAlias(a, getPersonaUnit(a), { isAdmin: true });
+      if (b) personaBNombre = getCuadranteDisplayAlias(b, getPersonaUnit(b), { isAdmin: true });
+    } catch {
+      /* sin directorio: se conserva el texto almacenado (único dato disponible) */
+    }
+
     const personaAfectadaStr = doc.personaB?.nombre
-      ? `${doc.personaA.nombre} (${doc.personaA.empleo}) ➔ ${doc.personaB.nombre} (${doc.personaB.empleo})`
-      : `${doc.personaA.nombre} (${doc.personaA.empleo})`;
+      ? `${personaANombre} (${doc.personaA.empleo}) ➔ ${personaBNombre} (${doc.personaB.empleo})`
+      : `${personaANombre} (${doc.personaA.empleo})`;
 
     const fechaServicioStr = doc.fechaServicioB
       ? `${doc.fechaServicioA} (Devolución acordada: ${doc.fechaServicioB})`
