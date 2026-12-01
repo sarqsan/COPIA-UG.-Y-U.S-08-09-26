@@ -1,19 +1,23 @@
 /**
  * Enmascaramiento de privacidad para descargas, exportaciones e impresión de cuadrantes.
  *
- * REGLAS:
+ * REGLAS (2026-12, idénticas para U.G. y U.S.):
  * - Administradores (Administrador Principal y ADMIN2, rol === 'ADMIN' sin impersonación):
- *   ven todos los nombres y alias completos en todas las descargas/exportaciones.
- * - Usuarios Rol 1 y Rol 2 (no administradores):
- *   - Su propio alias aparece completo.
- *   - El alias de todos los demás usuarios muestra únicamente los 3 primeros caracteres
- *     y sustituye cada carácter restante por '*'.
- *   - Si un alias tiene 3 caracteres o menos, se muestra completo.
+ *   ven el dato que cada usuario eligió como alias (exacto); en ausencia de alias, el dato
+ *   disponible almacenado — jamás un nombre inventado ni reconstruido.
+ * - Usuarios Rol 1, Rol 2 y U.S. (no administradores):
+ *   - Alias aprobado: se muestra COMPLETO (es la identidad elegida por su titular).
+ *   - Sin alias aprobado: únicamente los 3 primeros caracteres + '*' para el resto.
+ *   - Nunca el nombre ni el apellido completo de un tercero.
+ * - Las etiquetas visibles se pre-resuelven en el llamador (getCuadranteDisplayAlias /
+ *   directorio). Esta utilidad es únicamente la barrera fail-closed de último recurso.
  *
  * Esta transformación se aplica directamente al contenido generado (Excel, impresión/PDF A4,
  * Excel de diligencia con cuadrante del mes, etc.) sin modificar la base de datos ni las reglas
  * operativas de U.G. / U.S.
  */
+
+import { maskDisplayName } from './nameMask';
 
 export interface CuadranteExportPrivacyOptions {
   /** true únicamente para administradores (Administrador Principal y ADMIN2). */
@@ -71,6 +75,8 @@ export function buildCuadranteExportPrivacyOptions(params: {
 
 /**
  * Determina si la entrada corresponde al propio usuario que está descargando el cuadrante.
+ * Utilidad auxiliar conservada para llamadores legados; la visibilidad ordinaria de 2026-12
+ * es uniforme (alias íntegro o enmascarado) y no depende de esta comprobación.
  */
 export function isOwnCuadranteEntry(
   targetPersonaId: string | null | undefined,
@@ -107,11 +113,19 @@ export function isOwnCuadranteEntry(
 }
 
 /**
- * Formatea un alias/nombre para su escritura en un cuadrante descargado o impreso.
- * - Si el usuario es administrador (Administrador Principal o ADMIN2): devuelve el texto completo.
- * - Si el usuario es Rol 1 o Rol 2:
- *   - Si corresponde a su propia fila/asignación: devuelve el texto completo.
- *   - Si corresponde a otro usuario: devuelve los 3 primeros caracteres + '*' por cada carácter restante.
+ * Formatea una etiqueta visible para su escritura en un cuadrante descargado o impreso.
+ *
+ * Contrato (2026-12): los llamadores DEBEN entregar `rawAlias` pre-resuelto según el rol
+ * del observador (getCuadranteDisplayAlias con { isAdmin } correspondiente al directorio).
+ * - options ausente (rol indeterminable)  -> fail-closed: se enmascara el texto recibido.
+ * - options.isAdmin === true               -> se devuelve el texto recibido tal cual
+ *   (alias exacto aprobado o dato disponible; lo aportaron los llamadores).
+ * - options.isAdmin === false (ordinario)  -> se devuelve el texto recibido tal cual
+ *   (alias aprobado completo o nombre enmascarado `Mar***` ya pre-resuelto).
+ *
+ * Esta función ya NO decide entre «propio» y «tercero»: desde 2026-12 la visibilidad
+ * ordinaria es uniforme para self y terceros (alias aprobado íntegro; si no hay alias,
+ * solo prefijo + '*'), por lo que no existe privilegio de «propio» en la descarga.
  */
 export function formatAliasForCuadranteExport(
   rawAlias: string,
@@ -121,15 +135,9 @@ export function formatAliasForCuadranteExport(
   const safeText = typeof rawAlias === 'string' ? rawAlias.trim() : '';
   if (!safeText) return '';
 
-  // Por compatibilidad con servicios exclusivamente administrativos que no pasan opciones,
-  // únicamente se enmascara cuando options está presente con isAdmin === false.
-  if (!options || options.isAdmin === true) {
-    return safeText;
+  if (!options) {
+    // Rol indeterminable: fail-closed.
+    return maskDisplayName(safeText);
   }
-
-  if (isOwnCuadranteEntry(targetPersonaId, safeText, options)) {
-    return safeText;
-  }
-
-  return maskThirdPartyAlias(safeText);
+  return safeText;
 }

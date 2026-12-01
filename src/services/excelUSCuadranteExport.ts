@@ -5,11 +5,8 @@ import { VisualExcelSheet, VisualExcelCell, extraerDatosVisualesDesdeExcelJSWork
 import { calcularMetricasCuadranteUS } from './cuadranteUSMetricsService';
 import { clasificarDiaUS } from './cuadranteUSCalendarHelper';
 import { getFestivoInfoUS } from './festivosUSService';
-import { getApprovedAliasUS } from '../utils/aliasHelper';
-import {
-  CuadranteExportPrivacyOptions,
-  formatAliasForCuadranteExport,
-} from '../utils/cuadrantePrivacyMask';
+import { CuadranteExportPrivacyOptions } from '../utils/cuadrantePrivacyMask';
+import { getCuadranteDisplayAlias } from '../utils/cuadranteDisplayHelper';
 
 const BORDER_THIN_GRAY: Partial<ExcelJS.Borders> = {
   top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
@@ -506,11 +503,9 @@ export const generarWorkbookCuadranteUS = (
 
       // 2. Identificación visible (alias aprobado o texto neutro, con enmascaramiento para no administradores)
       const cNom = ws.getCell(filaActual, 2);
-      cNom.value = formatAliasForCuadranteExport(
-        getApprovedAliasUS(p),
-        p.id,
-        privacyOptions
-      );
+      cNom.value = getCuadranteDisplayAlias(p, 'US', {
+        isAdmin: privacyOptions?.isAdmin === true,
+      });
       cNom.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
       cNom.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
       cNom.border = BORDER_THIN_GRAY;

@@ -15,6 +15,7 @@ import {
   Trash2,
   Plus,
 } from 'lucide-react';
+import { getCuadranteDisplayAlias } from '../../utils/cuadranteDisplayHelper';
 
 interface CuadranteUSEdicionManualModalProps {
   servicio: ServicioDiaUS;
@@ -291,7 +292,7 @@ export const CuadranteUSEdicionManualModal: FC<CuadranteUSEdicionManualModalProp
                   <option value="">Seleccionar...</option>
                   {personasUSOrdenadas.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.nombre} ({p.empleo})
+                      {getCuadranteDisplayAlias(p, 'US', { isAdmin: true })} ({p.empleo})
                     </option>
                   ))}
                 </select>
@@ -309,7 +310,7 @@ export const CuadranteUSEdicionManualModal: FC<CuadranteUSEdicionManualModalProp
                   <option value="">Seleccionar...</option>
                   {personasUSOrdenadas.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.nombre} ({p.empleo})
+                      {getCuadranteDisplayAlias(p, 'US', { isAdmin: true })} ({p.empleo})
                     </option>
                   ))}
                 </select>
@@ -344,7 +345,7 @@ export const CuadranteUSEdicionManualModal: FC<CuadranteUSEdicionManualModalProp
                   <option value="">Seleccionar...</option>
                   {personasUSOrdenadas.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.nombre} ({p.empleo})
+                      {getCuadranteDisplayAlias(p, 'US', { isAdmin: true })} ({p.empleo})
                     </option>
                   ))}
                 </select>
@@ -362,7 +363,7 @@ export const CuadranteUSEdicionManualModal: FC<CuadranteUSEdicionManualModalProp
                   <option value="">Seleccionar...</option>
                   {personasUSOrdenadas.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.nombre} ({p.empleo})
+                      {getCuadranteDisplayAlias(p, 'US', { isAdmin: true })} ({p.empleo})
                     </option>
                   ))}
                 </select>
@@ -391,7 +392,7 @@ export const CuadranteUSEdicionManualModal: FC<CuadranteUSEdicionManualModalProp
                 <option value="">Seleccionar...</option>
                 {personasUSOrdenadas.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.nombre} ({p.empleo})
+                    {getCuadranteDisplayAlias(p, 'US', { isAdmin: true })} ({p.empleo})
                   </option>
                 ))}
               </select>
@@ -488,7 +489,7 @@ export const CuadranteUSEdicionManualModal: FC<CuadranteUSEdicionManualModalProp
                   .filter((p) => !presentes.includes(p.id) && !turnosAsignados.includes(p.id) && imag !== p.id)
                   .map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.nombre} ({p.empleo})
+                      {getCuadranteDisplayAlias(p, 'US', { isAdmin: true })} ({p.empleo})
                     </option>
                   ))}
               </select>
@@ -566,7 +567,7 @@ export const CuadranteUSEdicionManualModal: FC<CuadranteUSEdicionManualModalProp
                 <option value="">Añadir persona con permiso/vacaciones...</option>
                 {personasUSOrdenadas.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.nombre} ({p.empleo})
+                    {getCuadranteDisplayAlias(p, 'US', { isAdmin: true })} ({p.empleo})
                   </option>
                 ))}
               </select>

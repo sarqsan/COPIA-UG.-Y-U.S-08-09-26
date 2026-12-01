@@ -28,6 +28,7 @@ import {
   getRolSuffixParaLogin,
 } from '../../utils/credencialesHelper';
 import { buildCanonicalTechnicalEmail } from '../../utils/authIdentifierHelper';
+import { getCuadranteDisplayAlias, getPersonaUnit } from '../../utils/cuadranteDisplayHelper';
 import type { CuentaModalSaveData } from '../cuentas/CuentaModal';
 import {
   EntregaCredencialTemporalModal,
@@ -386,7 +387,7 @@ export const AdminLayout: React.FC = () => {
           id: persona.id,
           nombre: persona.nombre,
         },
-        `Admin ${adminInfo.nombre} activó la visualización simulada de SOLO LECTURA como el usuario ${persona.nombre} (${persona.empleo} - ${persona.grupo})`
+        `Admin ${adminInfo.nombre} activó la visualización simulada de SOLO LECTURA como el usuario ${getCuadranteDisplayAlias(persona as any, getPersonaUnit(persona as any), { isAdmin: true })} (${persona.empleo} - ${persona.grupo})`
       );
 
       // 2. Obtener cuenta existente o vista simulada sin escribir credenciales inseguras

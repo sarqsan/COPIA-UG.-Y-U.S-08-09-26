@@ -7,7 +7,6 @@ import {
 import {
   formatUsuarioUG,
   getRolUG,
-  getApellidoUG,
   NOMBRE_GRUPO_UG,
 } from '../../utils/ugNomenclatura';
 import {
@@ -24,9 +23,9 @@ import {
 } from 'lucide-react';
 import { enviarCuadrantePorCorreoElectronico } from '../../services/emailExportService';
 import { useAuth } from '../../firebase/context';
+import { getCuadranteDisplayAlias } from '../../utils/cuadranteDisplayHelper';
 import {
   buildCuadranteExportPrivacyOptions,
-  formatAliasForCuadranteExport,
 } from '../../utils/cuadrantePrivacyMask';
 
 interface CuadranteImpresionA4ModalProps {
@@ -169,11 +168,9 @@ export const CuadranteImpresionA4Modal: React.FC<CuadranteImpresionA4ModalProps>
       });
 
       const personasSanitizadas = personasOrdenadas.map((persona) => {
-        const visibleEnExport = formatAliasForCuadranteExport(
-          getApellidoUG(persona),
-          persona.id,
-          exportPrivacyOptions
-        );
+        const visibleEnExport = getCuadranteDisplayAlias(persona, 'GUARDIA', {
+          isAdmin: exportPrivacyOptions.isAdmin,
+        });
         return {
           ...persona,
           alias: visibleEnExport,
@@ -395,11 +392,9 @@ export const CuadranteImpresionA4Modal: React.FC<CuadranteImpresionA4ModalProps>
                       <tbody>
                         {personasOrdenadas.map((persona, index) => {
                           const rol = getRolUG(persona.empleo);
-                          const apellido = formatAliasForCuadranteExport(
-                            getApellidoUG(persona),
-                            persona.id,
-                            exportPrivacyOptions
-                          );
+                          const apellido = getCuadranteDisplayAlias(persona, 'GUARDIA', {
+                            isAdmin: exportPrivacyOptions.isAdmin,
+                          });
                           const esRol1 = persona.empleo === 'ROL 1';
 
                           let totServ = 0;

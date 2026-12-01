@@ -2311,6 +2311,8 @@ export const UserPortalPage: React.FC = () => {
                     }
                     personas={personas}
                     patrullas={todasLasPatrullas}
+                    viewerPersonaId={currentPersona?.id}
+                    viewerAliases={[currentPersona?.alias, currentPersona?.nombre]}
                   />
                 </div>
               ) : (

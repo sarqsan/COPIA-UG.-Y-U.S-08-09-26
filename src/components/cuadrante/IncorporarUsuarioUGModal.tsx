@@ -16,6 +16,7 @@ import {
   IncorporacionUsuarioUGResult,
 } from '../../services/cuadranteService';
 import { guardarPersonasMemoriaYLocal } from '../../services/personasService';
+import { getCuadranteDisplayAlias } from '../../utils/cuadranteDisplayHelper';
 
 interface IncorporarUsuarioUGModalProps {
   isOpen: boolean;
@@ -191,7 +192,7 @@ export const IncorporarUsuarioUGModal: React.FC<IncorporarUsuarioUGModalProps> =
                   <option value="">-- Seleccione un usuario ROL 2 --</option>
                   {candidatosRol2.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.nombre} ({p.empleo})
+                      {getCuadranteDisplayAlias(p, 'GUARDIA', { isAdmin: true })} ({p.empleo})
                     </option>
                   ))}
                 </select>

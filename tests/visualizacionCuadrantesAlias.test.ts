@@ -19,7 +19,7 @@
  *  VC-07: Resiliencia pre-sincronización (/directorio_operativo incompleto): jamás colapsa el cuadrante mensual a 1 fila para Rol 1, Rol 2 ni U.S.; muestra todos los intervinientes del mes con etiqueta neutra segura.
  *  VC-08: Aislamiento estricto U.G. <-> U.S. en API, helpers diarios/mensuales, tablas HTML renderizadas y exportación Excel (cero mezcla de unidades).
  *  VC-09: Vista diaria (Cabecera Portal + Tarjetas "Mis Servicios" y Compañeros del Día) para Rol 1, Rol 2 y U.S.: sin «USUARIO U.G. — ROL 1», muestra compañeros con servicio asignado y sus roles/turnos.
- *  VC-10: Integridad absoluta de datos operativos (0 cambios en cuadrantes, servicios, patrullas, permutas, imaginarias, cuentas y personas), preservación de ac15359 (enmascaramiento solo en descargas), 5fb83a0 y archivos congelados v4 (SHA-256).
+ *  VC-10: Integridad absoluta de datos operativos (0 cambios en cuadrantes, servicios, patrullas, permutas, imaginarias, cuentas y personas); Excel de descargas: alias íntegros visibles pero jamás nombres históricos reales (2026-12); 5fb83a0 y archivos congelados v4 (SHA-256).
  */
 
 import assert from 'node:assert/strict';
@@ -1584,7 +1584,7 @@ async function runSuite() {
     // -------------------------------------------------------------------------
     // VC-10: Integridad absoluta operativa + preservación ac15359, 5fb83a0 y archivos congelados
     // -------------------------------------------------------------------------
-    await test('VC-10: Cero alteraciones en cuadrantes/servicios/patrullas/permutas/imaginarias, enmascaramiento ac15359 solo en descargas, 5fb83a0 y archivos congelados v4 intactos', async () => {
+    await test('VC-10: Cero alteraciones en cuadrantes/servicios/patrullas/permutas/imaginarias; Excel de descargas muestra alias íntegros pero jamás nombres históricos reales; 5fb83a0 y archivos congelados v4 intactos', async () => {
       // 1. Verificar SHA-256 byte-a-byte de todas las colecciones operativas antes vs después
       const postSnapshots = {
         cuadrantes: sha256OfJson(getCollectionSnapshot(fsState, 'cuadrantes')),
@@ -1600,7 +1600,7 @@ async function runSuite() {
         'Ningún cuadrante, servicio, patrulla, permuta ni imaginaria puede alterarse'
       );
 
-      // 2. Verificar que ac15359 sigue enmascarando terceros SOLO en descargas Excel (Rol 1 y U.S.)
+      // 2. Excel de Rol 1 (2026-12): alias aprobado SIEMPRE íntegro; jamás nombre histórico real
       const dirRol1 = (await apiCall('GET', '/api/personas/directorio-operativo', tokens.rol1)).json.personas as Persona[];
       const wbRol1 = await generarWorkbookCuadranteExcel(
         fixtures.cuadranteUG,
@@ -1614,8 +1614,8 @@ async function runSuite() {
       sheetUG.eachRow((row) => row.eachCell((cell) => ugTexts.push(String(cell.value ?? ''))));
       const ugBlob = ugTexts.join(' | ');
       assert.ok(ugBlob.includes('Santiago'), 'En Excel de Rol 1, su propio alias sale completo');
-      assert.ok(ugBlob.includes('Arq****'), 'En Excel de Rol 1, terceros (Arquero) siguen enmascarados (ac15359)');
-      assert.ok(!ugBlob.includes('Arquero'), 'En Excel de Rol 1 no aparece Arquero sin enmascarar');
+      assert.ok(ugBlob.includes('Arquero'), 'En Excel de Rol 1, el alias aprobado de terceros (Arquero) sale completo (regla 2026-12)');
+      assert.ok(!ugBlob.includes('GARCIA LOPEZ REAL'), 'En Excel de Rol 1 jamás aparece el nombre histórico real');
 
       const dirUS = (await apiCall('GET', '/api/personas/directorio-operativo', tokens.us1)).json.personas as Persona[];
       const wbUS = generarWorkbookCuadranteUS(
@@ -1630,8 +1630,8 @@ async function runSuite() {
       sheetUS.eachRow((row) => row.eachCell((cell) => usTexts.push(String(cell.value ?? ''))));
       const usBlob = usTexts.join(' | ');
       assert.ok(usBlob.includes('HalconUS'), 'En Excel de U.S., su propio alias sale completo');
-      assert.ok(usBlob.includes('Bri****'), 'En Excel de U.S., terceros (BrisaUS) siguen enmascarados (ac15359)');
-      assert.ok(!usBlob.includes('BrisaUS'), 'En Excel de U.S. no aparece BrisaUS sin enmascarar');
+      assert.ok(usBlob.includes('BrisaUS'), 'En Excel de U.S., el alias aprobado de terceros (BrisaUS) sale completo (regla 2026-12)');
+      assert.ok(!usBlob.includes('GARCIA LOPEZ REAL'), 'En Excel de U.S. jamás aparece el nombre histórico real');
 
       // 3. Verificar integridad SHA-256 exacta de los archivos congelados v4
       const rootDir = process.cwd();

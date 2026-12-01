@@ -13,12 +13,12 @@ import {
 } from 'lucide-react';
 import {
   getRolUG,
-  getApellidoUG,
 } from '../../utils/ugNomenclatura';
 import {
   CATEGORIA_AUSENCIA_SOBREVENIDA,
   ETIQUETA_AUSENCIA_SOBREVENIDA,
 } from '../../utils/ausenciaSobrevenidaValidator';
+import { getCuadranteDisplayAlias } from '../../utils/cuadranteDisplayHelper';
 
 interface ComunicarAusenciaModalProps {
   isOpen: boolean;
@@ -199,7 +199,7 @@ export const ComunicarAusenciaModal: React.FC<ComunicarAusenciaModalProps> = ({
               {(() => {
                 const imagTarget = currentPersona.empleo === 'ROL 1' ? imagRol1 : imagRol2;
                 const imagTargetNombre = imagTarget
-                  ? getApellidoUG(imagTarget)
+                  ? getCuadranteDisplayAlias(imagTarget, 'GUARDIA')
                   : `Imaginaria (${getRolUG(currentPersona.empleo)})`;
 
                 return (

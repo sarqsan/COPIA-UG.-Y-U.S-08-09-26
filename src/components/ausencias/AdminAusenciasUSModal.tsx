@@ -39,6 +39,7 @@ import {
   Trash2,
   RefreshCw,
 } from 'lucide-react';
+import { getCuadranteDisplayAlias } from '../../utils/cuadranteDisplayHelper';
 
 interface AdminAusenciasUSModalProps {
   personasUS: Persona[];
@@ -207,7 +208,7 @@ export const AdminAusenciasUSModal: FC<AdminAusenciasUSModalProps> = ({
     const res = await eliminarSolicitudAusenciaUS({
       solicitudId: s.id,
       adminInfo,
-      motivo: `Retirado y anulado por administración (${adminInfo.nombre})`,
+      motivo: 'Retirado y anulado por administración',
     });
 
     if (!res.success) {
@@ -481,7 +482,7 @@ export const AdminAusenciasUSModal: FC<AdminAusenciasUSModalProps> = ({
                       <div className="flex items-center justify-between gap-2">
                         <div className="min-w-0">
                           <div className="font-extrabold text-sm text-slate-900 dark:text-white truncate">
-                            {p.nombre}
+                            {getCuadranteDisplayAlias(p, 'US', { isAdmin: true })}
                           </div>
                           <div className="text-[10px] text-slate-500 font-mono">
                             {p.empleo}
@@ -569,7 +570,7 @@ export const AdminAusenciasUSModal: FC<AdminAusenciasUSModalProps> = ({
                       return (
                         <tr key={p.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40 transition">
                           <td className="px-4 py-3">
-                            <div className="font-bold text-slate-900 dark:text-white">{p.nombre}</div>
+                            <div className="font-bold text-slate-900 dark:text-white">{getCuadranteDisplayAlias(p, 'US', { isAdmin: true })}</div>
                             <div className="text-[10px] text-slate-400 font-mono">{p.empleo}</div>
                           </td>
 
@@ -660,7 +661,7 @@ export const AdminAusenciasUSModal: FC<AdminAusenciasUSModalProps> = ({
                     <option value="">Seleccionar persona...</option>
                     {personasUSOrdenadas.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.nombre} ({p.empleo})
+                        {getCuadranteDisplayAlias(p, 'US', { isAdmin: true })} ({p.empleo})
                       </option>
                     ))}
                   </select>
@@ -1124,7 +1125,7 @@ export const AdminAusenciasUSModal: FC<AdminAusenciasUSModalProps> = ({
               <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
                 <div className="min-w-0">
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                    Modificar Saldo de Días: {personaEditandoBolsa.nombre}
+                    Modificar Saldo de Días: {personaEditandoBolsa ? getCuadranteDisplayAlias(personaEditandoBolsa, 'US', { isAdmin: true }) : ''}
                   </h3>
                   <p className="text-xs text-slate-500 font-mono truncate">
                     {personaEditandoBolsa.empleo} • Días asignados anuales

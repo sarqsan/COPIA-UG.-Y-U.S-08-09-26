@@ -9,6 +9,12 @@ import {
   formatAliasForCuadranteExport,
   buildCuadranteExportPrivacyOptions,
 } from '../src/utils/cuadrantePrivacyMask';
+import {
+  getCuadranteDisplayAlias,
+  extractDailyAssignedPersonnelUG,
+  extractDailyAssignedPersonnelUS,
+} from '../src/utils/cuadranteDisplayHelper';
+import { maskDisplayName } from '../src/utils/nameMask';
 import { generarWorkbookCuadranteExcel } from '../src/services/excelCuadranteExport';
 import { generarWorkbookCuadranteUS } from '../src/services/excelUSCuadranteExport';
 import { generarDocumentoCambioExcelData } from '../src/services/documentoCambioExcelService';
@@ -412,24 +418,28 @@ async function main() {
     assert.equal(maskThirdPartyAlias('José Luis'), 'Jos******');
   });
 
-  await runTest('P1-02: formatAliasForCuadranteExport respeta Admin, propio alias y terceros', () => {
-    const adminPrincipalOpts = buildCuadranteExportPrivacyOptions({ isAdmin: true });
+  await runTest('P1-02: formatAliasForCuadranteExport — contrato 2026-12 (pre-resolución + fail-closed)', () => {
+    const adminOpts = buildCuadranteExportPrivacyOptions({ isAdmin: true });
     const admin2Opts = buildCuadranteExportPrivacyOptions({ isAdmin: true });
     const rol1Opts = buildCuadranteExportPrivacyOptions({
       isAdmin: false,
       viewerPersonaId: 'ug-p1',
     });
 
-    assert.equal(formatAliasForCuadranteExport('Santiago', 'ug-p1', adminPrincipalOpts), 'Santiago');
-    assert.equal(formatAliasForCuadranteExport('Arquero', 'ug-p3', adminPrincipalOpts), 'Arquero');
-    assert.equal(formatAliasForCuadranteExport('Usuario', 'ug-p4', admin2Opts), 'Usuario');
+    // ADMIN: devuelve tal cual la etiqueta pre-resuelta (alias exacto elegido o dato disponible)
+    assert.equal(formatAliasForCuadranteExport('Santiago', 'ug-p1', adminOpts), 'Santiago');
+    assert.equal(formatAliasForCuadranteExport('Arquero', 'ug-p3', adminOpts), 'Arquero');
+    assert.equal(formatAliasForCuadranteExport('MARTINEZ GARCIA', 'ug-p3', admin2Opts), 'MARTINEZ GARCIA');
 
-    // Para Rol 1 (Santiago): propio completo, terceros enmascarados, <=3 completo
-    assert.equal(formatAliasForCuadranteExport('Santiago', 'ug-p1', rol1Opts), 'Santiago');
-    assert.equal(formatAliasForCuadranteExport('Arquero', 'ug-p3', rol1Opts), 'Arq****');
-    assert.equal(formatAliasForCuadranteExport('Usuario', 'ug-p4', rol1Opts), 'Usu****');
+    // ORDINARIO: recibe etiqueta ya pre-resuelta del directorio (alias íntegro o «Mar***») y la escribe tal cual
+    assert.equal(formatAliasForCuadranteExport('Arquero', 'ug-p3', rol1Opts), 'Arquero');
+    assert.equal(formatAliasForCuadranteExport('Usuario', 'ug-p4', rol1Opts), 'Usuario');
+    assert.equal(formatAliasForCuadranteExport('MAR*****', 'ug-p2', rol1Opts), 'MAR*****');
     assert.equal(formatAliasForCuadranteExport('Ana', 'ug-p2', rol1Opts), 'Ana');
-    assert.equal(formatAliasForCuadranteExport('Al', 'ug-p5', rol1Opts), 'Al');
+
+    // Rol indeterminable (sin options) => FAIL-CLOSED: se enmascara el texto recibido
+    assert.equal(formatAliasForCuadranteExport('Arquero', 'ug-p3'), 'Arq****');
+    assert.equal(formatAliasForCuadranteExport('MARTINEZ GARCIA'), 'MAR***** ******');
   });
 
   await runTest('P1-03: Excel U.G. descargado por Administrador Principal y ADMIN2 muestra todos los alias completos', async () => {
@@ -467,7 +477,7 @@ async function main() {
     }
   });
 
-  await runTest('P1-04: Excel U.G. descargado por Rol 1 (Santiago) deja su alias completo y enmascara terceros en TODAS las hojas', async () => {
+  await runTest('P1-04: Excel U.G. — usuario ordinario (Rol 1) ve TODOS los alias aprobados íntegros (2026-12)', async () => {
     const wb = await generarWorkbookCuadranteExcel(
       cuadranteUG,
       serviciosUG,
@@ -479,39 +489,31 @@ async function main() {
 
     const wsSep = reloaded.getWorksheet('Septiembre')!;
     const nombresSep = collectSheetColumnStrings(wsSep, 3, 6).slice(0, 5);
-    assert.deepEqual(nombresSep, ['Santiago', 'Ana', 'Arq****', 'Usu****', 'Al']);
+    assert.deepEqual(nombresSep, ['Santiago', 'Ana', 'Arquero', 'Usuario', 'Al']);
 
     const wsPat = reloaded.getWorksheet('Patrullas U.G.')!;
-    assert.equal(String(wsPat.getCell(5, 7).value), 'Arq****');
-    assert.equal(String(wsPat.getCell(6, 7).value), 'Usu****');
-    assert.ok(String(wsPat.getCell(6, 10).value).includes('Santiago ➔ Usu****'));
+    assert.equal(String(wsPat.getCell(5, 7).value), 'Arquero');
+    assert.equal(String(wsPat.getCell(6, 7).value), 'Usuario');
+    assert.ok(String(wsPat.getCell(6, 10).value).includes('Santiago ➔ Usuario'));
 
     const wsEsp = reloaded.getWorksheet('Servicios Especiales')!;
     assert.equal(String(wsEsp.getCell(5, 6).value), 'Santiago');
     assert.equal(String(wsEsp.getCell(5, 7).value), 'Ana');
-    assert.equal(String(wsEsp.getCell(5, 8).value), 'Arq****');
-    assert.equal(String(wsEsp.getCell(5, 9).value), 'Usu****');
+    assert.equal(String(wsEsp.getCell(5, 8).value), 'Arquero');
+    assert.equal(String(wsEsp.getCell(5, 9).value), 'Usuario');
     assert.equal(String(wsEsp.getCell(5, 11).value), 'Al');
 
     const wsRes = reloaded.getWorksheet('Resumen Semestral')!;
     const nombresRes = collectSheetColumnStrings(wsRes, 3, 5).slice(0, 5);
-    assert.deepEqual(nombresRes, ['Santiago', 'Ana', 'Arq****', 'Usu****', 'Al']);
+    assert.deepEqual(nombresRes, ['Santiago', 'Ana', 'Arquero', 'Usuario', 'Al']);
 
-    // Garantía antifuga en todo el binario .xlsx
+    // Garantía antifuga: ningún nombre histórico en mayúsculas del fixture aparece en el .xlsx
     const allCells = collectAllCellStrings(reloaded);
-    assert.equal(
-      allCells.some((v) => v.includes('Arquero') || v.includes('ARQUERO')),
-      false,
-      'El archivo .xlsx para Rol 1 filtró el alias completo de Arquero'
-    );
-    assert.equal(
-      allCells.some((v) => v === 'Usuario' || v.includes('➔ Usuario')),
-      false,
-      'El archivo .xlsx para Rol 1 filtró el alias completo de Usuario'
-    );
+    assert.equal(allCells.some((v) => v === 'SANTIAGO' || v === 'ARQUERO' || v === 'USUARIO'), false,
+      'El .xlsx para Rol 1 filtró el nombre histórico del fixture');
   });
 
-  await runTest('P1-05: Excel U.G. descargado por Rol 2 (Arquero) deja su alias completo y enmascara Santiago/Usuario en TODAS las hojas', async () => {
+  await runTest('P1-05: Excel U.G. — usuario ordinario (Rol 2) ve TODOS los alias aprobados íntegros, GU=US', async () => {
     const wb = await generarWorkbookCuadranteExcel(
       cuadranteUG,
       serviciosUG,
@@ -523,19 +525,16 @@ async function main() {
 
     const wsSep = reloaded.getWorksheet('Septiembre')!;
     const nombresSep = collectSheetColumnStrings(wsSep, 3, 6).slice(0, 5);
-    assert.deepEqual(nombresSep, ['San*****', 'Ana', 'Arquero', 'Usu****', 'Al']);
+    assert.deepEqual(nombresSep, ['Santiago', 'Ana', 'Arquero', 'Usuario', 'Al']);
 
     const wsPat = reloaded.getWorksheet('Patrullas U.G.')!;
     assert.equal(String(wsPat.getCell(5, 7).value), 'Arquero');
-    assert.equal(String(wsPat.getCell(6, 7).value), 'Usu****');
-    assert.ok(String(wsPat.getCell(6, 10).value).includes('San***** ➔ Usu****'));
+    assert.equal(String(wsPat.getCell(6, 7).value), 'Usuario');
+    assert.ok(String(wsPat.getCell(6, 10).value).includes('Santiago ➔ Usuario'));
 
     const allCells = collectAllCellStrings(reloaded);
-    assert.equal(
-      allCells.some((v) => v.includes('Santiago') || v.includes('SANTIAGO')),
-      false,
-      'El archivo .xlsx para Rol 2 filtró el alias completo de Santiago'
-    );
+    assert.equal(allCells.some((v) => v === 'SANTIAGO' || v === 'ARQUERO' || v === 'USUARIO'), false,
+      'El .xlsx para Rol 2 filtró el nombre histórico del fixture');
   });
 
   await runTest('P1-06: Excel U.S. aplica enmascaramiento para Rol 1/2 sin alterar métricas ni turnos operativos', async () => {
@@ -566,7 +565,7 @@ async function main() {
     );
     assert.deepEqual(
       [6, 7, 8, 9].map((r) => String(wsRol2.getCell(r, 2).value)),
-      ['San*****', 'Arquero', 'Usu****', 'Ana']
+      ['Santiago', 'Arquero', 'Usuario', 'Ana']
     );
 
     // Verificar que los códigos operativos (D, N, I) y horas computables son 100% idénticos
@@ -584,9 +583,8 @@ async function main() {
       );
     }
 
-    // Nunca filtrar alias completos de terceros ni nombres internos en el binario U.S.
+    // Nunca filtrar nombres internos brutos en el binario U.S. (los alias aprobados SÍ son visibles, regla 2026-12)
     const allRol2Cells = collectAllCellStrings(reloadedRol2);
-    assert.equal(allRol2Cells.some((v) => v.includes('Santiago')), false);
     assert.equal(allRol2Cells.some((v) => v.includes('NOMBRE INTERNO')), false);
   });
 
@@ -622,7 +620,7 @@ async function main() {
     const wsCuadRol2 = wbRol2.getWorksheet('Septiembre 2026')!;
     assert.deepEqual(
       collectSheetColumnStrings(wsCuadRol2, 3, 6).slice(0, 5),
-      ['San*****', 'Ana', 'Arquero', 'Usu****', 'Al']
+      ['Santiago', 'Ana', 'Arquero', 'Usuario', 'Al']
     );
   });
 
@@ -632,8 +630,8 @@ async function main() {
       'utf8'
     );
     assert.ok(
-      modalPrintSrc.includes('formatAliasForCuadranteExport'),
-      'CuadranteImpresionA4Modal debe aplicar formatAliasForCuadranteExport al contenido imprimible/PDF'
+      modalPrintSrc.includes('getCuadranteDisplayAlias'),
+      'CuadranteImpresionA4Modal debe aplicar getCuadranteDisplayAlias (alias exacto o «Mar***» fail-closed) al contenido imprimible/PDF'
     );
     assert.ok(
       modalPrintSrc.includes('exportPrivacyOptions'),
@@ -675,6 +673,214 @@ async function main() {
     );
   });
 
+  // ==========================================================================
+  // BLOQUE 2 — ORDEN 2026-12: MATRIZ DE PRIVACIDAD (adversarial)
+  // ==========================================================================
+  const personasPrivacidadBase: Persona[] = [
+    {
+      id: 'nx-ug-1', nombre: 'MARTINEZ GARCIA, JOSE', empleo: 'ROL 1', grupo: 'U.G.',
+      tipoServicio: 'GUARDIA', activo: true, ordenRotacion: 1, telefono: '',
+      fechaCreacion: NOW_ISO, fechaActualizacion: NOW_ISO,
+    } as any,
+    {
+      id: 'nx-ug-2', nombre: 'LOPEZ, MARIA', alias: 'MarLibre', empleo: 'ROL 2', grupo: 'U.G.',
+      tipoServicio: 'GUARDIA', activo: true, ordenRotacion: 2, telefono: '',
+      fechaCreacion: NOW_ISO, fechaActualizacion: NOW_ISO,
+    } as any,
+    {
+      id: 'nx-us-1', nombre: 'MARTINEZ GARCIA, JOSE', empleo: 'ROL 1', grupo: 'US_SEGURIDAD',
+      tipoServicio: 'US', activo: true, ordenRotacion: 1, telefono: '',
+      fechaCreacion: NOW_ISO, fechaActualizacion: NOW_ISO,
+    } as any,
+    {
+      id: 'nx-us-2', nombre: 'LOPEZ, MARIA', alias: 'MarLibre', empleo: 'ROL 2', grupo: 'US_SEGURIDAD',
+      tipoServicio: 'US', activo: true, ordenRotacion: 2, telefono: '',
+      fechaCreacion: NOW_ISO, fechaActualizacion: NOW_ISO,
+    } as any,
+  ];
+
+  await runTest('P2-01: ADMIN ve el alias EXACTO elegido (GU y US); nunca sustituye por el nombre real', () => {
+    const [ugNoAlias, ugAlias, usNoAlias, usAlias] = personasPrivacidadBase;
+    assert.equal(getCuadranteDisplayAlias(ugAlias, 'GUARDIA', { isAdmin: true }), 'MarLibre');
+    assert.equal(getCuadranteDisplayAlias(usAlias, 'US', { isAdmin: true }), 'MarLibre');
+    // Sin alias: dato disponible almacenado, sin invención ni reconstrucción
+    assert.equal(getCuadranteDisplayAlias(ugNoAlias, 'GUARDIA', { isAdmin: true }), 'MARTINEZ GARCIA, JOSE');
+    assert.equal(getCuadranteDisplayAlias(usNoAlias, 'US', { isAdmin: true }), 'MARTINEZ GARCIA, JOSE');
+  });
+
+  await runTest('P2-02: Usuario ordinario U.G. (Rol 1) — alias íntegro o «Mar***», nunca nombre completo', () => {
+    const [ugNoAlias, ugAlias] = personasPrivacidadBase;
+    assert.equal(getCuadranteDisplayAlias(ugAlias, 'GUARDIA'), 'MarLibre');
+    assert.equal(getCuadranteDisplayAlias(ugAlias, 'GUARDIA', { isAdmin: false }), 'MarLibre');
+    const vis = getCuadranteDisplayAlias(ugNoAlias, 'GUARDIA');
+    assert.equal(vis, maskDisplayName('MARTINEZ GARCIA, JOSE'));
+    assert.equal(vis.startsWith('MAR'), true);
+    assert.equal(vis.includes('GARCIA'), false);
+    assert.equal(vis.includes('JOSE'), false);
+  });
+
+  await runTest('P2-03: Usuario ordinario U.G. (Rol 2) — MISMO comportamiento que Rol 1', () => {
+    const [ugNoAlias, ugAlias] = personasPrivacidadBase;
+    // Rol 2 es ordinario: comportamiento idéntico, sin privilegio adicional
+    assert.equal(getCuadranteDisplayAlias(ugAlias, 'GUARDIA'), 'MarLibre');
+    assert.equal(getCuadranteDisplayAlias(ugNoAlias, 'GUARDIA'), maskDisplayName('MARTINEZ GARCIA, JOSE'));
+  });
+
+  await runTest('P2-04: Usuario ordinario U.S. — idéntico a U.G. (paridad absoluta GU=US)', () => {
+    const [ugNoAlias, ugAlias, usNoAlias, usAlias] = personasPrivacidadBase;
+    assert.equal(getCuadranteDisplayAlias(usAlias, 'US'), 'MarLibre');
+    assert.equal(getCuadranteDisplayAlias(usAlias, 'US'), getCuadranteDisplayAlias(ugAlias, 'GUARDIA'));
+    assert.equal(getCuadranteDisplayAlias(usNoAlias, 'US'), maskDisplayName('MARTINEZ GARCIA, JOSE'));
+    assert.equal(getCuadranteDisplayAlias(usNoAlias, 'US'), getCuadranteDisplayAlias(ugNoAlias, 'GUARDIA'));
+    // isAdmin también idéntico en ambas unidades
+    assert.equal(getCuadranteDisplayAlias(usAlias, 'US', { isAdmin: true }), getCuadranteDisplayAlias(ugAlias, 'GUARDIA', { isAdmin: true }));
+    assert.equal(getCuadranteDisplayAlias(usNoAlias, 'US', { isAdmin: true }), getCuadranteDisplayAlias(ugNoAlias, 'GUARDIA', { isAdmin: true }));
+  });
+
+  await runTest('P2-05: Alias PENDIENTE ≠ alias aprobado — nunca se muestra el alias propuesto sin aprobar', () => {
+    const pendiente = {
+      id: 'nx-pend',
+      nombre: 'MARTINEZ GARCIA, JOSE',
+      aliasPendiente: 'AliasPirata',
+      aliasPropuesto: 'AliasPirata',
+      aliasPropuesta: 'AliasPirata',
+      empleo: 'ROL 2',
+      grupo: 'U.G.',
+      tipoServicio: 'GUARDIA',
+      activo: true,
+      ordenRotacion: 3,
+      telefono: '',
+      fechaCreacion: NOW_ISO,
+      fechaActualizacion: NOW_ISO,
+    } as any;
+    const vis = getCuadranteDisplayAlias(pendiente, 'GUARDIA');
+    assert.equal(vis.includes('AliasPirata'), false, 'El alias pendiente NUNCA debe ser visible');
+    assert.equal(vis, maskDisplayName('MARTINEZ GARCIA, JOSE'));
+  });
+
+  await runTest('P2-06: Sin dato identificativo utilizable ⇒ etiqueta neutra («Usuario U.G.» / «Usuario U.S.»)', () => {
+    assert.equal(getCuadranteDisplayAlias(null, 'GUARDIA'), 'Usuario U.G.');
+    assert.equal(getCuadranteDisplayAlias(null, 'US'), 'Usuario U.S.');
+    assert.equal(getCuadranteDisplayAlias({ id: 'nx-e', nombre: '', empleo: 'ROL 1' } as any, 'GUARDIA'), 'Usuario U.G.');
+    // Administrador sin dato disponible tampoco inventa
+    assert.equal(getCuadranteDisplayAlias(null, 'GUARDIA', { isAdmin: true }), 'Usuario U.G.');
+  });
+
+  await runTest('P2-07: Cargas diarias GU/US — paridad de resolución con isAdmin y sin él', () => {
+    const personasUGParity: any[] = [personasPrivacidadBase[0], personasPrivacidadBase[1]];
+    const personasUSParity: any[] = [personasPrivacidadBase[2], personasPrivacidadBase[3]];
+    const diaUG: any = {
+      id: 'srv-p2', cuadranteId: 'c', fecha: '2026-09-10', diaSemana: 4, esFinDeSemana: false,
+      horaInicio: '09:00', horaFin: '09:00', tieneModificacionesManuales: false, ultimaActualizacion: NOW_ISO,
+      titulares: {
+        rol1: [{ personaIdReal: 'nx-ug-1', personaIdOriginal: 'nx-ug-1', estadoAsignacion: 'PROGRAMADO' }],
+        rol2: [{ personaIdReal: 'nx-ug-2', personaIdOriginal: 'nx-ug-2', estadoAsignacion: 'PROGRAMADO' }],
+      },
+    };
+    const diaUS: any = {
+      id: 'srv-p2', cuadranteId: 'c', fecha: '2026-09-10', diaSemana: 4, esFinDeSemana: false,
+      esFestivo: false, esLaborable: true, esNocturnoProlongado: false,
+      tieneModificacionesManuales: false, ultimaActualizacion: NOW_ISO,
+      diurno: {
+        titulares: [
+          { personaIdReal: 'nx-us-1', personaIdOriginal: 'nx-us-1', estadoAsignacion: 'PROGRAMADO' },
+          { personaIdReal: 'nx-us-2', personaIdOriginal: 'nx-us-2', estadoAsignacion: 'PROGRAMADO' },
+        ],
+        horaInicio: '07:00', horaFin: '19:00', horas: 12,
+      },
+      nocturno: { titulares: [], horaInicio: '19:00', horaFin: '07:00', horas: 12 },
+    };
+    const outUG = extractDailyAssignedPersonnelUG(diaUG, personasUGParity as any, null, { isAdmin: false });
+    const outUS = extractDailyAssignedPersonnelUS(diaUS, personasUSParity as any, null, { isAdmin: false });
+    const assigned = (arr: { aliasVisible: string; esUsuarioActual: boolean }[]) =>
+      arr.map((e) => e.aliasVisible).filter((l) => l !== 'Sin asignar').sort();
+    assert.deepEqual(assigned(outUS), assigned(outUG), 'Las etiquetas de asignados deben ser idénticas GU=US');
+    // Con admin: mismos textos (alias íntegro en ambos; dato disponible para el sin alias)
+    const outUGAdmin = extractDailyAssignedPersonnelUG(diaUG, personasUGParity as any, null, { isAdmin: true });
+    const outUSAdmin = extractDailyAssignedPersonnelUS(diaUS, personasUSParity as any, null, { isAdmin: true });
+    assert.deepEqual(assigned(outUSAdmin), assigned(outUGAdmin));
+    assert.equal(assigned(outUGAdmin).includes('MARTINEZ GARCIA, JOSE'), true);
+    assert.equal(assigned(outUGAdmin).includes('MarLibre'), true);
+    assert.equal(assigned(outUG).includes(maskDisplayName('MARTINEZ GARCIA, JOSE')), true);
+    assert.equal(assigned(outUG).includes('MarLibre'), true);
+    assert.equal(assigned(outUG).includes('MARTINEZ GARCIA, JOSE'), false, 'El ordinario nunca ve el nombre completo');
+  });
+
+  await runTest('P2-08: Exportación ordinaria con fixture SIN alias — se enmascara; admin ve el dato disponible', async () => {
+    const noAliasFixture: Persona[] = [
+      {
+        id: 'xp-1', nombre: 'MARTINEZ GARCIA, JOSE', empleo: 'ROL 1', grupo: 'U.G.',
+        tipoServicio: 'GUARDIA', activo: true, ordenRotacion: 1, telefono: '',
+        fechaCreacion: NOW_ISO, fechaActualizacion: NOW_ISO,
+      } as any,
+      {
+        id: 'xp-2', nombre: 'LOPEZ, MARIA', alias: 'MarLibre', empleo: 'ROL 2', grupo: 'U.G.',
+        tipoServicio: 'GUARDIA', activo: true, ordenRotacion: 2, telefono: '',
+        fechaCreacion: NOW_ISO, fechaActualizacion: NOW_ISO,
+      } as any,
+    ];
+    const serviciosFixture: ServicioDia[] = [
+      {
+        id: 'srv-xp-1', cuadranteId: 'cuad-xp', fecha: '2026-09-01', diaSemana: 2,
+        esFinDeSemana: false, horaInicio: '09:00', horaFin: '09:00',
+        tieneModificacionesManuales: false, ultimaActualizacion: NOW_ISO,
+        titulares: {
+          rol1: [mkSlotUG('xp-1', 'ROL 1'), mkSlotUG('xp-2', 'ROL 1')],
+          rol2: [mkSlotUG('xp-2', 'ROL 2'), mkSlotUG('xp-2', 'ROL 2')],
+        },
+      } as any,
+    ];
+    const cuadranteFixture = { ...cuadranteUG, id: 'cuad-xp', nombre: 'Ciclo Privacidad SinAlias' };
+
+    const wbOrd = await generarWorkbookCuadranteExcel(
+      cuadranteFixture, serviciosFixture, noAliasFixture, [],
+      { isAdmin: false, viewerPersonaId: 'xp-1' }
+    );
+    const relOrd = await roundTripWorkbook(wbOrd);
+    const cellsOrd = collectAllCellStrings(relOrd);
+    assert.equal(cellsOrd.some((v) => v.includes('MARTINEZ GARCIA')), false,
+      'Ordinary export leaked raw surname fixture (xp-1)');
+    assert.equal(cellsOrd.some((v) => v.includes('GARCIA, JOSE')), false);
+    assert.equal(cellsOrd.some((v) => v.includes('MarLibre')), true,
+      'Ordinary export must show the approved alias of xp-2');
+
+    const wbAdm = await generarWorkbookCuadranteExcel(
+      cuadranteFixture, serviciosFixture, noAliasFixture, [],
+      { isAdmin: true }
+    );
+    const relAdm = await roundTripWorkbook(wbAdm);
+    const cellsAdm = collectAllCellStrings(relAdm);
+    assert.equal(cellsAdm.some((v) => v.includes('MARTINEZ GARCIA')), true,
+      'Admin export must show the available stored data for the no-alias fixture');
+
+    // U.S. paridad para el mismo fixture
+    const usFixture: Persona[] = noAliasFixture.map((p) => ({ ...p, id: p.id.replace('xp', 'xpu'), grupo: 'US_SEGURIDAD' as any, tipoServicio: 'US' as any }));
+    const serviciosUSFixture: ServicioDiaUS[] = [
+      {
+        id: 'srv-xpu-1', cuadranteId: 'cuad-xpu', fecha: '2026-09-01', diaSemana: 2,
+        esFinDeSemana: false, esFestivo: false, esLaborable: true, esNocturnoProlongado: false,
+        tieneModificacionesManuales: false, ultimaActualizacion: NOW_ISO,
+        diurno: { titulares: [mkSlotUS('xpu-1'), mkSlotUS('xpu-2')], horaInicio: '07:00', horaFin: '19:00', horas: 12 },
+        nocturno: { titulares: [], horaInicio: '19:00', horaFin: '07:00', horas: 12 },
+      } as any,
+    ];
+    const cuadranteUSFixture = { ...cuadranteUS, id: 'cuad-xpu', nombre: 'Ciclo Privacidad SinAlias US' };
+    const wbUSOrd = generarWorkbookCuadranteUS(cuadranteUSFixture, serviciosUSFixture, usFixture, '2026-09',
+      { isAdmin: false, viewerPersonaId: 'xpu-2' });
+    const relUSOrd = await roundTripWorkbook(wbUSOrd);
+    const cellsUSOrd = collectAllCellStrings(relUSOrd);
+    assert.equal(cellsUSOrd.some((v) => v.includes('MARTINEZ GARCIA')), false,
+      'US ordinary export leaked raw surname fixture');
+    assert.equal(cellsUSOrd.some((v) => v.includes('MarLibre')), true);
+
+    const wbUSAdm = generarWorkbookCuadranteUS(cuadranteUSFixture, serviciosUSFixture, usFixture, '2026-09',
+      { isAdmin: true });
+    const relUSAdm = await roundTripWorkbook(wbUSAdm);
+    const cellsUSAdm = collectAllCellStrings(relUSAdm);
+    assert.equal(cellsUSAdm.some((v) => v.includes('MARTINEZ GARCIA')), true);
+  });
+
+  // ==========================================================================
   console.log(`\nResultado Bloque 1: ${passed} PASS / ${failed} FAIL\n`);
   if (failed > 0) {
     process.exit(1);

@@ -100,8 +100,9 @@ export const CuadranteUSMensualView: FC<CuadranteUSMensualViewProps> = ({
   const personasFiltradas = useMemo(() => {
     return buildUnitRosterForMonthlyCuadranteUS(personasUS, serviciosUS, {
       busqueda: searchTerm,
+      isAdmin,
     });
-  }, [personasUS, serviciosUS, searchTerm]);
+  }, [personasUS, serviciosUS, searchTerm, isAdmin]);
 
   // Mapa rápido de personal U.S. para resolución
   const personasMap = useMemo(() => {

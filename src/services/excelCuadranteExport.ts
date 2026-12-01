@@ -3,11 +3,11 @@ import { CuadranteMaestro, ServicioDia, Persona } from '../types';
 import { Patrulla } from '../types/patrullaTypes';
 import { getPatrullas } from './patrullaService';
 import { getDiaEspecialConfig } from './diasEspecialesService';
-import { getRolUG, getApellidoUG, NOMBRE_GRUPO_UG } from '../utils/ugNomenclatura';
-import {
-  CuadranteExportPrivacyOptions,
-  formatAliasForCuadranteExport,
-} from '../utils/cuadrantePrivacyMask';
+import { getRolUG, NOMBRE_GRUPO_UG } from '../utils/ugNomenclatura';
+import { getCuadranteDisplayAlias } from '../utils/cuadranteDisplayHelper';
+import { CuadranteExportPrivacyOptions } from '../utils/cuadrantePrivacyMask';
+import { maskDisplayName } from '../utils/nameMask';
+import { getNeutralTemporaryAlias } from '../utils/aliasHelper';
 
 export const MESES_CICLO = [
   { key: '2026-09', nombre: 'Septiembre 2026', dias: 30, anio: 2026, mes: 9 },
@@ -192,22 +192,27 @@ export const generarWorkbookCuadranteExcel = async (
     personaOrFallback: Persona | string | null | undefined,
     targetPersonaId?: string | null
   ): string => {
+    const isAdminView = privacyOptions?.isAdmin === true;
     const resolvedPersona =
       typeof personaOrFallback === 'object' && personaOrFallback !== null
         ? personaOrFallback
         : targetPersonaId
         ? personasMap.get(targetPersonaId)
         : undefined;
-    const rawAlias = resolvedPersona
-      ? getApellidoUG(resolvedPersona)
-      : typeof personaOrFallback === 'string' && personaOrFallback.trim().length > 0
-      ? getApellidoUG(personaOrFallback)
-      : 'USUARIO';
-    return formatAliasForCuadranteExport(
-      rawAlias,
-      resolvedPersona?.id ?? targetPersonaId,
-      privacyOptions
-    );
+
+    if (resolvedPersona) {
+      return getCuadranteDisplayAlias(resolvedPersona, 'GUARDIA', { isAdmin: isAdminView });
+    }
+
+    // Sin ficha en el directorio: no hay alias aprobado verificable.
+    const rawFallback =
+      typeof personaOrFallback === 'string' ? personaOrFallback.trim() : '';
+    if (isAdminView) {
+      // ADMIN: dato disponible (si no existe, etiqueta neutra).
+      return rawFallback || 'USUARIO';
+    }
+    // Usuario ordinario o rol indeterminable (fail-closed): enmascarar siempre.
+    return maskDisplayName(rawFallback) || 'Usuario U.G.';
   };
 
   // 1. Obtener lista completa de patrullas si no se han proporcionado en la llamada
@@ -1107,7 +1112,7 @@ export const generarWorkbookCuadranteExcel = async (
     const resolveEspecialSlotLabel = (personaId?: string): string => {
       if (!personaId) return '—';
       const pObj = personasMap.get(personaId);
-      if (!pObj) return formatAliasForCuadranteExport(personaId, personaId, privacyOptions);
+      if (!pObj) return getNeutralTemporaryAlias('GUARDIA');
       return formatPersonaAliasUG(pObj, personaId);
     };
 

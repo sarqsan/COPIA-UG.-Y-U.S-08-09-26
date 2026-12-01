@@ -29,6 +29,7 @@ import {
   Send,
 } from 'lucide-react';
 import { VerDocumentoCambioModal } from './VerDocumentoCambioModal';
+import { getCuadranteDisplayAlias, getPersonaUnit } from '../../utils/cuadranteDisplayHelper';
 import {
   getRolUG,
   getApellidoUG,
@@ -49,18 +50,22 @@ export interface DetalleAprobacionCambioModalProps {
 }
 
 /**
- * Resuelve los datos completos de una persona para el administrador a partir del
- * directorio disponible en sesión (el modal de aprobación es exclusivo de ADMIN).
- * Si no se encuentra la ficha, devuelve la etiqueta almacenada en la solicitud.
+ * Resuelve la etiqueta visible de una persona para el administrador a partir del
+ * directorio disponible en sesión (el modal de aprobación es exclusivo de ADMIN):
+ * - Si la persona dispone de alias aprobado, devuelve EXACTAMENTE ese alias
+ *   (jamás se sustituye por el nombre real almacenado en /personas).
+ * - Si no hay alias aprobado, devuelve el dato disponible (nombre histórico).
+ * - Sin ficha alguna, devuelve la etiqueta almacenada en la solicitud.
  */
-const nombreCompletoAdmin = (
+const nombreVisibleAdmin = (
   personas: Persona[] | undefined,
-  personaId?: string,
-  storedFallback?: string | null
+  personaId: string | undefined,
+  storedFallback: string | null | undefined
 ): string => {
   const p = personaId ? (personas || []).find((x) => x.id === personaId) : undefined;
-  const n = typeof p?.nombre === 'string' ? p.nombre.trim() : '';
-  if (n) return n;
+  if (p) {
+    return getCuadranteDisplayAlias(p, getPersonaUnit(p), { isAdmin: true });
+  }
   return (storedFallback && storedFallback.trim()) || 'Persona';
 };
 
@@ -507,7 +512,7 @@ export const DetalleAprobacionCambioModal: React.FC<DetalleAprobacionCambioModal
                       </span>
                     </div>
                     <div className="text-sm font-bold text-slate-900 dark:text-white">
-                      {nombreCompletoAdmin(personas, solicitud.solicitantePersonaId, solicitud.solicitanteNombre)}
+                      {nombreVisibleAdmin(personas, solicitud.solicitantePersonaId, solicitud.solicitanteNombre)}
                     </div>
                     <div className="text-xs text-slate-500">
                       Grupo: <strong>{solicitud.solicitanteGrupo || (getUnidadSolicitud(solicitud) === 'US' ? 'US_SEGURIDAD' : 'U.G.')}</strong>
@@ -531,7 +536,7 @@ export const DetalleAprobacionCambioModal: React.FC<DetalleAprobacionCambioModal
                       </span>
                     </div>
                     <div className="text-sm font-bold text-slate-900 dark:text-white">
-                      {nombreCompletoAdmin(personas, solicitud.destinatarioPersonaId, solicitud.destinatarioNombre)}
+                      {nombreVisibleAdmin(personas, solicitud.destinatarioPersonaId, solicitud.destinatarioNombre)}
                     </div>
                     <div className="text-xs text-slate-500">
                       Grupo: <strong>{solicitud.destinatarioGrupo || (getUnidadSolicitud(solicitud) === 'US' ? 'US_SEGURIDAD' : 'U.G.')}</strong>
@@ -571,7 +576,7 @@ export const DetalleAprobacionCambioModal: React.FC<DetalleAprobacionCambioModal
                       </div>
                       <div className="mt-2 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
                         ↳ Realizará:{' '}
-                        {nombreCompletoAdmin(personas, solicitud.destinatarioPersonaId, solicitud.destinatarioNombre)}
+                        {nombreVisibleAdmin(personas, solicitud.destinatarioPersonaId, solicitud.destinatarioNombre)}
                       </div>
                     </div>
 
@@ -590,7 +595,7 @@ export const DetalleAprobacionCambioModal: React.FC<DetalleAprobacionCambioModal
                           </div>
                           <div className="mt-2 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
                             ↳ Realizará:{' '}
-                            {nombreCompletoAdmin(personas, solicitud.solicitantePersonaId, solicitud.solicitanteNombre)}
+                            {nombreVisibleAdmin(personas, solicitud.solicitantePersonaId, solicitud.solicitanteNombre)}
                           </div>
                         </>
                       ) : (

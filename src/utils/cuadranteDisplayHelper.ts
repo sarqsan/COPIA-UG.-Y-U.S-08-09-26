@@ -6,7 +6,8 @@
  * - Respetar estrictamente el alias voluntario aprobado (`persona.alias`).
  * - Si una persona todavía no dispone de alias aprobado, el usuario ordinario ve el NOMBRE
  *   ENMASCARADO (3 primeras letras visibles + '*' para el resto); nunca el nombre completo de un tercero.
- * - El administrador (`options.isAdmin === true`) ve los datos completos.
+ * - El administrador (`options.isAdmin === true`) ve el dato exacto que cada usuario eligió como
+ *   alias; en ausencia de alias, el dato disponible almacenado (nunca inventado ni reconstruido).
  * - Mantener separación estricta entre U.G. (`GUARDIA`) y U.S. (`US`): nunca mezclar plantillas.
  * - No ocultar nunca compañeros con servicio asignado en el cuadrante mensual o diario.
  * - Mantener completamente separado el enmascaramiento de descargas/impresión (cuadrantePrivacyMask.ts)
@@ -17,12 +18,10 @@ import { Empleo, Persona, ServicioDia, TipoServicio } from '../types';
 import { ServicioDiaUS } from '../types/usTypes';
 import {
   AliasBearingEntity,
-  getApprovedAliasUS,
   getApprovedVisibleAlias,
   getNeutralTemporaryAlias,
   resolveApprovedAlias,
 } from './aliasHelper';
-import { getApellidoUG } from './ugNomenclatura';
 
 export function getPersonaUnit(
   persona?: Pick<Persona, 'tipoServicio' | 'grupo'> | null
@@ -33,10 +32,12 @@ export function getPersonaUnit(
 
 /**
  * Obtiene la etiqueta visible en pantalla para una persona en cuadrantes U.G. o U.S.
- * - Si existe `alias` aprobado, devuelve exactamente ese alias (nunca reemplazado por genéricos).
+ * REGLAS (2026-12, idénticas para U.G. y U.S.):
+ * - Si existe `alias` aprobado, devuelve EXACTAMENTE ese alias (administrador y ordinarios);
+ *   jamás se sustituye por el nombre real almacenado en /personas.
  * - Si no hay alias aprobado:
- *   - ADMIN (`options.isAdmin === true`): devuelve los datos completos (nomenclatura histórica U.G.
- *     o nombre completo en U.S.).
+ *   - ADMIN (`options.isAdmin === true`): devuelve el dato disponible (nombre histórico almacenado),
+ *     sin inventar ni reconstruir alias.
  *   - Usuario ordinario (por defecto, fail-closed): NOMBRE ENMASCARADO
  *     (3 primeras letras visibles + '*' para el resto); nunca el nombre completo de un tercero.
  * - Si no hay dato identificativo utilizable, devuelve la denominación neutra («Usuario U.G.» / «Usuario U.S.»).
@@ -51,17 +52,12 @@ export function getCuadranteDisplayAlias(
     return approved;
   }
 
-  const isAdmin = options?.isAdmin === true;
-
-  if (tipoServicio === 'US') {
-    return getApprovedAliasUS(entity, { isAdmin });
-  }
-
-  if (isAdmin && entity && typeof entity.nombre === 'string' && entity.nombre.trim().length > 0) {
-    return getApellidoUG(entity);
-  }
-
-  return getApprovedVisibleAlias(entity, 'GUARDIA', { isAdmin });
+  // U.G. y U.S. comparten exactamente la misma cadena de resolución.
+  return getApprovedVisibleAlias(
+    entity,
+    tipoServicio === 'US' ? 'US' : 'GUARDIA',
+    { isAdmin: options?.isAdmin === true }
+  );
 }
 
 /**
@@ -191,15 +187,17 @@ export function buildUnitRosterForMonthlyCuadranteUG(
  * - Aísla estrictamente personal de U.S. (excluye cualquier registro U.G.).
  * - Conserva a todo el personal U.S. del directorio y garantiza que ningún ID asignado en
  *   `serviciosUS` desaparezca aunque faltase temporalmente su proyección en `/directorio_operativo`.
- * - Ordena por `ordenRotacion` y desempata por `getApprovedAliasUS`.
+ * - Ordena por `ordenRotacion` y desempata por alias visible (fail-closed), con paridad respecto a U.G.
  */
 export function buildUnitRosterForMonthlyCuadranteUS(
   personasUS: ReadonlyArray<Persona>,
   serviciosUS: ReadonlyArray<ServicioDiaUS>,
   options?: {
     busqueda?: string;
+    isAdmin?: boolean;
   }
 ): Persona[] {
+  const isAdmin = Boolean(options?.isAdmin);
   const onlyUS = (personasUS || []).filter((p) => p && getPersonaUnit(p) === 'US');
   const rosterById = new Map<string, Persona>();
   onlyUS.forEach((p) => rosterById.set(p.id, p));
@@ -242,14 +240,24 @@ export function buildUnitRosterForMonthlyCuadranteUS(
   return Array.from(rosterById.values())
     .filter((p) => {
       if (!q) return true;
-      const visible = getApprovedAliasUS(p).toLowerCase();
-      return visible.includes(q) || (p.empleo || '').toLowerCase().includes(q);
+      const visible = getCuadranteDisplayAlias(p, 'US', { isAdmin }).toLowerCase();
+      const aliasRaw = typeof p.alias === 'string' ? p.alias.toLowerCase() : '';
+      const nombreAdmin = isAdmin && typeof p.nombre === 'string' ? p.nombre.toLowerCase() : '';
+      return (
+        visible.includes(q) ||
+        aliasRaw.includes(q) ||
+        nombreAdmin.includes(q) ||
+        (p.empleo || '').toLowerCase().includes(q)
+      );
     })
     .sort((a, b) => {
       const ordA = a.ordenRotacion !== undefined && a.ordenRotacion !== null ? a.ordenRotacion : 9999;
       const ordB = b.ordenRotacion !== undefined && b.ordenRotacion !== null ? b.ordenRotacion : 9999;
       if (ordA !== ordB) return ordA - ordB;
-      return getApprovedAliasUS(a).localeCompare(getApprovedAliasUS(b), 'es');
+      return getCuadranteDisplayAlias(a, 'US', { isAdmin }).localeCompare(
+        getCuadranteDisplayAlias(b, 'US', { isAdmin }),
+        'es'
+      );
     });
 }
 
@@ -350,13 +358,14 @@ export interface DailyAssignedSlotUS {
 
 /**
  * Extrae las asignaciones diarias de U.S. (Diurno, Nocturno, Imaginaria y opcionalmente Presentes)
- * resolviendo exclusivamente personal de U.S. y su alias aprobado (o etiqueta neutra «Usuario U.S.»).
+ * aplicando la misma cadena de resolución que U.G. (alias aprobado exacto, o enmascarado para
+ * ordinario / dato disponible para admin, fail-closed por defecto).
  */
 export function extractDailyAssignedPersonnelUS(
   servicioUS: ServicioDiaUS | undefined | null,
   personasUS: ReadonlyArray<Persona>,
   currentPersonaId?: string | null,
-  options?: { includeImaginaria?: boolean; includePresentes?: boolean }
+  options?: { includeImaginaria?: boolean; includePresentes?: boolean; isAdmin?: boolean }
 ): DailyAssignedSlotUS[] {
   if (!servicioUS) return [];
 
@@ -377,7 +386,9 @@ export function extractDailyAssignedPersonnelUS(
     const personaId = slot?.personaIdReal || null;
     const persona = personaId ? usMap.get(personaId) || null : null;
     const approvedAlias = resolveApprovedAlias(persona);
-    const aliasVisible = personaId ? getApprovedAliasUS(persona) : 'Sin asignar';
+    const aliasVisible = personaId
+      ? getCuadranteDisplayAlias(persona, 'US', { isAdmin: options?.isAdmin })
+      : 'Sin asignar';
 
     return {
       slotKey,

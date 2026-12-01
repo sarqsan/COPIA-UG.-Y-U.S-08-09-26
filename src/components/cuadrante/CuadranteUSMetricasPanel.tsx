@@ -1,6 +1,7 @@
 import { FC } from 'react';
 import { MetricasCuadranteUS } from '../../types/usTypes';
 import { Persona } from '../../types';
+import { getCuadranteDisplayAlias } from '../../utils/cuadranteDisplayHelper';
 import {
   Award,
   Clock,
@@ -37,8 +38,13 @@ export const CuadranteUSMetricasPanel: FC<CuadranteUSMetricasPanelProps> = ({
   const diferenciaFinesSemana = metricas?.diferenciaFinesSemana ?? 0;
   const diferenciaHoras = metricas?.diferenciaHoras ?? 0;
 
+  const personasMap = new Map(personas.map((p) => [p.id, p]));
+  const visibleMetricName = (met: { personaId?: string; nombre: string }): string => {
+    const p = met.personaId ? personasMap.get(met.personaId) : undefined;
+    return p ? getCuadranteDisplayAlias(p, 'US', { isAdmin: true }) : met.nombre;
+  };
   const listaPersonal = Object.values(detallePorPersona).sort((a, b) =>
-    a.nombre.localeCompare(b.nombre)
+    visibleMetricName(a).localeCompare(visibleMetricName(b), 'es')
   );
 
   return (
@@ -185,7 +191,7 @@ export const CuadranteUSMetricasPanel: FC<CuadranteUSMetricasPanelProps> = ({
                   >
                     <td className="p-3">
                       <div className="font-bold text-slate-900 dark:text-white">
-                        {met.nombre}
+                        {visibleMetricName(met)}
                       </div>
                       <div className="text-[10px] text-slate-400 font-mono">
                         {met.empleo} • #{met.ordenRotacion || idx + 1}
