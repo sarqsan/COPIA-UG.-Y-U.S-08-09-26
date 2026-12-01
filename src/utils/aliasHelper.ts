@@ -5,7 +5,13 @@
  * - El alias es el único dato identificativo visible que el usuario puede elegir y modificar libremente.
  * - NO tiene que coincidir con el nombre ni con el primer apellido ni guardar relación con la identidad real.
  * - Cualquier otro campo personal o técnico queda excluido de la edición ordinaria del perfil.
+ * - REGLA DE VISUALIZACIÓN (2026-12): el administrador ve los datos completos; un usuario
+ *   ordinario solo puede ver el alias aprobado o, en su ausencia, el NOMBRE ENMASCARADO
+ *   (3 primeras letras visibles + '*' para el resto). Nunca el nombre completo de un tercero.
+ *   Fail-closed: si el rol del observador no se conoce, se aplica el enmascarado.
  */
+
+import { maskDisplayName, isNeutralPlaceholderLabel } from './nameMask.js';
 
 export const ALIAS_MIN_LENGTH = 2;
 export const ALIAS_MAX_LENGTH = 40;
@@ -121,23 +127,48 @@ export interface AliasBearingEntity {
 }
 
 /**
+ * Resuelve EXCLUSIVAMENTE un alias expresamente aprobado (campo `alias`) de un usuario o ficha
+ * de personal (U.G. o U.S.). NUNCA recurre al campo histórico `nombre`, evitando presentar un
+ * nombre histórico como alias activo si todavía no existe un alias aprobado.
+ */
+export function resolveApprovedAlias(
+  entity?: AliasBearingEntity | null,
+  secondary?: AliasBearingEntity | null
+): string | null {
+  const candidates = [entity?.alias, secondary?.alias];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim().length > 0) {
+      return c.trim();
+    }
+  }
+  return null;
+}
+
+/**
  * Resuelve el alias visible efectivo de un usuario o ficha de personal (U.G. o U.S.).
  * Prioriza siempre el alias libre elegido; si todavía no se ha definido, devuelve
- * el identificador actual existente para preservar compatibilidad con registros históricos.
+ * el nombre histórico ENMASCARADO (nunca en claro) para preservar la privacidad de terceros.
+ * El administrador dispone de vistas específicas con datos completos (ver `isAdmin` en
+ * `getApprovedVisibleAlias` / `sanitizePersonaForUser`); esta función es fail-closed.
  */
 export function resolveCurrentAlias(
   entity?: AliasBearingEntity | null,
   secondary?: AliasBearingEntity | null
 ): string | null {
-  const candidates = [
-    entity?.alias,
-    secondary?.alias,
-    entity?.nombre,
-    secondary?.nombre,
-  ];
-  for (const c of candidates) {
+  // 1. Alias explícito aprobado: se muestra tal cual (es la identidad elegida por el usuario)
+  for (const c of [entity?.alias, secondary?.alias]) {
     if (typeof c === 'string' && c.trim().length > 0) {
       return c.trim();
+    }
+  }
+  // 2. Nombre histórico: SIEMPRE enmascarado (3 primeras letras + '*')
+  for (const c of [entity?.nombre, secondary?.nombre]) {
+    if (typeof c === 'string' && c.trim().length > 0) {
+      const trimmed = c.trim();
+      if (isNeutralPlaceholderLabel(trimmed)) {
+        return trimmed; // placeholder interno sin PII: no re-enmascarar
+      }
+      return maskDisplayName(trimmed);
     }
   }
   return null;
@@ -153,37 +184,58 @@ export function getNeutralTemporaryAlias(tipoServicio?: string | null): string {
 }
 
 /**
- * Obtiene el alias aprobado explícitamente configurado en el campo `alias` para identificación visual.
- * NUNCA recurre al campo histórico `nombre`: si no existe un alias aprobado, devuelve el texto neutro
- * correspondiente («Usuario U.S.» en U.S.).
+ * Obtiene la etiqueta visible para un usuario ordinario o para el administrador:
+ * - Si existe `alias` aprobado, devuelve exactamente ese alias.
+ * - Si no hay alias aprobado:
+ *   - ADMIN (`options.isAdmin === true`): devuelve el nombre completo (datos completos).
+ *   - Usuario ordinario (por defecto, fail-closed): devuelve el NOMBRE ENMASCARADO
+ *     (3 primeras letras visibles + '*' para el resto); nunca el nombre completo.
+ * - Si no existe ningún dato identificativo utilizable, devuelve la denominación neutra.
  */
 export function getApprovedVisibleAlias(
   entity?: AliasBearingEntity | null,
-  tipoServicio?: string | null
+  tipoServicio?: string | null,
+  options?: { isAdmin?: boolean }
 ): string {
-  if (entity && typeof entity.alias === 'string' && entity.alias.trim().length > 0) {
-    return entity.alias.trim();
+  const approved = resolveApprovedAlias(entity);
+  if (approved) {
+    return approved;
+  }
+  const nombre = typeof entity?.nombre === 'string' ? entity.nombre.trim() : '';
+  if (nombre) {
+    if (options?.isAdmin === true) {
+      return nombre; // ADMIN: datos completos
+    }
+    if (isNeutralPlaceholderLabel(nombre)) {
+      return nombre; // placeholder interno sin PII
+    }
+    return maskDisplayName(nombre);
   }
   return getNeutralTemporaryAlias(tipoServicio);
 }
 
 /**
  * Versión específica para pantallas y flujos de U.S.:
- * muestra exclusivamente el alias aprobado o, en su ausencia, «Usuario U.S.».
+ * alias aprobado si existe; en su ausencia, nombre enmascarado para usuario ordinario
+ * o nombre completo si el observador es administrador (fail-closed a enmascarado).
  */
-export function getApprovedAliasUS(entity?: AliasBearingEntity | null): string {
-  return getApprovedVisibleAlias(entity, 'US');
+export function getApprovedAliasUS(
+  entity?: AliasBearingEntity | null,
+  options?: { isAdmin?: boolean }
+): string {
+  return getApprovedVisibleAlias(entity, 'US', options);
 }
 
 /**
  * Resuelve el alias aprobado de una persona a partir de su identificador interno `personaId`
  * buscando en el directorio de personas disponible en sesión.
- * Si no existe alias aprobado, devuelve «Usuario U.S.» (nunca el campo histórico `nombre`).
+ * Si no existe alias aprobado: nombre enmascarado (ordinario) / completo (admin) u etiqueta neutra.
  */
 export function resolveApprovedAliasById(
   personas: ReadonlyArray<{ id: string; alias?: string | null; nombre?: string | null }> | Map<string, { alias?: string | null; nombre?: string | null }> | null | undefined,
   personaId?: string | null,
-  tipoServicio: string = 'US'
+  tipoServicio: string = 'US',
+  options?: { isAdmin?: boolean }
 ): string {
   if (personaId && personas) {
     const found =
@@ -191,7 +243,7 @@ export function resolveApprovedAliasById(
         ? personas.get(personaId)
         : personas.find((p) => p.id === personaId);
     if (found) {
-      return getApprovedVisibleAlias(found, tipoServicio);
+      return getApprovedVisibleAlias(found, tipoServicio, options);
     }
   }
   return getNeutralTemporaryAlias(tipoServicio);

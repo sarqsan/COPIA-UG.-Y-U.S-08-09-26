@@ -33,7 +33,8 @@ import { PushNotificationPrompt } from '../components/notificaciones/PushNotific
 import { CambiarPasswordModal } from '../components/auth/CambiarPasswordModal';
 import { MiPerfilAliasModal } from '../components/auth/MiPerfilAliasModal';
 import { ConsultaAvisoPrivacidadModal } from '../components/auth/ConsultaAvisoPrivacidadModal';
-import { getVisibleAlias } from '../utils/aliasHelper';
+import { getVisibleAlias, getApprovedVisibleAlias } from '../utils/aliasHelper';
+import { maskDisplayName } from '../utils/nameMask';
 import { CuadranteMensualView } from '../components/cuadrante/CuadranteMensualView';
 import { CuadranteUSMensualView } from '../components/cuadrante/CuadranteUSMensualView';
 import { clasificarDiaUS } from '../services/cuadranteUSCalendarHelper';
@@ -78,11 +79,15 @@ import {
 } from 'lucide-react';
 import {
   getRolUG,
-  getApellidoUG,
   formatUsuarioUG,
   NOMBRE_GRUPO_UG,
 } from '../utils/ugNomenclatura';
 import { getApprovedAliasUS, resolveApprovedAliasById } from '../utils/aliasHelper';
+import {
+  extractDailyAssignedPersonnelUG,
+  extractDailyAssignedPersonnelUS,
+  getCuadranteDisplayAlias,
+} from '../utils/cuadranteDisplayHelper';
 
 export const UserPortalPage: React.FC = () => {
   const {
@@ -499,7 +504,7 @@ export const UserPortalPage: React.FC = () => {
             horasTurno: 24,
             tipoIcono: 'shield',
             esTitularOriginal: tRol1_0?.personaIdOriginal === currentPersona.id,
-            titularOriginalNombre: orig ? formatUsuarioUG(orig, 'ROL 1') : undefined,
+            titularOriginalNombre: orig ? getCuadranteDisplayAlias(orig, 'GUARDIA') : undefined,
             estaCambiado: tRol1_0?.personaIdOriginal !== currentPersona.id,
           });
         }
@@ -514,7 +519,7 @@ export const UserPortalPage: React.FC = () => {
             horasTurno: 24,
             tipoIcono: 'shield',
             esTitularOriginal: tRol1_1?.personaIdOriginal === currentPersona.id,
-            titularOriginalNombre: orig ? formatUsuarioUG(orig, 'ROL 1') : undefined,
+            titularOriginalNombre: orig ? getCuadranteDisplayAlias(orig, 'GUARDIA') : undefined,
             estaCambiado: tRol1_1?.personaIdOriginal !== currentPersona.id,
           });
         }
@@ -529,7 +534,7 @@ export const UserPortalPage: React.FC = () => {
             horasTurno: 24,
             tipoIcono: 'shield',
             esTitularOriginal: tRol2_0?.personaIdOriginal === currentPersona.id,
-            titularOriginalNombre: orig ? formatUsuarioUG(orig, 'ROL 2') : undefined,
+            titularOriginalNombre: orig ? getCuadranteDisplayAlias(orig, 'GUARDIA') : undefined,
             estaCambiado: tRol2_0?.personaIdOriginal !== currentPersona.id,
           });
         }
@@ -544,7 +549,7 @@ export const UserPortalPage: React.FC = () => {
             horasTurno: 24,
             tipoIcono: 'shield',
             esTitularOriginal: tRol2_1?.personaIdOriginal === currentPersona.id,
-            titularOriginalNombre: orig ? formatUsuarioUG(orig, 'ROL 2') : undefined,
+            titularOriginalNombre: orig ? getCuadranteDisplayAlias(orig, 'GUARDIA') : undefined,
             estaCambiado: tRol2_1?.personaIdOriginal !== currentPersona.id,
           });
         }
@@ -564,7 +569,7 @@ export const UserPortalPage: React.FC = () => {
               horasTurno: 24,
               tipoIcono: 'shield',
               esTitularOriginal: false,
-              titularOriginalNombre: inc.titularNombre ? formatUsuarioUG(inc.titularNombre, inc.puesto) : undefined,
+              titularOriginalNombre: inc.titularNombre ? maskDisplayName(inc.titularNombre) : undefined,
               estaCambiado: true,
               esCoberturaImaginaria: true,
             });
@@ -678,11 +683,11 @@ export const UserPortalPage: React.FC = () => {
 
         const rolCubridor = inc.puesto || currentPersona.empleo;
         const cubridorNombre = cubridorPersona
-          ? formatUsuarioUG(cubridorPersona, rolCubridor)
+          ? getCuadranteDisplayAlias(cubridorPersona, 'GUARDIA')
           : inc.imaginariaAceptanteNombre
-          ? formatUsuarioUG(inc.imaginariaAceptanteNombre, rolCubridor)
+          ? maskDisplayName(inc.imaginariaAceptanteNombre)
           : inc.imaginariaNotificadaNombre
-          ? formatUsuarioUG(inc.imaginariaNotificadaNombre, rolCubridor)
+          ? maskDisplayName(inc.imaginariaNotificadaNombre)
           : 'Imaginaria de guardia asignado';
 
         lista.push({
@@ -730,7 +735,7 @@ export const UserPortalPage: React.FC = () => {
           motivo: 'AUSENCIA SOBREVENIDA',
           puestoNombre: `${getRolUG(rolCubridor)} (Titular)`,
           imaginariaCubridorId: slotBaja.personaIdReal,
-          imaginariaCubridorNombre: cubridor ? formatUsuarioUG(cubridor, rolCubridor) : 'Imaginaria de guardia',
+          imaginariaCubridorNombre: cubridor ? getCuadranteDisplayAlias(cubridor, 'GUARDIA') : 'Imaginaria de guardia',
           imaginariaCubridorRol: getRolUG(rolCubridor),
           estadoBaja: 'Servicio Cubierto por Imaginaria',
           fechaComunicacion: slotBaja.fechaModificacion,
@@ -774,7 +779,7 @@ export const UserPortalPage: React.FC = () => {
       firmaSolicitante: `ACEPTACION_ELECTRONICA_${currentPersona.id}_${Date.now()}`,
       personaInfo: {
         id: currentPersona.id,
-        nombre: userTipoServicio === 'US' ? getApprovedAliasUS(currentPersona) : currentPersona.nombre,
+        nombre: getCuadranteDisplayAlias(currentPersona, userTipoServicio === 'US' ? 'US' : 'GUARDIA'),
       },
     });
     alert(res.message);
@@ -856,16 +861,14 @@ export const UserPortalPage: React.FC = () => {
                   : 'bg-emerald-600 text-white'
               }`}
             >
-              {userTipoServicio === 'US'
-                ? getVisibleAlias(currentPersona || currentCuenta, 'U').charAt(0).toUpperCase()
-                : getApellidoUG(currentPersona || currentCuenta).charAt(0).toUpperCase()}
+              {getCuadranteDisplayAlias(currentPersona || currentCuenta, userTipoServicio)
+                .charAt(0)
+                .toUpperCase()}
             </div>
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-base font-black text-slate-900 dark:text-white sm:text-lg">
-                  {userTipoServicio === 'US'
-                    ? getVisibleAlias(currentPersona || currentCuenta)
-                    : formatUsuarioUG(currentPersona || currentCuenta)}
+                  {getCuadranteDisplayAlias(currentPersona || currentCuenta, userTipoServicio)}
                 </h1>
                 <span
                   className={`px-2.5 py-0.5 rounded-md text-[10px] font-black uppercase ${
@@ -1001,7 +1004,7 @@ export const UserPortalPage: React.FC = () => {
                         )}
                       </div>
                       <p className="text-[11px] text-slate-600 mt-0.5">
-                        Titular ausente: <strong>{formatUsuarioUG(inc.titularNombre, inc.puesto)}</strong> • Clasificación: AUSENCIA SOBREVENIDA
+                        Titular ausente: <strong>{maskDisplayName(inc.titularNombre)}</strong> • Clasificación: AUSENCIA SOBREVENIDA
                       </p>
                     </div>
 
@@ -1076,78 +1079,77 @@ export const UserPortalPage: React.FC = () => {
               {userTipoServicio === 'US' ? (
                 (() => {
                   const sUS = (servicios as unknown as ServicioDiaUS[])?.find((s) => s.fecha === proximoServicio.servicio.fecha);
+                  const slotsUS = extractDailyAssignedPersonnelUS(sUS, personas, currentPersona?.id);
                   return (
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                      <div className="p-2.5 bg-white/5 border border-white/10 rounded-xl">
-                        <span className="text-[10px] font-bold text-amber-400 flex items-center gap-1">
-                          <Sun className="w-3 h-3" /> DIURNO (1):
-                        </span>
-                        <span className="font-semibold text-slate-200 truncate block mt-0.5">
-                          {sUS?.diurno?.titulares?.[0]?.personaIdReal
-                            ? resolveApprovedAliasById(personas, sUS.diurno.titulares[0].personaIdReal, 'US')
-                            : 'Sin asignar'}
-                        </span>
-                      </div>
-                      <div className="p-2.5 bg-white/5 border border-white/10 rounded-xl">
-                        <span className="text-[10px] font-bold text-amber-400 flex items-center gap-1">
-                          <Sun className="w-3 h-3" /> DIURNO (2):
-                        </span>
-                        <span className="font-semibold text-slate-200 truncate block mt-0.5">
-                          {sUS?.diurno?.titulares?.[1]?.personaIdReal
-                            ? resolveApprovedAliasById(personas, sUS.diurno.titulares[1].personaIdReal, 'US')
-                            : 'Sin asignar'}
-                        </span>
-                      </div>
-                      <div className="p-2.5 bg-white/5 border border-white/10 rounded-xl">
-                        <span className="text-[10px] font-bold text-indigo-400 flex items-center gap-1">
-                          <Moon className="w-3 h-3" /> NOCTURNO (1):
-                        </span>
-                        <span className="font-semibold text-slate-200 truncate block mt-0.5">
-                          {sUS?.nocturno?.titulares?.[0]?.personaIdReal
-                            ? resolveApprovedAliasById(personas, sUS.nocturno.titulares[0].personaIdReal, 'US')
-                            : 'Sin asignar'}
-                        </span>
-                      </div>
-                      <div className="p-2.5 bg-white/5 border border-white/10 rounded-xl">
-                        <span className="text-[10px] font-bold text-indigo-400 flex items-center gap-1">
-                          <Moon className="w-3 h-3" /> NOCTURNO (2):
-                        </span>
-                        <span className="font-semibold text-slate-200 truncate block mt-0.5">
-                          {sUS?.nocturno?.titulares?.[1]?.personaIdReal
-                            ? resolveApprovedAliasById(personas, sUS.nocturno.titulares[1].personaIdReal, 'US')
-                            : 'Sin asignar'}
-                        </span>
-                      </div>
+                      {slotsUS.map((slot) => (
+                        <div
+                          key={slot.slotKey}
+                          className={`p-2.5 border rounded-xl ${
+                            slot.esUsuarioActual
+                              ? 'bg-blue-500/20 border-blue-400/50'
+                              : 'bg-white/5 border-white/10'
+                          }`}
+                        >
+                          <span
+                            className={`text-[10px] font-bold flex items-center gap-1 ${
+                              slot.turno === 'DIURNO' ? 'text-amber-400' : 'text-indigo-400'
+                            }`}
+                          >
+                            {slot.turno === 'DIURNO' ? <Sun className="w-3 h-3" /> : <Moon className="w-3 h-3" />}
+                            {slot.slotLabel}:
+                          </span>
+                          <span className="font-semibold text-slate-100 truncate block mt-0.5">
+                            {slot.aliasVisible}
+                            {slot.esUsuarioActual && (
+                              <span className="ml-1 inline-block rounded bg-blue-500 px-1 py-0.2 text-[9px] font-black text-white">
+                                TÚ
+                              </span>
+                            )}
+                          </span>
+                        </div>
+                      ))}
                     </div>
                   );
                 })()
               ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                  <div className="p-2.5 bg-white/5 border border-white/10 rounded-xl">
-                    <span className="text-[10px] font-bold text-blue-400 block">ROL 1 (1):</span>
-                    <span className="font-semibold text-slate-200 truncate block">
-                      {formatUsuarioUG((personas || []).find((p) => p.id === proximoServicio.servicio.titulares?.rol1?.[0]?.personaIdReal), 'ROL 1')}
-                    </span>
-                  </div>
-                  <div className="p-2.5 bg-white/5 border border-white/10 rounded-xl">
-                    <span className="text-[10px] font-bold text-blue-400 block">ROL 1 (2):</span>
-                    <span className="font-semibold text-slate-200 truncate block">
-                      {formatUsuarioUG((personas || []).find((p) => p.id === proximoServicio.servicio.titulares?.rol1?.[1]?.personaIdReal), 'ROL 1')}
-                    </span>
-                  </div>
-                  <div className="p-2.5 bg-white/5 border border-white/10 rounded-xl">
-                    <span className="text-[10px] font-bold text-emerald-400 block">ROL 2 (1):</span>
-                    <span className="font-semibold text-slate-200 truncate block">
-                      {formatUsuarioUG((personas || []).find((p) => p.id === proximoServicio.servicio.titulares?.rol2?.[0]?.personaIdReal), 'ROL 2')}
-                    </span>
-                  </div>
-                  <div className="p-2.5 bg-white/5 border border-white/10 rounded-xl">
-                    <span className="text-[10px] font-bold text-emerald-400 block">ROL 2 (2):</span>
-                    <span className="font-semibold text-slate-200 truncate block">
-                      {formatUsuarioUG((personas || []).find((p) => p.id === proximoServicio.servicio.titulares?.rol2?.[1]?.personaIdReal), 'ROL 2')}
-                    </span>
-                  </div>
-                </div>
+                (() => {
+                  const slotsUG = extractDailyAssignedPersonnelUG(
+                    proximoServicio.servicio,
+                    personas,
+                    currentPersona?.id
+                  );
+                  return (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                      {slotsUG.map((slot) => (
+                        <div
+                          key={slot.slotKey}
+                          className={`p-2.5 border rounded-xl ${
+                            slot.esUsuarioActual
+                              ? 'bg-blue-500/20 border-blue-400/50'
+                              : 'bg-white/5 border-white/10'
+                          }`}
+                        >
+                          <span
+                            className={`text-[10px] font-bold block ${
+                              slot.rol === 'ROL 1' ? 'text-blue-400' : 'text-emerald-400'
+                            }`}
+                          >
+                            {slot.slotLabel}:
+                          </span>
+                          <span className="font-semibold text-slate-100 truncate block mt-0.5">
+                            {slot.aliasVisible}
+                            {slot.esUsuarioActual && (
+                              <span className="ml-1 inline-block rounded bg-blue-500 px-1 py-0.2 text-[9px] font-black text-white">
+                                TÚ
+                              </span>
+                            )}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()
               )}
             </div>
           </div>
@@ -1493,6 +1495,45 @@ export const UserPortalPage: React.FC = () => {
                           <p className="text-[11px] text-slate-500 mt-0.5">
                             Puesto: <strong>{item.puestoNombre}</strong> • {item.horarioTexto || '08:00 a 08:00 (24h)'}
                           </p>
+                          {/* Compañeros con servicio asignado en esta misma jornada */}
+                          {(() => {
+                            const asignadosJornada =
+                              userTipoServicio === 'US'
+                                ? extractDailyAssignedPersonnelUS(
+                                    item.servicio as unknown as ServicioDiaUS,
+                                    personas,
+                                    currentPersona?.id
+                                  ).filter((sl) => Boolean(sl.personaId))
+                                : extractDailyAssignedPersonnelUG(
+                                    item.servicio,
+                                    personas,
+                                    currentPersona?.id
+                                  ).filter((sl) => Boolean(sl.personaId));
+                            if (asignadosJornada.length === 0) return null;
+                            return (
+                              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                                  Servicio ese día:
+                                </span>
+                                {asignadosJornada.map((sl) => (
+                                  <span
+                                    key={sl.slotKey}
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold border ${
+                                      sl.esUsuarioActual
+                                        ? 'bg-blue-50 text-blue-800 border-blue-200 dark:bg-blue-950/60 dark:text-blue-200 dark:border-blue-800'
+                                        : 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700'
+                                    }`}
+                                  >
+                                    <span className="font-black text-[9px] opacity-75">{sl.slotLabel}:</span>
+                                    <span>{sl.aliasVisible}</span>
+                                    {sl.esUsuarioActual && (
+                                      <span className="text-[9px] font-black text-blue-600 dark:text-blue-300">(Tú)</span>
+                                    )}
+                                  </span>
+                                ))}
+                              </div>
+                            );
+                          })()}
                         </div>
                       </div>
 
@@ -1620,7 +1661,7 @@ export const UserPortalPage: React.FC = () => {
                             <h5 className="text-xs font-bold text-slate-900 dark:text-white">
                               {userTipoServicio === 'US'
                                 ? `${resolveApprovedAliasById(personas, sol.solicitantePersonaId, 'US')} solicita que cubras su servicio del ${sol.fechaServicio}`
-                                : `${formatUsuarioUG(sol.solicitanteNombre, sol.solicitanteEmpleo)} solicita que cubras su guardia del ${sol.fechaServicio}`}
+                                : `${resolveApprovedAliasById(personas, sol.solicitantePersonaId, 'GUARDIA')} solicita que cubras su guardia del ${sol.fechaServicio}`}
                             </h5>
                             <p className="text-[11px] text-slate-500 mt-0.5">
                               Tipo: <strong>{sol.tipoCambio === 'IMAGINARIA' ? 'Imaginaria' : 'Guardia 24h'}</strong> • Motivo: {sol.motivo || 'Sin motivo especificado'}
@@ -1693,7 +1734,7 @@ export const UserPortalPage: React.FC = () => {
                               Permuta para el {sol.fechaServicio} a{' '}
                               {userTipoServicio === 'US'
                                 ? resolveApprovedAliasById(personas, sol.destinatarioPersonaId, 'US')
-                                : formatUsuarioUG(sol.destinatarioNombre, sol.destinatarioEmpleo)}
+                                : resolveApprovedAliasById(personas, sol.destinatarioPersonaId, 'GUARDIA')}
                             </h5>
                             <span className="text-[11px] text-slate-500">
                               Enviada el {new Date(sol.fechaSolicitud).toLocaleDateString('es-ES')}
@@ -1725,7 +1766,7 @@ export const UserPortalPage: React.FC = () => {
                               <span>
                                 {userTipoServicio === 'US'
                                   ? resolveApprovedAliasById(personas, sol.destinatarioPersonaId, 'US')
-                                  : formatUsuarioUG(sol.destinatarioNombre, sol.destinatarioEmpleo)}{' '}
+                                  : resolveApprovedAliasById(personas, sol.destinatarioPersonaId, 'GUARDIA')}{' '}
                                 ha propuesto una contraoferta:
                               </span>
                             </div>
@@ -2270,6 +2311,8 @@ export const UserPortalPage: React.FC = () => {
                     }
                     personas={personas}
                     patrullas={todasLasPatrullas}
+                    viewerPersonaId={currentPersona?.id}
+                    viewerAliases={[currentPersona?.alias, currentPersona?.nombre]}
                   />
                 </div>
               ) : (
@@ -2393,11 +2436,11 @@ export const UserPortalPage: React.FC = () => {
                                 Sustitución Registrada
                               </span>
                               <p className="text-slate-600 dark:text-slate-300">
-                                {pat.estado === 'REALIZADA' ? 'Realizada efectivamente por: ' : 'Sustituida por: '}<strong>{sustituto?.nombre || pat.personaSustitutaNombre}</strong>
+                                {pat.estado === 'REALIZADA' ? 'Realizada efectivamente por: ' : 'Sustituida por: '}<strong>{sustituto ? getApprovedVisibleAlias(sustituto, userTipoServicio) : maskDisplayName(pat.personaSustitutaNombre)}</strong>
                               </p>
                               {pat.personaOriginalNombre && pat.personaId === pat.personaSustitutaId && (
                                 <p className="text-slate-500 dark:text-slate-400 text-[10px]">
-                                  Titular original: {pat.personaOriginalNombre}
+                                  Titular original: {maskDisplayName(pat.personaOriginalNombre)}
                                 </p>
                               )}
                               {pat.motivoSustitucion && (

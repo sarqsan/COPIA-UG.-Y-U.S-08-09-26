@@ -489,8 +489,14 @@ export const generarDosExcelsActualizados = async (): Promise<ExcelsCuadrantesGe
   });
 
   const [wbUG, wbUS] = await Promise.all([
-    generarWorkbookCuadranteExcel(datosUG.cuadrante, datosUG.servicios, personasUG, patrullas),
-    Promise.resolve(generarWorkbookCuadranteUS(datosUS.cuadrante, datosUS.servicios, personasUS, 'TODOS')),
+    generarWorkbookCuadranteExcel(datosUG.cuadrante, datosUG.servicios, personasUG, patrullas, {
+      isAdmin: true,
+    }),
+    Promise.resolve(
+      generarWorkbookCuadranteUS(datosUS.cuadrante, datosUS.servicios, personasUS, 'TODOS', {
+        isAdmin: true,
+      })
+    ),
   ]);
 
   if (!wbUG.worksheets.length) {

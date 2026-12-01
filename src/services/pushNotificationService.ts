@@ -12,7 +12,11 @@ import {
   buildAuthenticatedHeaders,
   fetchVapidPublicKeyViaServer,
   registerWebPushSubscriptionViaServer,
+  unregisterWebPushSubscriptionViaServer,
 } from './authClientService';
+
+const WEB_PUSH_SUBSCRIPTION_ID_KEY = 'ug_us_web_push_subscription_id_v1';
+const WEB_PUSH_SUBSCRIPTION_OWNER_UID_KEY = 'ug_us_web_push_owner_uid_v1';
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
@@ -28,9 +32,12 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array {
 /**
  * Registra suscripción nativa Web Push VAPID (RFC 8291/8292, coste 0 € sin clave IAM)
  * usando el mismo Service Worker y guardándola cifrada en servidor vía POST /api/push/subscribe.
+ * Si el navegador conservaba una suscripción perteneciente a otro usuario en el mismo equipo,
+ * rota el endpoint para evitar fugas de notificaciones entre sesiones distintas.
  */
 export const registrarSuscripcionWebPushVapid = async (
-  swReg?: ServiceWorkerRegistration | null
+  swReg?: ServiceWorkerRegistration | null,
+  ownerUid?: string | null
 ): Promise<boolean> => {
   try {
     if (
@@ -51,6 +58,20 @@ export const registrarSuscripcionWebPushVapid = async (
     if (!registration?.pushManager) return false;
 
     let subscription = await registration.pushManager.getSubscription();
+    const previousOwnerUid =
+      typeof localStorage !== 'undefined'
+        ? localStorage.getItem(WEB_PUSH_SUBSCRIPTION_OWNER_UID_KEY)
+        : null;
+
+    if (subscription && ownerUid && previousOwnerUid && previousOwnerUid !== ownerUid) {
+      try {
+        await subscription.unsubscribe();
+      } catch {
+        // Continuar creando suscripción limpia para la sesión actual
+      }
+      subscription = null;
+    }
+
     if (!subscription) {
       subscription = await registration.pushManager.subscribe({
         userVisibleOnly: true,
@@ -63,10 +84,58 @@ export const registrarSuscripcionWebPushVapid = async (
       return false;
     }
     const res = await registerWebPushSubscriptionViaServer(jsonSub);
+    if (res.success && typeof localStorage !== 'undefined') {
+      if (res.subscriptionId) {
+        localStorage.setItem(WEB_PUSH_SUBSCRIPTION_ID_KEY, res.subscriptionId);
+      }
+      if (ownerUid) {
+        localStorage.setItem(WEB_PUSH_SUBSCRIPTION_OWNER_UID_KEY, ownerUid);
+      }
+    }
     return res.success;
   } catch (err) {
     console.warn('[Web Push VAPID] Suscripción diferida:', err);
     return false;
+  }
+};
+
+/**
+ * Revoca la suscripción Web Push VAPID del navegador actual al cerrar sesión,
+ * tanto en /push_buzones/{uid} como en el PushManager del navegador, evitando que
+ * otro usuario que inicie sesión en el mismo navegador reciba notificaciones ajenas.
+ */
+export const desregistrarSuscripcionWebPushVapid = async (): Promise<void> => {
+  try {
+    const storedSubId =
+      typeof localStorage !== 'undefined'
+        ? localStorage.getItem(WEB_PUSH_SUBSCRIPTION_ID_KEY)
+        : null;
+
+    if (storedSubId) {
+      await unregisterWebPushSubscriptionViaServer(storedSubId).catch(() => {});
+    }
+
+    if (
+      typeof window !== 'undefined' &&
+      typeof navigator !== 'undefined' &&
+      'serviceWorker' in navigator &&
+      'PushManager' in window
+    ) {
+      const registration = await navigator.serviceWorker
+        .getRegistration('/firebase-messaging-sw.js')
+        .catch(() => undefined);
+      const existingSub = await registration?.pushManager?.getSubscription().catch(() => null);
+      if (existingSub) {
+        await existingSub.unsubscribe().catch(() => {});
+      }
+    }
+  } catch (err) {
+    console.warn('[Web Push VAPID] Revocación diferida al cerrar sesión:', err);
+  } finally {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(WEB_PUSH_SUBSCRIPTION_ID_KEY);
+      localStorage.removeItem(WEB_PUSH_SUBSCRIPTION_OWNER_UID_KEY);
+    }
   }
 };
 
@@ -206,8 +275,9 @@ export const solicitarPermisoNotificaciones = async (
       };
     }
 
-    // 2. Asegurar el Service Worker
+    // 2. Asegurar el Service Worker y registrar suscripción Web Push VAPID (Zero-IAM 0 €)
     const swRegistration = await registrarServiceWorkerFCM();
+    await registrarSuscripcionWebPushVapid(swRegistration, uid);
 
     // 3. Obtener el token de FCM con fallback automático de dispositivo
     let token: string | null = null;
@@ -262,6 +332,8 @@ export const mostrarNotificacionSistema = async (payload: PushNotificationPayloa
   if (typeof window === 'undefined' || !('Notification' in window)) return;
   if (Notification.permission !== 'granted') return;
 
+  const safeTag = payload.notificacionId || payload.referenciaId || `notif-${Date.now()}`;
+
   try {
     if ('serviceWorker' in navigator) {
       const reg = await navigator.serviceWorker.ready;
@@ -270,7 +342,7 @@ export const mostrarNotificacionSistema = async (payload: PushNotificationPayloa
           body: payload.mensaje,
           icon: '/favicon.ico',
           badge: '/favicon.ico',
-          tag: payload.notificacionId || `notif-${Date.now()}`,
+          tag: safeTag,
           data: {
             linkTab: payload.linkTab,
             referenciaId: payload.referenciaId,
@@ -283,6 +355,7 @@ export const mostrarNotificacionSistema = async (payload: PushNotificationPayloa
     new Notification(payload.titulo, {
       body: payload.mensaje,
       icon: '/favicon.ico',
+      tag: safeTag,
     });
   } catch (e) {
     console.warn('[Push Service] No se pudo proyectar notificación del sistema:', e);
@@ -295,7 +368,7 @@ export const mostrarNotificacionSistema = async (payload: PushNotificationPayloa
 const obtenerYRegistrarToken = async (uid: string): Promise<string | null> => {
   try {
     const swReg = await registrarServiceWorkerFCM();
-    await registrarSuscripcionWebPushVapid(swReg);
+    await registrarSuscripcionWebPushVapid(swReg, uid);
     if (!messagingInstance) {
       messagingInstance = getMessaging(app);
     }
@@ -498,8 +571,13 @@ export const enviarPushParaNotificacion = async (params: {
 
     const result = await response.json();
 
-    // 4. Proyectar notificación nativa en el dispositivo si los permisos del sistema están activos
-    mostrarNotificacionSistema(payload).catch(() => {});
+    // IMPORTANTE: JAMÁS disparar mostrarNotificacionSistema(payload) localmente aquí.
+    // Esta función corre en el navegador del EMISOR (ej. el administrador asignando patrullas
+    // a los usuarios A, B o C). La notificación de navegador/Chrome se entrega exclusivamente
+    // al destinatario real mediante:
+    //   1) Web Push VAPID / FCM desde el servidor hacia /push_buzones del destinatario, y
+    //   2) BrowserNotificationDispatcher en la sesión activa del destinatario (verificación estricta
+    //      de uid/personaId + deduplicación por tag/notificacionId).
 
     return {
       sent: true,

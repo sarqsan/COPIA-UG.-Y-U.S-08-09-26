@@ -110,6 +110,7 @@ export const getCuentas = async (): Promise<Cuenta[]> => {
 };
 
 export const getCuentaByUid = async (uid: string): Promise<Cuenta | null> => {
+  if (!uid) return null;
   try {
     const snap = await getDoc(doc(db, CUENTAS_COLLECTION, uid));
     if (snap.exists()) {
@@ -120,11 +121,20 @@ export const getCuentaByUid = async (uid: string): Promise<Cuenta | null> => {
         uid: data.uid || snap.id,
       });
     }
-  } catch {
-    // Fallback
+    // El documento /cuentas/{uid} no existe en Firestore (caso habitual para cuentas
+    // heredadas resueltas mediante /auth_links/{firebaseUid}). Nunca recurrir a
+    // lectura completa de /cuentas ni a datos mock de seedService.
+    return null;
+  } catch (error: any) {
+    const code = String(error?.code || '').toLowerCase();
+    if (code === 'permission-denied' || code === 'not-found') {
+      return null;
+    }
+    if (memoryCuentasCache.length > 0) {
+      return memoryCuentasCache.find((c) => c.uid === uid || c.id === uid) || null;
+    }
+    return null;
   }
-  const todas = await getCuentas();
-  return todas.find((c) => c.uid === uid || c.id === uid) || null;
 };
 
 export const getCuentaByPersonaId = async (personaId: string): Promise<Cuenta | null> => {

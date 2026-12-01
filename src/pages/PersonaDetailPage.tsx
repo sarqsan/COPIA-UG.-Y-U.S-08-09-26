@@ -15,7 +15,8 @@ import { GenerarEnlaceModal } from '../components/personal/GenerarEnlaceModal';
 import { PersonaFormModal } from '../components/personal/PersonaFormModal';
 import { SolicitarAusenciaUSModal } from '../components/ausencias/SolicitarAusenciaUSModal';
 import { DetalleDiasConsumidosModal } from '../components/ausencias/DetalleDiasConsumidosModal';
-import { getApellidoUG, formatUsuarioUG, getRolUG, NOMBRE_GRUPO_UG } from '../utils/ugNomenclatura';
+import { getRolUG, NOMBRE_GRUPO_UG } from '../utils/ugNomenclatura';
+import { getCuadranteDisplayAlias } from '../utils/cuadranteDisplayHelper';
 import {
   ArrowLeft,
   Edit2,
@@ -85,7 +86,6 @@ export const PersonaDetailPage: React.FC<PersonaDetailPageProps> = ({
 
   const cuentaVinculada = cuentas.find((c) => c.personaId === persona.id);
   const estadoAcceso: EstadoAcceso = determinarEstadoAcceso(persona.id, cuentas);
-  const apellido = isUS ? persona.nombre.split(' ')[0] : getApellidoUG(persona);
   const rolUG = isUS ? persona.empleo : getRolUG(persona.empleo);
 
   // Cargar cuadrante y servicios asignados a este usuario
@@ -333,7 +333,7 @@ export const PersonaDetailPage: React.FC<PersonaDetailPageProps> = ({
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-xl font-extrabold text-slate-900 dark:text-white sm:text-2xl">
-                  {isUS ? persona.nombre : formatUsuarioUG(persona)}
+                  {getCuadranteDisplayAlias(persona, isUS ? 'US' : 'GUARDIA', { isAdmin: true })}
                 </h1>
                 <Badge tipo="empleo" valor={persona.empleo} />
                 <Badge tipo="grupo" valor={persona.grupo} />
@@ -676,7 +676,7 @@ export const PersonaDetailPage: React.FC<PersonaDetailPageProps> = ({
               Historial de Acciones y Auditoría de la Persona
             </h3>
             <p className="text-[11px] text-slate-500 mt-0.5">
-              Eventos auditados registrados para {persona.nombre} con indicación del administrador responsable.
+              Eventos auditados registrados para {getCuadranteDisplayAlias(persona, isUS ? 'US' : 'GUARDIA', { isAdmin: true })} con indicación del administrador responsable.
             </p>
           </div>
           <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">

@@ -18,7 +18,7 @@ import {
 } from '../../constants/proteccionDatosAviso';
 import { useAuth } from '../../firebase/context';
 import { fetchMyProfileViaServer } from '../../services/authClientService';
-import { resolveCurrentAlias, validateFreeAlias } from '../../utils/aliasHelper';
+import { resolveApprovedAlias, validateFreeAlias } from '../../utils/aliasHelper';
 
 /**
  * Pantalla bloqueante obligatoria del Aviso de Protección de Datos y Consentimiento Informado
@@ -47,7 +47,7 @@ export const AvisoProteccionDatosModal: React.FC = () => {
   } = useAuth();
 
   const [aliasActual, setAliasActual] = useState<string | null>(() =>
-    resolveCurrentAlias(currentCuenta, currentPersona)
+    resolveApprovedAlias(currentCuenta, currentPersona)
   );
   const [modoAlias, setModoAlias] = useState<'MANTENER' | 'MODIFICAR' | 'ELEGIR_INICIAL' | null>(null);
   const [nuevoAliasInput, setNuevoAliasInput] = useState('');
@@ -79,7 +79,7 @@ export const AvisoProteccionDatosModal: React.FC = () => {
           setModoAlias('ELEGIR_INICIAL');
         }
       } else {
-        const localAlias = resolveCurrentAlias(currentCuenta, currentPersona);
+        const localAlias = resolveApprovedAlias(currentCuenta, currentPersona);
         setAliasActual(localAlias);
         if (!localAlias) {
           setModoAlias('ELEGIR_INICIAL');

@@ -271,6 +271,7 @@ async function runSuite() {
         username: 'ug1',
         email: 'ug1@example.invalid',
         nombre: 'Guardia Uno',
+        alias: 'GuardiaUno',
         rol: 'USUARIO',
         activo: true,
         tipoServicio: 'GUARDIA',
@@ -342,6 +343,7 @@ async function runSuite() {
       {
         id: 'pers-ug-1',
         nombre: 'GUARDIA UNO',
+        alias: 'GuardiaUno',
         empleo: 'Guardia',
         grupo: 'U.G.',
         activo: true,

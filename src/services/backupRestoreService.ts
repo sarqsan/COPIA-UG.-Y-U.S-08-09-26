@@ -804,3 +804,237 @@ export const eliminarRespaldo = async (
     message: `Respaldo "${backupId}" retirado de la caché local (registro inmutable preservado en Firestore).`,
   };
 };
+
+// ============================================================================
+// RESPALDO EXTERNO INDEPENDIENTE (JSON VERIFICADO CON SHA-256 — COSTE 0 €)
+// Permite conservar copias fuera de Cloud Firestore y verificar su integridad.
+// ============================================================================
+
+export interface RespaldoExternoJson {
+  formato: 'UG-US-RESPALDO-EXTERNO-JSON';
+  versionFormato: '1.0';
+  exportadoEn: string;
+  backupId: string;
+  tipoServicio: TipoServicio;
+  tipo: TipoRespaldo;
+  fechaCreacion: string;
+  versionEsquema: string;
+  estadisticas: EstadisticasRespaldo;
+  checksumSha256: string;
+  datos: SnapshotDatosOperativos;
+}
+
+export interface ResultadoVerificacionRespaldoExterno {
+  valido: boolean;
+  errores: string[];
+  advertencias: string[];
+  checksumCalculado?: string;
+  resumen?: {
+    backupId: string;
+    tipoServicio: TipoServicio;
+    fechaCreacion: string;
+    exportadoEn: string;
+    totalRegistros: number;
+    totalCuadrantes: number;
+    totalServicios: number;
+    totalPersonas: number;
+  };
+}
+
+/**
+ * Construye una representación JSON externa verificable con SHA-256 de un respaldo operativo.
+ * Compatible con planes gratuitos (Spark / Hobby) al no requerir buckets ni exportaciones de pago.
+ */
+export const exportarRespaldoExternoJson = async (
+  respaldo: RespaldoOperativo
+): Promise<{
+  filename: string;
+  json: string;
+  envelope: RespaldoExternoJson;
+  bytes: number;
+}> => {
+  if (!respaldo || !respaldo.id) {
+    throw new Error('Respaldo inválido para exportación externa.');
+  }
+  if (respaldo.almacenamiento === 'FRAGMENTADO' || !respaldo.datos) {
+    throw new Error(
+      'Este respaldo está almacenado de forma fragmentada en servidor y no contiene datos completos en cliente para exportación directa.'
+    );
+  }
+
+  const sanitizedDatos = sanitizeForFirestore(respaldo.datos) as SnapshotDatosOperativos;
+  const computedSha256 = await sha256Hex(canonicalizeForHash(sanitizedDatos));
+
+  if (
+    respaldo.checksumSha256 &&
+    respaldo.checksumSha256.trim().toLowerCase() !== computedSha256.toLowerCase()
+  ) {
+    throw new Error(
+      'Exportación abortada: el checksum SHA-256 del respaldo no coincide con su contenido actual.'
+    );
+  }
+
+  const estadisticas = calcularEstadisticasSnapshot(sanitizedDatos);
+  const envelope: RespaldoExternoJson = {
+    formato: 'UG-US-RESPALDO-EXTERNO-JSON',
+    versionFormato: '1.0',
+    exportadoEn: new Date().toISOString(),
+    backupId: respaldo.id,
+    tipoServicio: respaldo.tipoServicio,
+    tipo: respaldo.tipo,
+    fechaCreacion: respaldo.fechaCreacion,
+    versionEsquema: respaldo.versionEsquema || 'v2.0-sha256',
+    estadisticas,
+    checksumSha256: computedSha256,
+    datos: sanitizedDatos,
+  };
+
+  const json = JSON.stringify(envelope, null, 2);
+  const safeId = respaldo.id.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const filename = `respaldo-externo-${safeId}.json`;
+  const bytes = new TextEncoder().encode(json).length;
+
+  return { filename, json, envelope, bytes };
+};
+
+/**
+ * Verifica criptográficamente (SHA-256 + estructura + coherencia de unidad) una copia externa JSON.
+ */
+export const verificarRespaldoExternoJson = async (
+  rawJson: string
+): Promise<ResultadoVerificacionRespaldoExterno> => {
+  const errores: string[] = [];
+  const advertencias: string[] = [];
+
+  let parsed: any;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return {
+      valido: false,
+      errores: ['El archivo no contiene JSON válido.'],
+      advertencias,
+    };
+  }
+
+  if (!parsed || typeof parsed !== 'object') {
+    return { valido: false, errores: ['Estructura raíz del respaldo inválida.'], advertencias };
+  }
+
+  if (parsed.formato !== 'UG-US-RESPALDO-EXTERNO-JSON') {
+    errores.push('Formato no reconocido: no corresponde a un respaldo externo oficial de U.G./U.S.');
+  }
+  if (!parsed.backupId || typeof parsed.backupId !== 'string') {
+    errores.push('Falta el identificador backupId.');
+  }
+  if (parsed.tipoServicio !== 'GUARDIA' && parsed.tipoServicio !== 'US') {
+    errores.push('Unidad operativa (tipoServicio) inválida o ausente.');
+  }
+  if (!parsed.checksumSha256 || !/^[a-f0-9]{64}$/i.test(String(parsed.checksumSha256))) {
+    errores.push('Falta o es inválido el sello criptográfico checksumSha256.');
+  }
+  if (!parsed.datos || typeof parsed.datos !== 'object') {
+    errores.push('Falta el bloque de datos operativos del respaldo.');
+  }
+
+  if (errores.length > 0) {
+    return { valido: false, errores, advertencias };
+  }
+
+  const computedSha256 = await sha256Hex(canonicalizeForHash(parsed.datos));
+  if (computedSha256.toLowerCase() !== String(parsed.checksumSha256).toLowerCase()) {
+    errores.push(
+      'FALLO DE INTEGRIDAD CRIPTOGRÁFICA: el contenido del archivo ha sido alterado o está corrupto (SHA-256 no coincide).'
+    );
+  }
+
+  const fakeRespaldo: RespaldoOperativo = {
+    id: parsed.backupId,
+    fechaCreacion: parsed.fechaCreacion || parsed.exportadoEn || new Date().toISOString(),
+    fechaLegible: formatearFechaLegible(parsed.fechaCreacion || ''),
+    fechaDia: obtenerFechaDiaStr(new Date(parsed.fechaCreacion || Date.now())),
+    tipoServicio: parsed.tipoServicio,
+    tipo: parsed.tipo || 'MANUAL',
+    estado: 'CORRECTO',
+    versionEsquema: parsed.versionEsquema || 'v2.0-sha256',
+    checksumIntegridad: `SHA256-${parsed.checksumSha256}`,
+    checksumSha256: parsed.checksumSha256,
+    estadisticas: calcularEstadisticasSnapshot(parsed.datos),
+    datos: parsed.datos,
+    creadoPorUid: 'verificacion-externa',
+    creadoPorNombre: 'Verificación Externa',
+    origen: 'CLIENTE_ADMIN',
+  };
+
+  const structural = validarIntegridadRespaldo(fakeRespaldo);
+  if (!structural.valido) {
+    errores.push(...structural.errores);
+  }
+  if (structural.advertencias.length > 0) {
+    advertencias.push(...structural.advertencias);
+  }
+
+  const stats = calcularEstadisticasSnapshot(parsed.datos);
+  return {
+    valido: errores.length === 0,
+    errores,
+    advertencias,
+    checksumCalculado: computedSha256,
+    resumen: {
+      backupId: parsed.backupId,
+      tipoServicio: parsed.tipoServicio,
+      fechaCreacion: parsed.fechaCreacion || '',
+      exportadoEn: parsed.exportadoEn || '',
+      totalRegistros: stats.totalRegistros,
+      totalCuadrantes: stats.totalCuadrantes,
+      totalServicios: stats.totalServicios,
+      totalPersonas: stats.totalPersonas,
+    },
+  };
+};
+
+/**
+ * Descarga en el navegador una copia externa verificada en JSON (solo ADMIN) y deja traza de auditoría.
+ */
+export const descargarRespaldoExternoJson = async (
+  backupId: string,
+  adminInfo: { uid: string; nombre: string; rol?: string }
+): Promise<{ filename: string; checksumSha256: string; bytes: number }> => {
+  assertNotImpersonating('descargarRespaldoExternoJson');
+  if (!adminInfo || adminInfo.rol !== 'ADMIN') {
+    throw new Error('ACCESO DENEGADO: Solo administradores pueden exportar respaldos externos.');
+  }
+
+  const respaldo = await getRespaldoById(backupId);
+  if (!respaldo) {
+    throw new Error(`No se encontró el respaldo "${backupId}" para exportar.`);
+  }
+
+  const exported = await exportarRespaldoExternoJson(respaldo);
+
+  if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    const blob = new Blob([exported.json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = exported.filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }
+
+  await registrarAuditLog({
+    adminUid: adminInfo.uid,
+    adminNombre: adminInfo.nombre,
+    accion: 'EXPORTAR_BACKUP',
+    detalles: `Copia externa verificada exportada (${exported.filename}, SHA-256=${exported.envelope.checksumSha256.slice(0, 16)}..., ${exported.bytes} bytes).`,
+  }).catch(() => {});
+
+  return {
+    filename: exported.filename,
+    checksumSha256: exported.envelope.checksumSha256,
+    bytes: exported.bytes,
+  };
+};
+

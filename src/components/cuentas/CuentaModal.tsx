@@ -358,12 +358,13 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
             <button
               type="button"
               id="btn-rol-admin"
-              disabled={!isEditing}
-              onClick={() => isEditing && setRol('ADMIN')}
-              title={!isEditing ? 'Las cuentas operativas nuevas se crean con rol USUARIO por protección Zero-IAM.' : undefined}
-              className={`flex flex-col items-center gap-1 rounded-xl border p-3 text-xs font-bold transition-all ${
-                !isEditing ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
-              } ${
+              onClick={() => {
+                setRol('ADMIN');
+                if (!isEditing) {
+                  setPersonaId('');
+                }
+              }}
+              className={`flex flex-col items-center gap-1 rounded-xl border p-3 text-xs font-bold transition-all cursor-pointer ${
                 rol === 'ADMIN'
                   ? 'border-purple-600 bg-purple-50 text-purple-900 dark:border-purple-400 dark:bg-purple-950/40 dark:text-purple-200'
                   : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900'
@@ -374,7 +375,7 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
                 <span>ADMIN</span>
               </div>
               <span className="text-[10px] font-normal text-slate-500">
-                Administración (solo cuentas existentes)
+                Administración (sin ficha de personal)
               </span>
             </button>
           </div>

@@ -1,5 +1,9 @@
 import type { Request, Response, NextFunction } from 'express';
-import { verifySessionToken, type AuthSessionPayload } from './securityConfig.js';
+import {
+  isTokenBeforeValidAfter,
+  verifySessionToken,
+  type AuthSessionPayload,
+} from './securityConfig.js';
 import {
   PROTECCION_DATOS_AVISO_VERSION,
   PROTECCION_DATOS_TEXTO_ID,
@@ -306,8 +310,11 @@ export function createRequireAuthMiddleware(deps: AuthMiddlewareDeps = {}) {
           }
 
           if (
-            typeof account.tokenValidAfter === 'number' &&
-            (verified.iat < account.tokenValidAfter || verified.authTime < account.tokenValidAfter)
+            isTokenBeforeValidAfter({
+              iat: verified.iat,
+              authTime: verified.authTime,
+              tokenValidAfter: account.tokenValidAfter,
+            })
           ) {
             recordSecurityAudit(
               req,
@@ -374,6 +381,25 @@ export function createRequireAuthMiddleware(deps: AuthMiddlewareDeps = {}) {
               error:
                 err.message ||
                 'Actualización de reglas de acceso de Firestore en curso. Reintenta en unos segundos.',
+            });
+          }
+          if (err?.code === 'AUTH_LINK_INVALID') {
+            recordSecurityAudit(
+              req,
+              {
+                event: 'AUTH_LINK_INVALIDO',
+                actorUid: verified.uid,
+                outcome: 'DENIED',
+                detail: `Vínculo /auth_links inconsistente (${String(err?.reason || 'INVALID')}).`,
+              },
+              deps.persistAudit
+            );
+            return res.status(403).json({
+              success: false,
+              code: 'AUTH_LINK_INVALID',
+              error:
+                err.message ||
+                'La vinculación técnica de tu cuenta presenta un formato inconsistente. Contacta con los administradores.',
             });
           }
           console.error('[ZeroIamAuth] Error verificando cuenta en Firestore REST:', err?.message || err);
@@ -452,8 +478,10 @@ export function createRequireAuthMiddleware(deps: AuthMiddlewareDeps = {}) {
       }
       if (
         accountState &&
-        typeof accountState.tokenValidAfter === 'number' &&
-        payload.iat < accountState.tokenValidAfter
+        isTokenBeforeValidAfter({
+          iat: payload.iat,
+          tokenValidAfter: accountState.tokenValidAfter,
+        })
       ) {
         recordSecurityAudit(
           req,

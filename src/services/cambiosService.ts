@@ -29,6 +29,7 @@ import { getPersonas } from './personasService';
 import { assertNotImpersonating } from '../utils/impersonationGuard';
 import { computeDocumentContentHash, generateSecureRandomHex } from '../utils/cryptoHelper';
 import { getApprovedAliasUS } from '../utils/aliasHelper';
+import { getCuadranteDisplayAlias } from '../utils/cuadranteDisplayHelper';
 import { sealDocumentoViaServer, getAuthSessionToken } from './authClientService';
 
 const SOLICITUDES_COLLECTION = 'solicitudes_cambio';
@@ -130,6 +131,26 @@ export const getUnidadSolicitud = (s: SolicitudCambio): TipoServicio => {
     return 'US';
   }
   return 'GUARDIA';
+};
+
+/**
+ * Etiqueta admin (regla 2026-12): alias EXACTO aprobado; en su ausencia, el dato
+ * disponible almacenado (nunca inventado). Requiere el directorio; si el registro
+ * no está disponible se devuelve el texto almacenado (o 'Persona' como último recurso).
+ */
+const adminVisibleLabel = (
+  directorio: ReadonlyArray<Persona> | undefined,
+  personaId: string | undefined,
+  almacenada: string | undefined,
+  unidad: TipoServicio
+): string => {
+  const lista = directorio || [];
+  const p = personaId ? lista.find((x) => x && x.id === personaId) : undefined;
+  if (p) {
+    return getCuadranteDisplayAlias(p, unidad, { isAdmin: true });
+  }
+  const t = typeof almacenada === 'string' ? almacenada.trim() : '';
+  return t || 'Persona';
 };
 
 /**
@@ -1809,8 +1830,15 @@ export const crearSolicitudCambio = async (params: {
     solicitante.grupo === 'US_SEGURIDAD' ||
     destinatario.tipoServicio === 'US' ||
     destinatario.grupo === 'US_SEGURIDAD';
-  const solicitanteVisible = esSolicitudUS ? getApprovedAliasUS(solicitante) : solicitante.nombre;
-  const destinatarioVisible = esSolicitudUS ? getApprovedAliasUS(destinatario) : destinatario.nombre;
+  // Etiquetas visibles almacenadas en la solicitud: alias aprobado si existe;
+  // si no, nombre enmascarado (usuario ordinario) — el ADMIN resuelve los datos
+  // completos en el modal de aprobación a partir del directorio por personaId.
+  const solicitanteVisible = esSolicitudUS
+    ? getApprovedAliasUS(solicitante)
+    : getCuadranteDisplayAlias(solicitante, 'GUARDIA');
+  const destinatarioVisible = esSolicitudUS
+    ? getApprovedAliasUS(destinatario)
+    : getCuadranteDisplayAlias(destinatario, 'GUARDIA');
 
   const nuevaSolicitud: SolicitudCambio = {
     id: solicitudId,
@@ -2221,6 +2249,8 @@ export const responderSolicitudCompanero = async (params: {
 
   const now = new Date().toISOString();
   sol.fechaRespuestaCompanero = now;
+  const unidadRespuesta = getUnidadSolicitud(sol);
+  const visibleResponder = getCuadranteDisplayAlias(personaInfo, unidadRespuesta);
 
   if (accion === 'ACEPTAR') {
     sol.estado = 'PENDIENTE_ADMIN';
@@ -2251,7 +2281,7 @@ export const responderSolicitudCompanero = async (params: {
     await crearNotificacion({
       tipo: 'SOLICITUD_ACEPTADA_COMPANERO',
       titulo: 'Solicitud Aceptada por Compañero',
-      mensaje: `${personaInfo.nombre} ha aceptado tu solicitud de cambio del ${sol.fechaServicio}. Ha pasado a autorización del administrador.`,
+      mensaje: `${visibleResponder} ha aceptado tu solicitud de cambio del ${sol.fechaServicio}. Ha pasado a autorización del administrador.`,
       destinatarioPersonaId: sol.solicitantePersonaId,
       linkTab: 'mis-servicios',
       referenciaId: solicitudId,
@@ -2271,7 +2301,7 @@ export const responderSolicitudCompanero = async (params: {
     await crearNotificacion({
       tipo: 'SOLICITUD_PENDIENTE_ADMIN',
       titulo: 'Nueva Solicitud de Cambio Acordada (Pendiente de Autorización)',
-      mensaje: `Cambio acordado entre ${sol.solicitanteNombre} y ${sol.destinatarioNombre} (${sol.fechaServicio}). Pendiente de autorización y firma.`,
+      mensaje: `Cambio acordado entre ${adminVisibleLabel(personas, sol.solicitantePersonaId, sol.solicitanteNombre, unidadRespuesta)} y ${adminVisibleLabel(personas, sol.destinatarioPersonaId, sol.destinatarioNombre, unidadRespuesta)} (${sol.fechaServicio}). Pendiente de autorización y firma.`,
       esParaAdmin: true,
       linkTab: 'cuadrantes',
       referenciaId: solicitudId,
@@ -2327,7 +2357,7 @@ export const responderSolicitudCompanero = async (params: {
     sol.historialContraofertas.push({
       fecha: now,
       autorId: personaInfo.id,
-      autorNombre: personaInfo.nombre,
+      autorNombre: visibleResponder,
       propuesta: `Contraoferta: realizar guardia del ${contraofertaFecha}`,
       servicioDevolucionId: contraofertaServicioId,
       servicioDevolucionFecha: contraofertaFecha,
@@ -2359,7 +2389,7 @@ export const responderSolicitudCompanero = async (params: {
     await crearNotificacion({
       tipo: 'NUEVA_SOLICITUD_CAMBIO',
       titulo: 'Contraoferta de Cambio de Servicio',
-      mensaje: `${personaInfo.nombre} te ha enviado una contraoferta para el cambio: propone que cubras su guardia del ${contraofertaFecha}.`,
+      mensaje: `${visibleResponder} te ha enviado una contraoferta para el cambio: propone que cubras su guardia del ${contraofertaFecha}.`,
       destinatarioPersonaId: sol.solicitantePersonaId,
       linkTab: 'cambios',
       referenciaId: solicitudId,
@@ -2395,7 +2425,7 @@ export const responderSolicitudCompanero = async (params: {
     await crearNotificacion({
       tipo: 'SOLICITUD_RECHAZADA_COMPANERO',
       titulo: 'Solicitud de Cambio Rechazada',
-      mensaje: `${personaInfo.nombre} ha rechazado tu propuesta de cambio para el ${sol.fechaServicio}. Motivo: ${sol.motivoRechazoCompanero}`,
+      mensaje: `${visibleResponder} ha rechazado tu propuesta de cambio para el ${sol.fechaServicio}. Motivo: ${sol.motivoRechazoCompanero}`,
       destinatarioPersonaId: sol.solicitantePersonaId,
       linkTab: 'cambios',
       referenciaId: solicitudId,
@@ -2487,11 +2517,22 @@ export const aceptarContraofertaSolicitante = async (params: {
     console.warn('Actualización de contraoferta aceptada diferida:', err.message || err);
   }
 
-  // Notificar a administradores
+  // Notificar a administradores (etiquetas admin: alias exacto o dato disponible; fail-closed)
+  let fallbackSolLabel = sol.solicitanteNombre;
+  let fallbackDestLabel = sol.destinatarioNombre;
+  try {
+    const directorio = await getPersonas();
+    const unidadDir = getUnidadSolicitud(sol);
+    fallbackSolLabel = adminVisibleLabel(directorio, sol.solicitantePersonaId, sol.solicitanteNombre, unidadDir);
+    fallbackDestLabel = adminVisibleLabel(directorio, sol.destinatarioPersonaId, sol.destinatarioNombre, unidadDir);
+  } catch {
+    /* sin directorio: el texto almacenado es el único dato disponible */
+  }
+
   await crearNotificacion({
     tipo: 'SOLICITUD_PENDIENTE_ADMIN',
     titulo: 'Cambio Acordado por Contraoferta (Pendiente Admin)',
-    mensaje: `Contraoferta acordada entre ${sol.solicitanteNombre} y ${sol.destinatarioNombre} (${sol.fechaServicio} ↔ ${sol.servicioDevolucionFecha}). Pendiente de autorización y firma.`,
+    mensaje: `Contraoferta acordada entre ${fallbackSolLabel} y ${fallbackDestLabel} (${sol.fechaServicio} ↔ ${sol.servicioDevolucionFecha}). Pendiente de autorización y firma.`,
     esParaAdmin: true,
     linkTab: 'cuadrantes',
     referenciaId: solicitudId,
@@ -2638,7 +2679,12 @@ export const resolverSolicitudAdmin = async (params: {
       console.warn('Actualización de rechazo en Firestore diferida:', err.message || err);
     }
 
-    // Registrar en auditoría
+    // Registrar en auditoría (ADMIN: alias exacto elegido; en su ausencia, dato disponible)
+    const unidadAudit = getUnidadSolicitud(sol);
+    const nombreCompletoAudit = (personaId?: string, almacenada?: string): string =>
+      adminVisibleLabel(personas, personaId, almacenada, unidadAudit);
+    const solFull = nombreCompletoAudit(sol.solicitantePersonaId, sol.solicitanteNombre);
+    const destFull = nombreCompletoAudit(sol.destinatarioPersonaId, sol.destinatarioNombre);
     await registrarAuditLog({
       adminUid: adminInfo.uid,
       adminNombre: adminInfo.nombre,
@@ -2646,8 +2692,8 @@ export const resolverSolicitudAdmin = async (params: {
       cuadranteId: sol.cuadranteId,
       fechaAfectada: sol.fechaServicio,
       personaId: sol.solicitantePersonaId,
-      personaNombre: sol.solicitanteNombre,
-      detalles: `El administrador ${adminInfo.nombre} denegó la solicitud de cambio del ${sol.fechaServicio} entre ${sol.solicitanteNombre} y ${sol.destinatarioNombre}. Motivo: ${sol.motivoRechazoAdmin}`,
+      personaNombre: solFull,
+      detalles: `El administrador ${adminInfo.nombre} denegó la solicitud de cambio del ${sol.fechaServicio} entre ${solFull} y ${destFull}. Motivo: ${sol.motivoRechazoAdmin}`,
     });
 
     // Notificar a ambos usuarios
@@ -2851,8 +2897,13 @@ export const resolverSolicitudAdmin = async (params: {
   const nonceVerificacion = generateSecureRandomHex(6).toUpperCase();
   const documentoId = `doc-cambio-${Date.now()}-${nonceVerificacion.slice(0, 6)}`;
 
-  const personaANombreDoc = esUnidadUS ? getApprovedAliasUS(solicitanteObj) : solicitanteObj.nombre;
-  const personaBNombreDoc = esUnidadUS ? getApprovedAliasUS(destinatarioObj) : destinatarioObj.nombre;
+  // Etiquetas almacenadas SIEMPRE ordinario-seguras (alias aprobado o nombre enmascarado).
+  // El ADMIN re-resuelve el alias exacto/dato disponible por personaId en render y exportación.
+  const unidadDoc: TipoServicio = esUnidadUS ? 'US' : 'GUARDIA';
+  const personaANombreDoc = getCuadranteDisplayAlias(solicitanteObj, unidadDoc);
+  const personaBNombreDoc = getCuadranteDisplayAlias(destinatarioObj, unidadDoc);
+  const personaAAdminLabel = adminVisibleLabel(personas, sol.solicitantePersonaId, sol.solicitanteNombre, unidadDoc);
+  const personaBAdminLabel = adminVisibleLabel(personas, sol.destinatarioPersonaId, sol.destinatarioNombre, unidadDoc);
 
   let documentoFirmado: DocumentoCambioFirmado = {
     id: documentoId,
@@ -2990,10 +3041,10 @@ export const resolverSolicitudAdmin = async (params: {
     fechaAfectada: sol.fechaServicio,
     personaIdOriginal: sol.solicitantePersonaId,
     personaIdReal: sol.destinatarioPersonaId,
-    personaNombre: sol.destinatarioNombre,
+    personaNombre: adminVisibleLabel(personas, sol.destinatarioPersonaId, sol.destinatarioNombre, esUnidadUS ? 'US' : 'GUARDIA'),
     detalles: esPermuta
-      ? `PERMUTA AUTORIZADA Y APLICADA por ${adminInfo.nombre} (Documento: ${codigoVerificacion}). Intercambio simultáneo: ${sol.solicitanteNombre} (${sol.fechaServicio}) ↔ ${sol.destinatarioNombre} (${sol.servicioDevolucionFecha}). Validación del resultado final: VÁLIDA (descansos reglamentarios respetados).`
-      : `CAMBIO INDIVIDUAL AUTORIZADO Y APLICADO por ${adminInfo.nombre} (Documento: ${codigoVerificacion}) en fecha ${sol.fechaServicio}. Titular original: ${sol.solicitanteNombre} -> Realiza: ${sol.destinatarioNombre}.${sol.servicioDevolucionFecha ? ` Devolución: ${sol.servicioDevolucionFecha}.` : ''}`,
+      ? `PERMUTA AUTORIZADA Y APLICADA por ${adminInfo.nombre} (Documento: ${codigoVerificacion}). Intercambio simultáneo: ${adminVisibleLabel(personas, sol.solicitantePersonaId, sol.solicitanteNombre, esUnidadUS ? 'US' : 'GUARDIA')} (${sol.fechaServicio}) ↔ ${adminVisibleLabel(personas, sol.destinatarioPersonaId, sol.destinatarioNombre, esUnidadUS ? 'US' : 'GUARDIA')} (${sol.servicioDevolucionFecha}). Validación del resultado final: VÁLIDA (descansos reglamentarios respetados).`
+      : `CAMBIO INDIVIDUAL AUTORIZADO Y APLICADO por ${adminInfo.nombre} (Documento: ${codigoVerificacion}) en fecha ${sol.fechaServicio}. Titular original: ${adminVisibleLabel(personas, sol.solicitantePersonaId, sol.solicitanteNombre, esUnidadUS ? 'US' : 'GUARDIA')} -> Realiza: ${adminVisibleLabel(personas, sol.destinatarioPersonaId, sol.destinatarioNombre, esUnidadUS ? 'US' : 'GUARDIA')}.${sol.servicioDevolucionFecha ? ` Devolución: ${sol.servicioDevolucionFecha}.` : ''}`,
   });
 
   // 6. Notificar a ambos usuarios y al Administrador (Centro de Notificaciones)
@@ -3024,7 +3075,7 @@ export const resolverSolicitudAdmin = async (params: {
   await crearNotificacion({
     tipo: 'SOLICITUD_APROBADA_ADMIN',
     tipoServicio: esUnidadUS ? 'US' : 'GUARDIA',
-    titulo: `Cambio Autorizado y Aplicado: ${personaANombreDoc} ➔ ${personaBNombreDoc}`,
+    titulo: `Cambio Autorizado y Aplicado: ${personaAAdminLabel} ➔ ${personaBAdminLabel}`,
     mensaje: `Se ha autorizado y aplicado en el cuadrante el cambio para el ${sol.fechaServicio}.${sol.servicioDevolucionFecha ? ` Devolución: ${sol.servicioDevolucionFecha}.` : ''} Documento justificativo emitido: ${codigoVerificacion}.`,
     esParaAdmin: true,
     linkTab: 'cuadrantes',

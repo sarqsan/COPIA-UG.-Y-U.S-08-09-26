@@ -58,6 +58,7 @@ import {
   formatUsuarioUG,
   NOMBRE_GRUPO_UG,
 } from '../utils/ugNomenclatura';
+import { getCuadranteDisplayAlias } from '../utils/cuadranteDisplayHelper';
 
 interface AdminDashboardPageProps {
   personas: Persona[];
@@ -72,6 +73,23 @@ interface AdminDashboardPageProps {
   pendingSolicitudId?: string | null;
   onClearPendingSolicitud?: () => void;
 }
+
+/**
+ * Etiqueta visible para el administrador: EXACTAMENTE el alias aprobado de cada persona
+ * (jamás se sustituye por el nombre real); sin alias, el dato disponible; sin ficha, la etiqueta almacenada.
+ */
+const nombreVisibleAdminDash = (
+  personas: Persona[] | undefined,
+  personaId: string | undefined,
+  storedFallback: string | null | undefined,
+  esUS: boolean
+): string => {
+  const p = personaId ? (personas || []).find((x) => x.id === personaId) : undefined;
+  if (p) {
+    return getCuadranteDisplayAlias(p, esUS ? 'US' : 'GUARDIA', { isAdmin: true });
+  }
+  return (storedFallback && storedFallback.trim()) || 'Persona';
+};
 
 export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   personas,
@@ -623,7 +641,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                         1. Usuario Solicitante ({esUS ? 'U.S.' : getRolUG(sol.solicitanteEmpleo)})
                       </p>
                       <p className="text-slate-900 dark:text-white font-bold">
-                        {esUS ? sol.solicitanteNombre : formatUsuarioUG(sol.solicitanteNombre, sol.solicitanteEmpleo)}
+                        {nombreVisibleAdminDash(personas, sol.solicitantePersonaId, sol.solicitanteNombre, esUS)}
                       </p>
                       <p className="text-[11px] text-slate-600 dark:text-slate-300">
                         Servicio a transferir: <strong>{sol.fechaServicio}</strong> ({turnoSolTexto})
@@ -637,7 +655,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                         2. Compañero Destinatario ({esUS ? 'U.S.' : getRolUG(sol.destinatarioEmpleo)})
                       </p>
                       <p className="text-slate-900 dark:text-white font-bold">
-                        {esUS ? sol.destinatarioNombre : formatUsuarioUG(sol.destinatarioNombre, sol.destinatarioEmpleo)}
+                        {nombreVisibleAdminDash(personas, sol.destinatarioPersonaId, sol.destinatarioNombre, esUS)}
                       </p>
                       <p className="text-[11px] text-slate-600 dark:text-slate-300">
                         {sol.servicioDevolucionFecha ? (

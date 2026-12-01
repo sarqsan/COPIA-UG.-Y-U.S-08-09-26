@@ -6,6 +6,7 @@ import { enviarDocumentoCambioPorGmail } from '../../services/emailCambioEnvioSe
 import { comprobarEnvioPrevio } from '../../services/emailPersonalConfigService';
 import { useAuth } from '../../firebase/context';
 import { resolveApprovedAliasById } from '../../utils/aliasHelper';
+import { buildCuadranteExportPrivacyOptions } from '../../utils/cuadrantePrivacyMask';
 import {
   FileCheck,
   Printer,
@@ -22,6 +23,7 @@ import {
   Mail,
   CheckCircle,
 } from 'lucide-react';
+import { maskDisplayName } from '../../utils/nameMask';
 
 interface VerDocumentoCambioModalProps {
   isOpen: boolean;
@@ -36,7 +38,7 @@ export const VerDocumentoCambioModal: React.FC<VerDocumentoCambioModalProps> = (
   documentoId,
   documentoDirecto,
 }) => {
-  const { personas: sessionPersonas } = useAuth();
+  const { personas: sessionPersonas, isAdmin: authIsAdmin, currentPersona: authPersona } = useAuth();
   const [doc, setDoc] = useState<DocumentoCambioFirmado | null>(documentoDirecto || null);
   const [loading, setLoading] = useState(false);
   const [descargandoExcel, setDescargandoExcel] = useState(false);
@@ -115,22 +117,34 @@ export const VerDocumentoCambioModal: React.FC<VerDocumentoCambioModalProps> = (
         (doc.personaA.grupo as string) === 'U.S.' ||
         (doc.personaB.grupo as string) === 'U.S.')
   );
+  const viewerId = authPersona?.id;
+  const viewerFullA = Boolean(authIsAdmin) || Boolean(viewerId && doc?.personaA.id === viewerId);
+  const viewerFullB = Boolean(authIsAdmin) || Boolean(viewerId && doc?.personaB.id === viewerId);
   const nombreVisibleA = doc
     ? isDocUS
-      ? resolveApprovedAliasById(sessionPersonas, doc.personaA.id, 'US')
-      : doc.personaA.nombre
+      ? resolveApprovedAliasById(sessionPersonas, doc.personaA.id, 'US', { isAdmin: viewerFullA })
+      : viewerFullA
+        ? doc.personaA.nombre
+        : maskDisplayName(doc.personaA.nombre)
     : '';
   const nombreVisibleB = doc
     ? isDocUS
-      ? resolveApprovedAliasById(sessionPersonas, doc.personaB.id, 'US')
-      : doc.personaB.nombre
+      ? resolveApprovedAliasById(sessionPersonas, doc.personaB.id, 'US', { isAdmin: viewerFullB })
+      : viewerFullB
+        ? doc.personaB.nombre
+        : maskDisplayName(doc.personaB.nombre)
     : '';
 
   const handleDescargarExcel = async () => {
     if (!doc) return;
     setDescargandoExcel(true);
     try {
-      await generarYDescargarDocumentoCambioExcel(doc);
+      const privacyOptions = buildCuadranteExportPrivacyOptions({
+        isAdmin: Boolean(authIsAdmin),
+        viewerPersonaId: authPersona?.id ?? null,
+        viewerAliases: [authPersona?.alias, authPersona?.nombre],
+      });
+      await generarYDescargarDocumentoCambioExcel(doc, { privacyOptions });
     } catch (err) {
       console.error('Error al descargar documento de cambio en Excel:', err);
     } finally {

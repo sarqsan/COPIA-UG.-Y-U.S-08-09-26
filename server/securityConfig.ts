@@ -164,24 +164,31 @@ export function assertProductionSecurityConfig(options?: {
   }
 }
 
+export function normalizeOriginUrl(rawOrigin: string): string {
+  return String(rawOrigin || '')
+    .trim()
+    .replace(/\/+$/, '')
+    .toLowerCase();
+}
+
 export function getAllowedCorsOrigins(): string[] {
   const raw = process.env.CORS_ALLOWED_ORIGINS?.trim();
   const explicit = raw
     ? raw
         .split(',')
-        .map((o) => o.trim().replace(/\/+$/, ''))
+        .map((o) => normalizeOriginUrl(o))
         .filter(Boolean)
     : [];
 
   if (explicit.length > 0) {
-    return explicit;
+    return Array.from(new Set(explicit));
   }
 
   // En Vercel Production/Preview sin CORS_ALLOWED_ORIGINS explícito, autorizar
   // únicamente el origen propio inyectado por Vercel (bloqueando orígenes externos)
   const autoOrigins: string[] = [];
-  const vercelProdHost = (process.env.VERCEL_PROJECT_PRODUCTION_URL || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
-  const vercelHost = (process.env.VERCEL_URL || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  const vercelProdHost = (process.env.VERCEL_PROJECT_PRODUCTION_URL || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '').toLowerCase();
+  const vercelHost = (process.env.VERCEL_URL || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '').toLowerCase();
   if (vercelProdHost && /^[a-z0-9.-]+$/i.test(vercelProdHost)) {
     autoOrigins.push(`https://${vercelProdHost}`);
   }
@@ -190,6 +197,53 @@ export function getAllowedCorsOrigins(): string[] {
     if (!autoOrigins.includes(url)) autoOrigins.push(url);
   }
   return autoOrigins;
+}
+
+/**
+ * Normaliza `tokenValidAfter` a epoch en segundos.
+ * Compatibilidad retroactiva: si una cuenta histórica almacenó el timestamp en
+ * milisegundos (>= 100_000_000_000, p. ej. 13 dígitos), lo convierte de forma
+ * segura a segundos (`Math.floor(val / 1000)`) para evitar bloqueos permanentes 401.
+ */
+export function normalizeTokenValidAfterSeconds(raw: unknown): number | null {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return null;
+  }
+  return raw >= 100_000_000_000 ? Math.floor(raw / 1000) : Math.floor(raw);
+}
+
+/**
+ * Comprueba si un token (con `iat` y opcionalmente `authTime` en segundos) fue emitido
+ * antes del umbral `tokenValidAfter`, soportando tanto segundos como milisegundos históricos.
+ */
+export function isTokenBeforeValidAfter(params: {
+  iat: number;
+  authTime?: number;
+  tokenValidAfter: unknown;
+}): boolean {
+  const validAfterSec = normalizeTokenValidAfterSeconds(params.tokenValidAfter);
+  if (validAfterSec === null) return false;
+  const iatSec = Number(params.iat);
+  const authTimeSec = params.authTime !== undefined ? Number(params.authTime) : iatSec;
+  return iatSec < validAfterSec || authTimeSec < validAfterSec;
+}
+
+/**
+ * Calcula el siguiente valor monotónico de `tokenValidAfter` respetando las reglas
+ * de Firestore (`new >= old`). Si la cuenta heredada tenía `tokenValidAfter` en
+ * milisegundos (>= 1e11), conserva la escala de milisegundos para no violar la
+ * monotonía en `firestore.rules` mientras la lectura normaliza siempre a segundos.
+ */
+export function computeNextTokenValidAfterValue(
+  existingRaw: unknown,
+  anchorSeconds: number
+): number {
+  const safeAnchorSec = Math.max(0, Math.floor(anchorSeconds));
+  if (typeof existingRaw === 'number' && Number.isFinite(existingRaw) && existingRaw >= 100_000_000_000) {
+    return Math.max(Math.floor(existingRaw), safeAnchorSec * 1000);
+  }
+  const existingSec = normalizeTokenValidAfterSeconds(existingRaw) ?? 0;
+  return Math.max(existingSec, safeAnchorSec);
 }
 
 export function getConfiguredEmailSender(): string {

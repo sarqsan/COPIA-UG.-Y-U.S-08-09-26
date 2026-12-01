@@ -13,6 +13,11 @@ import {
   extraerDatosVisualesDesdeWorkbookUS,
 } from '../../services/excelUSCuadranteExport';
 import {
+  buildUnitRosterForMonthlyCuadranteUG,
+  buildUnitRosterForMonthlyCuadranteUS,
+} from '../../utils/cuadranteDisplayHelper';
+import { buildCuadranteExportPrivacyOptions } from '../../utils/cuadrantePrivacyMask';
+import {
   FileSpreadsheet,
   Search,
   ZoomIn,
@@ -32,6 +37,10 @@ interface CuadranteGeneralExcelViewProps {
   servicios: ServicioDia[];
   personas: Persona[];
   patrullas?: Patrulla[];
+  /** Persona que mira el cuadrante (usuario ordinario en su portal): etiqueta pre-resuelta (alias íntegro o «Mar***»); nunca nombre completo de terceros. */
+  viewerPersonaId?: string | null;
+  /** Identificadores propios de respaldo para reconocer la fila propia en exports heredados. */
+  viewerAliases?: Array<string | null | undefined>;
 }
 
 export const CuadranteGeneralExcelView: React.FC<CuadranteGeneralExcelViewProps> = ({
@@ -40,6 +49,8 @@ export const CuadranteGeneralExcelView: React.FC<CuadranteGeneralExcelViewProps>
   servicios,
   personas,
   patrullas,
+  viewerPersonaId,
+  viewerAliases,
 }) => {
   const [sheets, setSheets] = useState<VisualExcelSheet[]>([]);
   const [activeSheetIndex, setActiveSheetIndex] = useState(0);
@@ -51,6 +62,14 @@ export const CuadranteGeneralExcelView: React.FC<CuadranteGeneralExcelViewProps>
   const [pinColumns, setPinColumns] = useState(true);
 
   const isUS = userTipoServicio === 'US';
+  // Único consumidor actual: portal del USUARIO ORDINARIO. La visibilidad aplica igual para
+  // self y terceros (alias aprobado íntegro; si no hay alias, solo prefijo + '*'). fail-closed.
+  // El administrador dispone de su propia vista (panel de Administración) con alias exacto/dato disponible.
+  const privacyOptions = buildCuadranteExportPrivacyOptions({
+    isAdmin: false,
+    viewerPersonaId: viewerPersonaId ?? null,
+    viewerAliases,
+  });
 
   useEffect(() => {
     let isMounted = true;
@@ -61,11 +80,15 @@ export const CuadranteGeneralExcelView: React.FC<CuadranteGeneralExcelViewProps>
         setError(null);
 
         if (isUS) {
-          // Generar estrictamente el Excel de la U.S.
+          // Generar estrictamente el Excel de la U.S. con plantilla completa y aislada de la unidad
+          const serviciosUSTyped = servicios as unknown as ServicioDiaUS[];
+          const plantillaUS = buildUnitRosterForMonthlyCuadranteUS(personas, serviciosUSTyped);
           const workbook = generarWorkbookCuadranteUS(
             cuadrante,
-            servicios as unknown as ServicioDiaUS[],
-            personas
+            serviciosUSTyped,
+            plantillaUS,
+            undefined,
+            privacyOptions
           );
           const visualSheets = extraerDatosVisualesDesdeWorkbookUS(workbook);
           if (isMounted) {
@@ -73,12 +96,14 @@ export const CuadranteGeneralExcelView: React.FC<CuadranteGeneralExcelViewProps>
             setActiveSheetIndex(0);
           }
         } else {
-          // Generar estrictamente el Excel de la U.G.
+          // Generar estrictamente el Excel de la U.G. con plantilla completa y aislada de la unidad
+          const plantillaUG = buildUnitRosterForMonthlyCuadranteUG(personas, servicios);
           const workbook = await generarWorkbookCuadranteExcel(
             cuadrante,
             servicios,
-            personas,
-            patrullas
+            plantillaUG,
+            patrullas,
+            privacyOptions
           );
           const visualSheets = extraerDatosVisualesDesdeExcelJSWorkbook(workbook);
           if (isMounted) {
@@ -103,7 +128,8 @@ export const CuadranteGeneralExcelView: React.FC<CuadranteGeneralExcelViewProps>
     return () => {
       isMounted = false;
     };
-  }, [userTipoServicio, cuadrante, servicios, personas, patrullas, isUS]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userTipoServicio, cuadrante, servicios, personas, patrullas, isUS, viewerPersonaId]);
 
   const activeSheet = sheets[activeSheetIndex] || null;
 

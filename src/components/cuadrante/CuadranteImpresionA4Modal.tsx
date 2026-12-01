@@ -7,7 +7,6 @@ import {
 import {
   formatUsuarioUG,
   getRolUG,
-  getApellidoUG,
   NOMBRE_GRUPO_UG,
 } from '../../utils/ugNomenclatura';
 import {
@@ -23,6 +22,11 @@ import {
   Loader2,
 } from 'lucide-react';
 import { enviarCuadrantePorCorreoElectronico } from '../../services/emailExportService';
+import { useAuth } from '../../firebase/context';
+import { getCuadranteDisplayAlias } from '../../utils/cuadranteDisplayHelper';
+import {
+  buildCuadranteExportPrivacyOptions,
+} from '../../utils/cuadrantePrivacyMask';
 
 interface CuadranteImpresionA4ModalProps {
   isOpen: boolean;
@@ -31,6 +35,8 @@ interface CuadranteImpresionA4ModalProps {
   servicios: ServicioDia[];
   personas: Persona[];
   initialMesKey?: string;
+  isAdmin?: boolean;
+  currentPersonaId?: string | null;
 }
 
 const DIAS_SEMANA_CORTO = ['D', 'L', 'M', 'X', 'J', 'V', 'S'];
@@ -42,7 +48,22 @@ export const CuadranteImpresionA4Modal: React.FC<CuadranteImpresionA4ModalProps>
   servicios,
   personas,
   initialMesKey = '2026-09',
+  isAdmin,
+  currentPersonaId,
 }) => {
+  const { isAdmin: authIsAdmin, currentPersona } = useAuth();
+  const effectiveIsAdmin = isAdmin !== undefined ? Boolean(isAdmin && authIsAdmin) : Boolean(authIsAdmin);
+  const effectivePersonaId = currentPersonaId ?? currentPersona?.id ?? null;
+  const exportPrivacyOptions = useMemo(
+    () =>
+      buildCuadranteExportPrivacyOptions({
+        isAdmin: effectiveIsAdmin,
+        viewerPersonaId: effectivePersonaId,
+        viewerAliases: [currentPersona?.alias, currentPersona?.nombre],
+      }),
+    [effectiveIsAdmin, effectivePersonaId, currentPersona?.alias, currentPersona?.nombre]
+  );
+
   const [selectedMesKey, setSelectedMesKey] = useState<string>(initialMesKey);
   const [mostrarTodosLosMeses, setMostrarTodosLosMeses] = useState(false);
 
@@ -146,12 +167,23 @@ export const CuadranteImpresionA4Modal: React.FC<CuadranteImpresionA4ModalProps>
         };
       });
 
+      const personasSanitizadas = personasOrdenadas.map((persona) => {
+        const visibleEnExport = getCuadranteDisplayAlias(persona, 'GUARDIA', {
+          isAdmin: exportPrivacyOptions.isAdmin,
+        });
+        return {
+          ...persona,
+          alias: visibleEnExport,
+          nombre: visibleEnExport,
+        };
+      });
+
       const res = await enviarCuadrantePorCorreoElectronico({
         destinatarioEmail: emailDestino.trim(),
         nombreCuadrante: cuadrante.nombre,
         ciclo: `${cuadrante.fechaInicio} a ${cuadrante.fechaFin}`,
         mesesData: payloadMeses,
-        personas: personasOrdenadas,
+        personas: personasSanitizadas,
       });
 
       setEmailResult(res);
@@ -360,7 +392,9 @@ export const CuadranteImpresionA4Modal: React.FC<CuadranteImpresionA4ModalProps>
                       <tbody>
                         {personasOrdenadas.map((persona, index) => {
                           const rol = getRolUG(persona.empleo);
-                          const apellido = getApellidoUG(persona);
+                          const apellido = getCuadranteDisplayAlias(persona, 'GUARDIA', {
+                            isAdmin: exportPrivacyOptions.isAdmin,
+                          });
                           const esRol1 = persona.empleo === 'ROL 1';
 
                           let totServ = 0;

@@ -4,12 +4,46 @@ import { getCuadranteById, getServiciosByCuadranteId, getCuadrantes } from './cu
 import { getPersonas } from './personasService';
 import { getPatrullas } from './patrullaService';
 import { getDiaEspecialConfig } from './diasEspecialesService';
-import { getRolUG, getApellidoUG, NOMBRE_GRUPO_UG } from '../utils/ugNomenclatura';
+import { getRolUG, NOMBRE_GRUPO_UG } from '../utils/ugNomenclatura';
 import { getEstadoPersonaEnServicio, MESES_CICLO } from './excelCuadranteExport';
 import { Patrulla } from '../types/patrullaTypes';
 import { getEstadoEnDiaUS, calcularMetricasPersonaUS } from './excelUSCuadranteExport';
 import { clasificarDiaUS } from './cuadranteUSCalendarHelper';
 import { getFestivoInfoUS } from './festivosUSService';
+import { CuadranteExportPrivacyOptions } from '../utils/cuadrantePrivacyMask';
+import { maskDisplayName } from '../utils/nameMask';
+import { getCuadranteDisplayAlias, getPersonaUnit } from '../utils/cuadranteDisplayHelper';
+import { getNeutralTemporaryAlias } from '../utils/aliasHelper';
+
+/**
+ * Resuelve la etiqueta visible de una persona en un documento exportado/diligencia.
+ * 2026-12: alias aprobado íntegro para todos los roles; sin alias ⇒ prefijo 3 + '*'
+ * para ordinario (fail-closed) o el dato disponible almacenado para admin.
+ */
+const resolveVisibleName = (
+  personasById: Map<string, Persona>,
+  rawName?: string | null,
+  personaId?: string | null,
+  privacyOptions?: CuadranteExportPrivacyOptions,
+  unitHint: 'GUARDIA' | 'US' = 'GUARDIA'
+): string => {
+  const isAdminView = privacyOptions?.isAdmin === true;
+  const persona = personaId ? personasById.get(personaId) : undefined;
+  if (persona) {
+    return getCuadranteDisplayAlias(persona, getPersonaUnit(persona), {
+      isAdmin: isAdminView,
+    });
+  }
+  const stored = typeof rawName === 'string' ? rawName.trim() : '';
+  if (isAdminView) {
+    return stored || 'Persona';
+  }
+  if (!stored) {
+    return getNeutralTemporaryAlias(unitHint);
+  }
+  // Sin ficha verificable, el texto histórico puede ser un nombre real: fail-closed.
+  return maskDisplayName(stored);
+};
 
 const BORDER_THIN_GRAY: Partial<ExcelJS.Borders> = {
   top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
@@ -127,7 +161,8 @@ function generarHojaCuadranteUSParaDocumento(
   servicios: any[],
   personas: Persona[],
   documento: DocumentoCambioFirmado,
-  mesInfo: any
+  mesInfo: any,
+  privacyOptions?: CuadranteExportPrivacyOptions
 ) {
   let personalUS = personas.filter(
     (p) => p.tipoServicio === 'US' || p.grupo === 'US_SEGURIDAD' || p.id === documento.personaA?.id || p.id === documento.personaB?.id
@@ -285,7 +320,9 @@ function generarHojaCuadranteUSParaDocumento(
     cNum.border = BORDER_THIN_GRAY;
 
     const cNom = wsCuadrante.getCell(filaActual, 2);
-    cNom.value = p.nombre;
+    cNom.value = getCuadranteDisplayAlias(p, 'US', {
+      isAdmin: privacyOptions?.isAdmin === true,
+    });
     cNom.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
     cNom.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
     cNom.border = BORDER_THIN_GRAY;
@@ -379,6 +416,7 @@ export const generarDocumentoCambioExcelData = async (
     cuadranteProp?: CuadranteMaestro;
     serviciosProp?: ServicioDia[];
     personasProp?: Persona[];
+    privacyOptions?: CuadranteExportPrivacyOptions;
   }
 ): Promise<{
   success: boolean;
@@ -412,6 +450,18 @@ export const generarDocumentoCambioExcelData = async (
     if (!personas || personas.length === 0) {
       personas = await getPersonas();
     }
+
+    const personasById = new Map<string, Persona>((personas || []).map((p) => [p.id, p]));
+    const unitHintForDoc: 'GUARDIA' | 'US' =
+      (cuadrante as any).tipoServicio === 'US' ||
+      (documento as any).tipoServicio === 'US' ||
+      (cuadrante as any).configuracionUS !== undefined ||
+      Boolean((servicios[0] as any)?.diurno !== undefined) ||
+      Boolean((cuadrante as any).id?.includes('-us-'))
+        ? 'US'
+        : 'GUARDIA';
+    const resolveDocName = (rawName?: string | null, personaId?: string | null): string =>
+      resolveVisibleName(personasById, rawName, personaId, opciones?.privacyOptions, unitHintForDoc);
 
     const isUS =
       (cuadrante as any).tipoServicio === 'US' ||
@@ -512,7 +562,7 @@ export const generarDocumentoCambioExcelData = async (
     const datosGenerales = [
       { campo: 'Número / Ref. Expediente', val1: documento.id, val2: `CSV: ${documento.codigoVerificacion}` },
       { campo: 'Tipo de Modificación', val1: documento.tipoCambio === 'IMAGINARIA' ? 'Cambio de Imaginaria' : 'Permuta de Guardia 24 Horas', val2: `Ciclo: ${cuadrante.nombre}` },
-      { campo: 'Fecha y Hora Solicitud', val1: formatearFechaHoraEspanol(documento.personaA.fechaFirma), val2: `Emitido por: ${documento.personaA.nombre}` },
+      { campo: 'Fecha y Hora Solicitud', val1: formatearFechaHoraEspanol(documento.personaA.fechaFirma), val2: `Emitido por: ${resolveDocName(documento.personaA.nombre, documento.personaA.id)}` },
       { campo: 'Fecha y Hora Autorización', val1: formatearFechaHoraEspanol(documento.autorizacionAdmin.fechaAutorizacion), val2: `Autorizado por: ${documento.autorizacionAdmin.adminNombre}` },
       { campo: 'Estado Administrativo', val1: 'AUTORIZADO', val2: 'Ratificado en Cuadrante Mensual' },
     ];
@@ -594,8 +644,8 @@ export const generarDocumentoCambioExcelData = async (
     const filasInterv = [
       {
         concepto: 'Apellidos y Nombre',
-        sol: documento.personaA.nombre,
-        dest: documento.personaB.nombre,
+        sol: resolveDocName(documento.personaA.nombre, documento.personaA.id),
+        dest: resolveDocName(documento.personaB.nombre, documento.personaB.id),
         obs: 'Personal Activo U.G.',
       },
       {
@@ -675,10 +725,10 @@ export const generarDocumentoCambioExcelData = async (
     const cellExplicacion = wsCambio.getCell(`B${currRow}`);
     const explicacionTexto = 
 `• SITUACIÓN ANTERIOR:
-  ${documento.personaA.nombre} tenía asignado el servicio el día ${formatearFechaEspanol(documento.fechaServicioA)}.
+  ${resolveDocName(documento.personaA.nombre, documento.personaA.id)} tenía asignado el servicio el día ${formatearFechaEspanol(documento.fechaServicioA)}.
 
 • MODIFICACIÓN AUTORIZADA:
-  El servicio ha sido modificado y pasa a quedar asignado a ${documento.personaB.nombre}.${documento.fechaServicioB ? `\n  Asimismo, la guardia del día ${formatearFechaEspanol(documento.fechaServicioB)} pasa a quedar asignada a ${documento.personaA.nombre}.` : ''}
+  El servicio ha sido modificado y pasa a quedar asignado a ${resolveDocName(documento.personaB.nombre, documento.personaB.id)}.${documento.fechaServicioB ? `\n  Asimismo, la guardia del día ${formatearFechaEspanol(documento.fechaServicioB)} pasa a quedar asignada a ${resolveDocName(documento.personaA.nombre, documento.personaA.id)}.` : ''}
 
 • IMPACTO EN CUADRANTE:
   El cuadrante mensual reflejado en la Hoja 2 de este archivo contiene la distribución completa resultante en vigor tras la aplicación de esta modificación.`;
@@ -706,13 +756,13 @@ export const generarDocumentoCambioExcelData = async (
     const firmas = [
       {
         rol: 'Firma Solicitante',
-        nombre: documento.personaA.nombre,
+        nombre: resolveDocName(documento.personaA.nombre, documento.personaA.id),
         fecha: formatearFechaHoraEspanol(documento.personaA.fechaFirma),
         hash: documento.personaA.firma || 'FIRMA_ELECTRONICA_REGISTRADA',
       },
       {
         rol: 'Firma Compañero (Conformidad)',
-        nombre: documento.personaB.nombre,
+        nombre: resolveDocName(documento.personaB.nombre, documento.personaB.id),
         fecha: formatearFechaHoraEspanol(documento.personaB.fechaFirma),
         hash: documento.personaB.firma || 'FIRMA_ELECTRONICA_REGISTRADA',
       },
@@ -792,7 +842,15 @@ export const generarDocumentoCambioExcelData = async (
 
     if (isUS) {
       // HOJA 2 PARA U.S.
-      generarHojaCuadranteUSParaDocumento(wsCuadrante, cuadrante, servicios, personas, documento, mesInfo);
+      generarHojaCuadranteUSParaDocumento(
+        wsCuadrante,
+        cuadrante,
+        servicios,
+        personas,
+        documento,
+        mesInfo,
+        opciones?.privacyOptions
+      );
     } else {
       // HOJA 2 PARA UNIDAD DE GESTIÓN (UG) — PRESERVADA ÍNTEGRAMENTE
       // Ancho de columnas para cuadrante: Nº, ROL, APELLIDOS + días + 5 totales
@@ -855,7 +913,7 @@ export const generarDocumentoCambioExcelData = async (
     const rowSub = wsCuadrante.getRow(2);
     rowSub.height = 18;
     const cellSub = wsCuadrante.getCell(2, 1);
-    cellSub.value = `Ciclo: ${cuadrante.nombre} | Versión vigente tras autorización de cambio | Solicitante: ${documento.personaA.nombre} ➔ Asume: ${documento.personaB.nombre} (Fecha: ${formatearFechaEspanol(documento.fechaServicioA)})`;
+    cellSub.value = `Ciclo: ${cuadrante.nombre} | Versión vigente tras autorización de cambio | Solicitante: ${resolveDocName(documento.personaA.nombre, documento.personaA.id)} ➔ Asume: ${resolveDocName(documento.personaB.nombre, documento.personaB.id)} (Fecha: ${formatearFechaEspanol(documento.fechaServicioA)})`;
     cellSub.font = { name: 'Calibri', size: 9, italic: true, color: { argb: 'FFE2E8F0' } };
     cellSub.alignment = { vertical: 'middle', horizontal: 'center' };
     cellSub.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
@@ -1010,7 +1068,9 @@ export const generarDocumentoCambioExcelData = async (
       row.height = 19;
 
       const rolTexto = getRolUG(persona.empleo);
-      const apellidoTexto = getApellidoUG(persona);
+      const apellidoTexto = getCuadranteDisplayAlias(persona, unitHintForDoc, {
+        isAdmin: opciones?.privacyOptions?.isAdmin === true,
+      });
       const isRol1 = persona.empleo === 'ROL 1';
 
       // Nº
@@ -1234,7 +1294,9 @@ export const generarDocumentoCambioExcelData = async (
     const filaNotaCambio = filaLeyenda + 1;
     wsCuadrante.mergeCells(filaNotaCambio, 1, filaNotaCambio, totalCols);
     const cellNotaCambio = wsCuadrante.getCell(filaNotaCambio, 1);
-    cellNotaCambio.value = `★ NOTA: Este cuadrante refleja la situación vigente tras autorizar el cambio Ref. ${documento.codigoVerificacion} (${documento.personaA.nombre} ➔ ${documento.personaB.nombre}, ${formatearFechaEspanol(documento.fechaServicioA)}). Personal puede utilizar este Excel como sustitución inmediata del cuadrante anterior.`;
+    const labelPersonaA = resolveDocName(documento.personaA.nombre, documento.personaA.id);
+    const labelPersonaB = resolveDocName(documento.personaB.nombre, documento.personaB.id);
+    cellNotaCambio.value = `★ NOTA: Este cuadrante refleja la situación vigente tras autorizar el cambio Ref. ${documento.codigoVerificacion} (${labelPersonaA} ➔ ${labelPersonaB}, ${formatearFechaEspanol(documento.fechaServicioA)}). Personal puede utilizar este Excel como sustitución inmediata del cuadrante anterior.`;
     cellNotaCambio.font = { name: 'Calibri', size: 8, bold: true, color: { argb: 'FF92400E' } };
     cellNotaCambio.alignment = { vertical: 'middle', horizontal: 'center' };
     cellNotaCambio.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF3C7' } };
@@ -1295,6 +1357,7 @@ export const generarYDescargarDocumentoCambioExcel = async (
     cuadranteProp?: CuadranteMaestro;
     serviciosProp?: ServicioDia[];
     personasProp?: Persona[];
+    privacyOptions?: CuadranteExportPrivacyOptions;
   }
 ): Promise<{ success: boolean; message: string; filename?: string }> => {
   const res = await generarDocumentoCambioExcelData(documento, opciones);

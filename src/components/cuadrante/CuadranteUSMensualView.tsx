@@ -4,6 +4,7 @@ import { Persona, CuadranteMaestro } from '../../types';
 import { calcularMetricasCuadranteUS } from '../../services/cuadranteUSMetricsService';
 import { clasificarDiaUS } from '../../services/cuadranteUSCalendarHelper';
 import { getApprovedAliasUS } from '../../utils/aliasHelper';
+import { buildUnitRosterForMonthlyCuadranteUS } from '../../utils/cuadranteDisplayHelper';
 import {
   Calendar,
   Search,
@@ -22,6 +23,8 @@ import {
   Loader2,
 } from 'lucide-react';
 import { descargarCuadranteUSExcel } from '../../services/excelUSCuadranteExport';
+import { useAuth } from '../../firebase/context';
+import { buildCuadranteExportPrivacyOptions } from '../../utils/cuadrantePrivacyMask';
 
 interface CuadranteUSMensualViewProps {
   cuadrante: CuadranteMaestro;
@@ -42,6 +45,10 @@ export const CuadranteUSMensualView: FC<CuadranteUSMensualViewProps> = ({
   isAdmin,
   onEditDia,
 }) => {
+  const { isAdmin: authIsAdmin, currentPersona } = useAuth();
+  const effectiveIsAdminForExport = Boolean(isAdmin && authIsAdmin);
+  const effectivePersonaIdForExport = currentPersonaId ?? currentPersona?.id ?? null;
+
   const [searchTerm, setSearchTerm] = useState('');
   const [filterTipo, setFilterTipo] = useState<'TODOS' | 'DIURNO' | 'NOCTURNO' | 'AUSENCIAS'>('TODOS');
   const [selectedPersonaId, setSelectedPersonaId] = useState<string | null>(null);
@@ -88,29 +95,26 @@ export const CuadranteUSMensualView: FC<CuadranteUSMensualViewProps> = ({
     return serviciosUS.filter((s) => s.fecha.startsWith(selectedMesKey));
   }, [serviciosUS, selectedMesKey]);
 
-  // Filtrar personas US estrictamente y ordenar según el orden de rotación (orden del archivo Excel)
+  // Filtrar personas US estrictamente (incluyendo todo ID con servicio asignado en el cuadrante)
+  // y ordenar según el orden de rotación y alias aprobado
   const personasFiltradas = useMemo(() => {
-    return personasUS
-      .filter((p) => (p.tipoServicio || (p.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA')) === 'US')
-      .filter((p) => {
-        const q = searchTerm.toLowerCase();
-        const visible = getApprovedAliasUS(p).toLowerCase();
-        return visible.includes(q);
-      })
-      .sort((a, b) => {
-        const ordA = a.ordenRotacion !== undefined && a.ordenRotacion !== null ? a.ordenRotacion : 9999;
-        const ordB = b.ordenRotacion !== undefined && b.ordenRotacion !== null ? b.ordenRotacion : 9999;
-        if (ordA !== ordB) return ordA - ordB;
-        return getApprovedAliasUS(a).localeCompare(getApprovedAliasUS(b));
-      });
-  }, [personasUS, searchTerm]);
+    return buildUnitRosterForMonthlyCuadranteUS(personasUS, serviciosUS, {
+      busqueda: searchTerm,
+      isAdmin,
+    });
+  }, [personasUS, serviciosUS, searchTerm, isAdmin]);
 
-  // Mapa rápido de nombres para resolución
+  // Mapa rápido de personal U.S. para resolución
   const personasMap = useMemo(() => {
     const map = new Map<string, Persona>();
-    personasUS.forEach((p) => map.set(p.id, p));
+    personasFiltradas.forEach((p) => map.set(p.id, p));
+    personasUS.forEach((p) => {
+      if ((p.tipoServicio || (p.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA')) === 'US') {
+        map.set(p.id, p);
+      }
+    });
     return map;
-  }, [personasUS]);
+  }, [personasUS, personasFiltradas]);
 
   // Obtener estado/código de cada persona en cada día
   const getEstadoEnDia = (servicio: ServicioDiaUS, personaId: string): {
@@ -382,11 +386,17 @@ export const CuadranteUSMensualView: FC<CuadranteUSMensualViewProps> = ({
     if (isExportingExcel) return;
     try {
       setIsExportingExcel(true);
+      const privacyOptions = buildCuadranteExportPrivacyOptions({
+        isAdmin: effectiveIsAdminForExport,
+        viewerPersonaId: effectivePersonaIdForExport,
+        viewerAliases: [currentPersona?.alias, currentPersona?.nombre],
+      });
       await descargarCuadranteUSExcel(
         cuadrante,
         serviciosUS,
         personasUS,
-        selectedMesKey
+        selectedMesKey,
+        privacyOptions
       );
     } catch (err) {
       console.error('Error al exportar Excel de U.S.:', err);
@@ -653,25 +663,35 @@ export const CuadranteUSMensualView: FC<CuadranteUSMensualViewProps> = ({
               {personasFiltradas.map((p, idx) => {
                 const met = getMetricasPersona(p);
                 const isSelected = selectedPersonaId === p.id;
+                const esUsuarioActual = Boolean(currentPersonaId && p.id === currentPersonaId);
 
                 return (
                   <tr
                     key={p.id}
                     className={`transition-colors ${
-                      isSelected
+                      esUsuarioActual
+                        ? 'bg-blue-50/70 dark:bg-blue-950/35 font-semibold'
+                        : isSelected
                         ? 'bg-blue-50/70 dark:bg-blue-950/40 font-semibold'
                         : idx % 2 === 0
                         ? 'bg-white dark:bg-slate-900'
                         : 'bg-slate-50/50 dark:bg-slate-800/30'
                     } hover:bg-blue-50/40 dark:hover:bg-blue-950/20`}
                   >
-                    {/* Nombre y Rol (Columna fija a la izquierda) */}
+                    {/* Alias aprobado y Rol (Columna fija a la izquierda) */}
                     <td
                       onClick={() => setSelectedPersonaId(isSelected ? null : p.id)}
                       className="sticky left-0 z-10 bg-inherit p-2.5 text-xs font-semibold text-slate-800 dark:text-slate-100 border-r border-slate-200 dark:border-slate-800 flex items-center justify-between gap-1.5 cursor-pointer shadow-xs"
                     >
                       <div className="truncate">
-                        <span className="font-bold block truncate">{getApprovedAliasUS(p)}</span>
+                        <div className="flex items-center gap-1 truncate">
+                          <span className="font-bold truncate">{getApprovedAliasUS(p, { isAdmin })}</span>
+                          {esUsuarioActual && (
+                            <span className="rounded bg-blue-600 px-1 py-0.2 text-[9px] font-black text-white shrink-0">
+                              TÚ
+                            </span>
+                          )}
+                        </div>
                         <span className="text-[10px] text-slate-400 font-mono">
                           {p.empleo} • #{p.ordenRotacion || idx + 1}
                         </span>
@@ -684,7 +704,7 @@ export const CuadranteUSMensualView: FC<CuadranteUSMensualViewProps> = ({
                       return (
                         <td
                           key={s.fecha}
-                          title={`${getApprovedAliasUS(p)}: ${est.tooltip}${isAdmin && onEditDia ? ' (Haz clic para editar este día)' : ''}`}
+                          title={`${getApprovedAliasUS(p, { isAdmin })}: ${est.tooltip}${isAdmin && onEditDia ? ' (Haz clic para editar este día)' : ''}`}
                           onClick={() => {
                             if (isAdmin && onEditDia) onEditDia(s);
                           }}

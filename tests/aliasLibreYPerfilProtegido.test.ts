@@ -115,6 +115,7 @@ async function run() {
         username: 'userugalias',
         email: 'ug.alias@example.invalid',
         nombre: 'MARTINEZ',
+        alias: 'MARTINEZ',
         telefono: '600111222',
         rol: 'USUARIO',
         tipoServicio: 'GUARDIA',
@@ -134,6 +135,7 @@ async function run() {
         username: 'userusalias',
         email: 'us.alias@example.invalid',
         nombre: 'FERNANDEZ',
+        alias: 'FERNANDEZ',
         telefono: '600333444',
         rol: 'USUARIO',
         tipoServicio: 'US',
@@ -170,6 +172,7 @@ async function run() {
       {
         id: 'pers-ug-alias-1',
         nombre: 'MARTINEZ',
+        alias: 'MARTINEZ',
         empleo: 'ROL 2',
         grupo: 'U.G.',
         tipoServicio: 'GUARDIA',
@@ -181,6 +184,7 @@ async function run() {
       {
         id: 'pers-us-alias-1',
         nombre: 'FERNANDEZ',
+        alias: 'FERNANDEZ',
         empleo: 'ROL 2',
         grupo: 'US_SEGURIDAD',
         tipoServicio: 'US',

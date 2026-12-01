@@ -107,6 +107,21 @@ export class ZeroIamRulesTransitionPendingError extends Error {
   }
 }
 
+export class ZeroIamAuthLinkInvalidError extends Error {
+  readonly code = 'AUTH_LINK_INVALID';
+  readonly httpStatus = 403;
+  readonly reason: string;
+
+  constructor(
+    reason: string,
+    message = 'La vinculación técnica de tu cuenta presenta un formato inconsistente. Contacta con los administradores.'
+  ) {
+    super(message);
+    this.name = 'ZeroIamAuthLinkInvalidError';
+    this.reason = reason;
+  }
+}
+
 function hashKeyShort(key: string): string {
   return crypto.createHash('sha256').update(key, 'utf8').digest('hex').slice(0, 40);
 }
@@ -141,14 +156,28 @@ function perteneceSolicitudAUnidad(data: Record<string, any>, unidad: 'GUARDIA' 
   return unidad === 'US' ? esUS : !esUS;
 }
 
-export function buildDirectorioOperativoDoc(persona: Persona): Record<string, any> {
+export function buildDirectorioOperativoDoc(
+  persona: Persona,
+  fallbackApprovedAlias?: string | null
+): Record<string, any> {
   const unit: 'GUARDIA' | 'US' =
     persona.tipoServicio === 'US' || persona.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA';
-  const approvedAlias =
+  const personaAlias =
     typeof persona.alias === 'string' && persona.alias.trim().length > 0
       ? persona.alias.trim()
       : '';
-  const visible = getApprovedVisibleAlias(persona, unit);
+  const accountAlias =
+    !personaAlias &&
+    typeof fallbackApprovedAlias === 'string' &&
+    fallbackApprovedAlias.trim().length > 0
+      ? fallbackApprovedAlias.trim()
+      : '';
+  const approvedAlias = personaAlias || accountAlias;
+  const visible = getApprovedVisibleAlias(
+    approvedAlias ? { alias: approvedAlias } : persona,
+    unit
+  );
+  const isLogicallyDeleted = Boolean((persona as any).eliminadoLogico);
   return {
     id: persona.id,
     ...(approvedAlias ? { alias: approvedAlias } : {}),
@@ -157,11 +186,37 @@ export function buildDirectorioOperativoDoc(persona: Persona): Record<string, an
     empleo: persona.empleo,
     grupo: persona.grupo,
     tipoServicio: unit,
-    activo: persona.activo !== false,
+    activo: !isLogicallyDeleted && persona.activo !== false,
     ...(persona.ordenRotacion !== undefined ? { ordenRotacion: persona.ordenRotacion } : {}),
     ...(persona.cicloId ? { cicloId: persona.cicloId } : {}),
     actualizadoEn: new Date().toISOString(),
   };
+}
+
+function areProjectionDocsSemanticallyEqual(
+  existing: Record<string, any> | undefined,
+  next: Record<string, any>
+): boolean {
+  if (!existing) return false;
+  const omitTs = (doc: Record<string, any>) => {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(doc)) {
+      if (k === 'actualizadoEn' || v === undefined) continue;
+      out[k] = v;
+    }
+    return out;
+  };
+  const a = omitTs(existing);
+  const b = omitTs(next);
+  const keysA = Object.keys(a).sort();
+  const keysB = Object.keys(b).sort();
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i++) {
+    const key = keysA[i];
+    if (key !== keysB[i]) return false;
+    if (JSON.stringify(a[key]) !== JSON.stringify(b[key])) return false;
+  }
+  return true;
 }
 
 export function buildAusenciaUSCupoDoc(ausencia: Record<string, any>): Record<string, any> {
@@ -220,12 +275,12 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
   const resolveAccountUidForFirebaseUid = async (
     firebaseUid: string,
     idToken: string
-  ): Promise<string> => {
+  ): Promise<{ targetUid: string; viaAuthLink: boolean }> => {
     // 1. Comprobar cuenta directa /cuentas/{firebaseUid}
     try {
       const direct = await rest.getDocument(`cuentas/${firebaseUid}`, idToken);
       if (direct.exists) {
-        return firebaseUid;
+        return { targetUid: firebaseUid, viaAuthLink: false };
       }
     } catch (err: any) {
       if (!(err instanceof FirestoreRestError && err.status === 403)) {
@@ -236,10 +291,32 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
     // 2. Comprobar vínculo administrativo de cuenta heredada /auth_links/{firebaseUid}
     try {
       const link = await rest.getDocument(`auth_links/${firebaseUid}`, idToken);
-      if (link.exists && typeof link.data?.cuentaUid === 'string' && link.data.cuentaUid.trim()) {
-        return link.data.cuentaUid.trim();
+      if (link.exists) {
+        if (link.data?.activo === false) {
+          throw new ZeroIamAuthLinkInvalidError(
+            'AUTH_LINK_DISABLED',
+            'Tu vinculación de acceso se encuentra desactivada. Contacta con los administradores.'
+          );
+        }
+        const rawCuentaUid = link.data?.cuentaUid;
+        if (typeof rawCuentaUid !== 'string' || !rawCuentaUid.trim()) {
+          throw new ZeroIamAuthLinkInvalidError(
+            'MISSING_CUENTA_UID',
+            'El documento de vinculación auth_links no contiene un campo cuentaUid válido. Contacta con los administradores.'
+          );
+        }
+        if (rawCuentaUid !== rawCuentaUid.trim()) {
+          throw new ZeroIamAuthLinkInvalidError(
+            'WHITESPACE_CUENTA_UID',
+            'El campo cuentaUid de auth_links contiene espacios sobrantes incompatibles con las reglas de acceso. Contacta con los administradores.'
+          );
+        }
+        return { targetUid: rawCuentaUid, viaAuthLink: true };
       }
     } catch (err: any) {
+      if (err instanceof ZeroIamAuthLinkInvalidError) {
+        throw err;
+      }
       // Bajo las reglas Zero-IAM, todo usuario autenticado tiene permiso `allow get`
       // sobre su propio /auth_links/{request.auth.uid} (404 si no existe, nunca 403).
       // Un 403 aquí indica de forma determinista que las reglas Zero-IAM todavía no están
@@ -250,7 +327,7 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
       throw err;
     }
 
-    return firebaseUid;
+    return { targetUid: firebaseUid, viaAuthLink: false };
   };
 
   const readBackupPayloadWithIntegrity = async (
@@ -279,8 +356,22 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
 
     async resolveAuthenticatedAccountByFirebaseUid(firebaseUid: string) {
       const ctx = requireAuthCtx();
-      const targetUid = await resolveAccountUidForFirebaseUid(firebaseUid, ctx.firebaseIdToken);
-      const doc = await rest.getDocument(`cuentas/${targetUid}`, ctx.firebaseIdToken);
+      const { targetUid, viaAuthLink } = await resolveAccountUidForFirebaseUid(
+        firebaseUid,
+        ctx.firebaseIdToken
+      );
+      let doc;
+      try {
+        doc = await rest.getDocument(`cuentas/${targetUid}`, ctx.firebaseIdToken);
+      } catch (err: any) {
+        if (viaAuthLink && err instanceof FirestoreRestError && err.status === 403) {
+          throw new ZeroIamAuthLinkInvalidError(
+            'LINKED_ACCOUNT_PERMISSION_DENIED',
+            'El vínculo auth_links apunta a una cuenta que no pudo leerse bajo las reglas de acceso. Contacta con los administradores.'
+          );
+        }
+        throw err;
+      }
       if (!doc.exists) return null;
       const account: StoredAccountRecord = {
         ...(doc.data as StoredAccountRecord),
@@ -433,7 +524,9 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
       const clean = identifier.trim().toLowerCase();
       // Solo ADMIN puede listar /cuentas; para usuario normal solo resuelve su propia cuenta
       if (ctx.rol !== 'ADMIN') {
-        const ownUid = ctx.cuentaUid || (await resolveAccountUidForFirebaseUid(ctx.firebaseUid, ctx.firebaseIdToken));
+        const ownUid =
+          ctx.cuentaUid ||
+          (await resolveAccountUidForFirebaseUid(ctx.firebaseUid, ctx.firebaseIdToken)).targetUid;
         const own = await rest.getDocument(`cuentas/${ownUid}`, ctx.firebaseIdToken);
         if (!own.exists) return null;
         const data = own.data as StoredAccountRecord;
@@ -510,16 +603,23 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
         idToken: ctx.firebaseIdToken,
       });
 
-      const list: Persona[] = dirDocs.map((d) => {
+      const listById = new Map<string, Persona>();
+      for (const d of dirDocs) {
         const data = d.data;
-        const unit: 'GUARDIA' | 'US' = data.tipoServicio === 'US' ? 'US' : 'GUARDIA';
+        const unit: 'GUARDIA' | 'US' =
+          data.tipoServicio === 'US' || data.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA';
+        if (unit !== ownUnit) continue;
+        const id = String(data.id || d.id);
         const approvedAlias =
           typeof data.alias === 'string' && data.alias.trim().length > 0
             ? data.alias.trim()
             : undefined;
-        const visible = String(data.aliasVisible || data.nombre || approvedAlias || '');
-        return {
-          id: String(data.id || d.id),
+        const visible = getApprovedVisibleAlias(
+          approvedAlias ? { alias: approvedAlias } : undefined,
+          unit
+        );
+        listById.set(id, {
+          id,
           ...(approvedAlias ? { alias: approvedAlias } : {}),
           nombre: visible,
           empleo: data.empleo === 'ROL 1' ? 'ROL 1' : 'ROL 2',
@@ -532,20 +632,62 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
           notas: '',
           fechaCreacion: '',
           fechaActualizacion: '',
-        };
-      });
+        });
+      }
 
-      // Combinar saldos propios desde /personas/{ownPersonaId} (permitido por firestore.rules)
+      // Combinar saldos propios y alias aprobado propio desde /personas/{ownPersonaId}
+      // (y, si faltase en personas, comprobar únicamente el campo aprobado `alias` de /cuentas/{uid};
+      // nunca leer /personas de terceros ni recurrir a nombres históricos).
       if (ctx.personaId) {
         try {
           const ownSnap = await rest.getDocument(`personas/${ctx.personaId}`, ctx.firebaseIdToken);
           if (ownSnap.exists) {
             const ownPersona = { id: ownSnap.id, ...(ownSnap.data as Omit<Persona, 'id'>) };
-            const idx = list.findIndex((p) => p.id === ownPersona.id);
-            if (idx >= 0) {
-              list[idx] = { ...list[idx], ...ownPersona };
-            } else {
-              list.push(ownPersona);
+            const ownPersonaUnit: 'GUARDIA' | 'US' =
+              ownPersona.tipoServicio === 'US' || ownPersona.grupo === 'US_SEGURIDAD'
+                ? 'US'
+                : 'GUARDIA';
+            if (ownPersonaUnit === ownUnit) {
+              const existing = listById.get(ownPersona.id);
+              const aliasFromPersona =
+                typeof ownPersona.alias === 'string' && ownPersona.alias.trim().length > 0
+                  ? ownPersona.alias.trim()
+                  : undefined;
+              const aliasFromDir =
+                existing && typeof existing.alias === 'string' && existing.alias.trim().length > 0
+                  ? existing.alias.trim()
+                  : undefined;
+              let resolvedOwnAlias = aliasFromPersona || aliasFromDir;
+
+              const targetCuentaUid = ctx.cuentaUid || ctx.firebaseUid;
+              if (!resolvedOwnAlias && targetCuentaUid) {
+                try {
+                  const ownAccSnap = await rest.getDocument(
+                    `cuentas/${targetCuentaUid}`,
+                    ctx.firebaseIdToken
+                  );
+                  if (ownAccSnap.exists) {
+                    const accAlias = ownAccSnap.data?.alias;
+                    if (typeof accAlias === 'string' && accAlias.trim().length > 0) {
+                      resolvedOwnAlias = accAlias.trim();
+                    }
+                  }
+                } catch {
+                  // Ignorar si no es necesario o no disponible
+                }
+              }
+
+              const mergedOwn: Persona = {
+                ...(existing || {}),
+                ...ownPersona,
+                id: ownPersona.id,
+                tipoServicio: ownUnit,
+                ...(resolvedOwnAlias ? { alias: resolvedOwnAlias } : { alias: undefined }),
+              };
+              if (!resolvedOwnAlias) {
+                delete (mergedOwn as any).alias;
+              }
+              listById.set(ownPersona.id, mergedOwn);
             }
           }
         } catch {
@@ -553,7 +695,7 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
         }
       }
 
-      return list;
+      return Array.from(listById.values());
     },
 
     async findPersonaByNameAndGroup(nombre: string, grupo: string) {
@@ -1862,33 +2004,74 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
       const ctx = requireAuthCtx();
       const idToken = ctx.firebaseIdToken;
 
-      const [personasDocs, ausenciasDocs, cuentasDocs, cuadrantesDocs] = await Promise.all([
+      const [
+        personasDocs,
+        ausenciasDocs,
+        cuentasDocs,
+        cuadrantesDocs,
+        existingDirDocs,
+        existingCuposDocs,
+      ] = await Promise.all([
         rest.listCollection('personas', idToken),
         rest.listCollection('ausencias_us', idToken),
         rest.listCollection('cuentas', idToken),
         rest.listCollection('cuadrantes', idToken),
+        rest.listCollection('directorio_operativo', idToken).catch(() => []),
+        rest.listCollection('ausencias_us_cupos', idToken).catch(() => []),
       ]);
+
+      const existingDirById = new Map<string, Record<string, any>>();
+      for (const d of existingDirDocs) {
+        existingDirById.set(d.id, d.data);
+      }
+      const existingCuposById = new Map<string, Record<string, any>>();
+      for (const c of existingCuposDocs) {
+        existingCuposById.set(c.id, c.data);
+      }
+
+      // Mapa de solo lectura de alias aprobados en /cuentas (exclusivamente `alias`, nunca `nombre`)
+      // para proyectar correctamente en /directorio_operativo sin alterar /personas ni /cuentas.
+      const approvedAliasByPersonaId = new Map<string, string>();
+      for (const c of cuentasDocs) {
+        const pid = typeof c.data?.personaId === 'string' ? c.data.personaId.trim() : '';
+        const accAlias = typeof c.data?.alias === 'string' ? c.data.alias.trim() : '';
+        if (pid && accAlias && !approvedAliasByPersonaId.has(pid)) {
+          approvedAliasByPersonaId.set(pid, accAlias);
+        }
+      }
 
       const personaUnitById = new Map<string, 'GUARDIA' | 'US'>();
       const ops: FirestoreRestWriteOp[] = [];
+      let directorioActualizadosCount = 0;
+
       for (const p of personasDocs) {
         const persona: Persona = { id: p.id, ...(p.data as Omit<Persona, 'id'>) };
         const pUnit: 'GUARDIA' | 'US' =
           persona.tipoServicio === 'US' || persona.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA';
         personaUnitById.set(persona.id, pUnit);
-        ops.push({
-          type: 'set',
-          docPath: `directorio_operativo/${persona.id}`,
-          data: buildDirectorioOperativoDoc(persona),
-        });
+        const projected = buildDirectorioOperativoDoc(
+          persona,
+          approvedAliasByPersonaId.get(persona.id)
+        );
+        if (!areProjectionDocsSemanticallyEqual(existingDirById.get(persona.id), projected)) {
+          ops.push({
+            type: 'set',
+            docPath: `directorio_operativo/${persona.id}`,
+            data: projected,
+          });
+          directorioActualizadosCount += 1;
+        }
       }
 
       for (const a of ausenciasDocs) {
-        ops.push({
-          type: 'set',
-          docPath: `ausencias_us_cupos/${a.id}`,
-          data: buildAusenciaUSCupoDoc({ id: a.id, ...a.data }),
-        });
+        const projectedCupo = buildAusenciaUSCupoDoc({ id: a.id, ...a.data });
+        if (!areProjectionDocsSemanticallyEqual(existingCuposById.get(a.id), projectedCupo)) {
+          ops.push({
+            type: 'set',
+            docPath: `ausencias_us_cupos/${a.id}`,
+            data: projectedCupo,
+          });
+        }
       }
 
       // Normalización no destructiva (merge) de cuentas heredadas de origin/main sin `tipoServicio`
@@ -1933,6 +2116,7 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
 
       return {
         directorioCount: personasDocs.length,
+        directorioActualizadosCount,
         ausenciasCuposCount: ausenciasDocs.length,
         cuentasNormalizadasCount,
         cuadrantesNormalizadosCount,

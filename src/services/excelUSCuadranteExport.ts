@@ -5,7 +5,8 @@ import { VisualExcelSheet, VisualExcelCell, extraerDatosVisualesDesdeExcelJSWork
 import { calcularMetricasCuadranteUS } from './cuadranteUSMetricsService';
 import { clasificarDiaUS } from './cuadranteUSCalendarHelper';
 import { getFestivoInfoUS } from './festivosUSService';
-import { getApprovedAliasUS } from '../utils/aliasHelper';
+import { CuadranteExportPrivacyOptions } from '../utils/cuadrantePrivacyMask';
+import { getCuadranteDisplayAlias } from '../utils/cuadranteDisplayHelper';
 
 const BORDER_THIN_GRAY: Partial<ExcelJS.Borders> = {
   top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
@@ -287,7 +288,8 @@ export const generarWorkbookCuadranteUS = (
   cuadrante: CuadranteMaestro,
   serviciosUS: ServicioDiaUS[],
   personasUS: Persona[],
-  mesFiltro?: string
+  mesFiltro?: string,
+  privacyOptions?: CuadranteExportPrivacyOptions
 ): ExcelJS.Workbook => {
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'Portal U.G. / U.S.';
@@ -499,9 +501,11 @@ export const generarWorkbookCuadranteUS = (
       cNum.alignment = { vertical: 'middle', horizontal: 'center' };
       cNum.border = BORDER_THIN_GRAY;
 
-      // 2. Identificación visible (alias aprobado o texto neutro)
+      // 2. Identificación visible (alias aprobado o texto neutro, con enmascaramiento para no administradores)
       const cNom = ws.getCell(filaActual, 2);
-      cNom.value = getApprovedAliasUS(p);
+      cNom.value = getCuadranteDisplayAlias(p, 'US', {
+        isAdmin: privacyOptions?.isAdmin === true,
+      });
       cNom.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
       cNom.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
       cNom.border = BORDER_THIN_GRAY;
@@ -717,9 +721,16 @@ export const descargarCuadranteUSExcel = async (
   cuadrante: CuadranteMaestro,
   serviciosUS: ServicioDiaUS[],
   personasUS: Persona[],
-  mesFiltro?: string
+  mesFiltro?: string,
+  privacyOptions?: CuadranteExportPrivacyOptions
 ): Promise<void> => {
-  const workbook = generarWorkbookCuadranteUS(cuadrante, serviciosUS, personasUS, mesFiltro);
+  const workbook = generarWorkbookCuadranteUS(
+    cuadrante,
+    serviciosUS,
+    personasUS,
+    mesFiltro,
+    privacyOptions
+  );
   const buffer = await workbook.xlsx.writeBuffer();
 
   const blob = new Blob([buffer], {

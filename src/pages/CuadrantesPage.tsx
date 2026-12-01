@@ -32,6 +32,7 @@ import {
   descargarPlantillaExcelUS,
 } from '../services/excelService';
 import { generateInitialMockPersonas } from '../services/seedService';
+import { getCuadranteDisplayAlias, getPersonaUnit } from '../utils/cuadranteDisplayHelper';
 import { setMemoryPersonasCache, guardarPersonasMemoriaYLocal, getPersonas } from '../services/personasService';
 import { asegurarCuentasParaPersonas } from '../services/cuentasService';
 import { doc, writeBatch, collection, getDocs, setDoc } from 'firebase/firestore';
@@ -1441,7 +1442,7 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
                       <span className="w-5 h-5 rounded-md bg-blue-100 dark:bg-blue-950 text-blue-800 dark:text-blue-200 text-[10px] font-bold flex items-center justify-center font-mono">
                         {idx + 1}
                       </span>
-                      <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">{p.nombre}</span>
+                      <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">{getCuadranteDisplayAlias(p, getPersonaUnit(p), { isAdmin: true })}</span>
                     </div>
                     <span className="font-mono text-[10px] font-bold text-slate-500">
                       {p.empleo || 'USUARIO'}

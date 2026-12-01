@@ -11,6 +11,7 @@ import {
   assertProductionSecurityConfig,
   checkLoginLockoutPersistent,
   clearLoginAttemptsPersistent,
+  computeNextTokenValidAfterValue,
   computeSha256Utf8,
   generateHighEntropyTemporaryPassword,
   generateInvitationTokenPair,
@@ -21,7 +22,9 @@ import {
   hashPasswordScrypt,
   INVITE_DEFAULT_TTL_MS,
   isStrictProductionEnv,
+  isTokenBeforeValidAfter,
   isValidEmailAddress,
+  normalizeOriginUrl,
   recordFailedLoginAttemptPersistent,
   revokeSessionToken,
   sanitizeEmailHeaderValue,
@@ -61,6 +64,7 @@ import {
   hasLegacyTechnicalEmailFormat,
   isCanonicalTechnicalEmailForAccount,
   isExternalOrGoogleAuthSession,
+  isInternalTechnicalEmailForAccount,
   normalizeAccountUsername,
   resolveHistoricalAccountUsername,
 } from './src/utils/authIdentifierHelper.js';
@@ -91,7 +95,7 @@ import {
   findDisallowedProfileFields,
   getApprovedVisibleAlias,
   getNeutralTemporaryAlias,
-  resolveCurrentAlias,
+  resolveApprovedAlias,
   validateFreeAlias,
 } from './src/utils/aliasHelper.js';
 import {
@@ -212,7 +216,9 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
   const store = options.store || (await createDefaultServerStore());
   const isZeroIamMode = Boolean(store.isZeroIamMode);
-  const allowedOrigins = options.allowedOrigins ?? getAllowedCorsOrigins();
+  const allowedOrigins = (options.allowedOrigins ?? getAllowedCorsOrigins()).map((o) =>
+    normalizeOriginUrl(o)
+  );
 
   const persistAudit = (entry: Parameters<ServerDataStore['persistSecurityAudit']>[0]) =>
     store.persistSecurityAudit(entry);
@@ -281,13 +287,14 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     cors({
       origin: (origin, callback) => {
         if (!origin) return callback(null, true);
-        if (allowedOrigins.includes(origin)) {
+        const normalizedOrigin = normalizeOriginUrl(origin);
+        if (allowedOrigins.includes(normalizedOrigin)) {
           return callback(null, true);
         }
         if (
           !IS_PRODUCTION &&
           allowedOrigins.length === 0 &&
-          /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)
+          /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalizedOrigin)
         ) {
           return callback(null, true);
         }
@@ -688,6 +695,25 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
                     'Actualización de reglas de acceso de Firestore en curso. Reintenta en unos segundos.',
                 });
               }
+              if (resolveErr?.code === 'AUTH_LINK_INVALID') {
+                recordSecurityAudit(
+                  req,
+                  {
+                    event: 'AUTH_LINK_INVALIDO',
+                    actorUid: verified.uid,
+                    outcome: 'DENIED',
+                    detail: `Vínculo /auth_links inconsistente en login (${String(resolveErr?.reason || 'INVALID')}).`,
+                  },
+                  persistAudit
+                );
+                return res.status(403).json({
+                  success: false,
+                  code: 'AUTH_LINK_INVALID',
+                  error:
+                    resolveErr.message ||
+                    'La vinculación técnica de tu cuenta presenta un formato inconsistente. Contacta con los administradores.',
+                });
+              }
               throw resolveErr;
             }
             if (!account) {
@@ -736,9 +762,11 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             const revoked = await store.isSessionJtiRevoked(verified.tokenHash).catch(() => false);
             if (
               revoked ||
-              (typeof account.tokenValidAfter === 'number' &&
-                (verified.iat < account.tokenValidAfter ||
-                  verified.authTime < account.tokenValidAfter))
+              isTokenBeforeValidAfter({
+                iat: verified.iat,
+                authTime: verified.authTime,
+                tokenValidAfter: account.tokenValidAfter,
+              })
             ) {
               recordSecurityAudit(
                 req,
@@ -807,7 +835,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             const propuestaPendiente = await store
               .getPendingAliasProposalForUser(account.uid)
               .catch(() => null);
-            const aliasActual = resolveCurrentAlias(account, persona);
+            const aliasActual = resolveApprovedAlias(account, persona);
             const aliasVisible = aliasActual || getNeutralTemporaryAlias(tipoServicio);
 
             recordSecurityAudit(
@@ -1058,7 +1086,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       const persona = account.personaId ? await store.getPersonaById(account.personaId) : null;
       const ultimaDecisionAlias = await store.getLatestAliasDecision(account.uid);
       const propuestaPendiente = await store.getPendingAliasProposalForUser(account.uid);
-      const aliasActual = resolveCurrentAlias(account, persona);
+      const aliasActual = resolveApprovedAlias(account, persona);
       const aliasVisible = aliasActual || getNeutralTemporaryAlias(tipoServicio);
 
       return res.status(200).json({
@@ -1127,7 +1155,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       : null;
     const ultimaDecisionAlias = await store.getLatestAliasDecision(account.uid);
     const propuestaPendiente = await store.getPendingAliasProposalForUser(account.uid);
-    const aliasActual = resolveCurrentAlias(account, persona);
+    const aliasActual = resolveApprovedAlias(account, persona);
     const aliasVisible = aliasActual || getNeutralTemporaryAlias(tipoServicio);
 
     const isGoogleRecoverySession = isExternalOrGoogleAuthSession({
@@ -1327,7 +1355,10 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
             const nowIso = new Date().toISOString();
             const tokenAnchorSec = Math.min(req.authUser!.iat, authTimeSec);
-            const newValidAfterSec = Math.max(Number(account.tokenValidAfter || 0), tokenAnchorSec);
+            const newValidAfterSec = computeNextTokenValidAfterValue(
+              account.tokenValidAfter,
+              tokenAnchorSec
+            );
 
             await store.updateAccountFields(account.uid, {
               ultimoAcceso: nowIso,
@@ -1386,6 +1417,10 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
               });
             }
             const verifyEmail =
+              (req.authUser?.firebaseEmail &&
+              isInternalTechnicalEmailForAccount(req.authUser.firebaseEmail, account)
+                ? req.authUser.firebaseEmail.trim().toLowerCase()
+                : null) ||
               buildCanonicalTechnicalEmailForAccount(account) ||
               (account.email && account.email.includes('@') ? account.email : null) ||
               `${account.username || account.uid}@grupo.local`;
@@ -1429,8 +1464,8 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           }
 
           const nowIso = new Date().toISOString();
-          const newValidAfterSec = Math.max(
-            Number(account.tokenValidAfter || 0),
+          const newValidAfterSec = computeNextTokenValidAfterValue(
+            account.tokenValidAfter,
             Math.floor(Date.now() / 1000)
           );
           if (req.rawAuthToken && req.authUser) {
@@ -1858,39 +1893,56 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         }
 
         const ownPersonaId = req.authUser!.personaId || null;
-        const proyectadas = filtrada.map((p) => {
-          const pUnit: TipoServicio =
-            p.tipoServicio === 'US' || p.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA';
-          const approvedAlias =
-            typeof p.alias === 'string' && p.alias.trim().length > 0 ? p.alias.trim() : undefined;
-          const visibleLabel = getApprovedVisibleAlias(p, pUnit);
-          const isSelf = Boolean(ownPersonaId && p.id === ownPersonaId);
+        const ownAccount = ownPersonaId
+          ? await store.getAccountByUid(req.authUser!.uid).catch(() => null)
+          : null;
+        const ownAccountApprovedAlias = resolveApprovedAlias(ownAccount);
 
-          return {
-            id: p.id,
-            ...(approvedAlias ? { alias: approvedAlias } : {}),
-            nombre: visibleLabel,
-            empleo: p.empleo,
-            grupo: p.grupo,
-            tipoServicio: pUnit,
-            activo: p.activo,
-            ...(p.ordenRotacion !== undefined ? { ordenRotacion: p.ordenRotacion } : {}),
-            ...(p.cicloId ? { cicloId: p.cicloId } : {}),
-            ...(isSelf && p.diasVacacionesAsignados !== undefined
-              ? { diasVacacionesAsignados: p.diasVacacionesAsignados }
-              : {}),
-            ...(isSelf && p.diasAsuntosPropiosAsignados !== undefined
-              ? { diasAsuntosPropiosAsignados: p.diasAsuntosPropiosAsignados }
-              : {}),
-            ...(isSelf && p.diasPermisoAsignados !== undefined
-              ? { diasPermisoAsignados: p.diasPermisoAsignados }
-              : {}),
-            telefono: '',
-            notas: '',
-            fechaCreacion: '',
-            fechaActualizacion: '',
-          };
-        });
+        const proyectadas = filtrada
+          .filter((p) => {
+            const pUnit: TipoServicio =
+              p.tipoServicio === 'US' || p.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA';
+            return pUnit === ownUnit;
+          })
+          .map((p) => {
+            const pUnit: TipoServicio =
+              p.tipoServicio === 'US' || p.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA';
+            const isSelf = Boolean(ownPersonaId && p.id === ownPersonaId);
+            const approvedAlias =
+              resolveApprovedAlias(
+                p,
+                isSelf && ownAccountApprovedAlias ? { alias: ownAccountApprovedAlias } : null
+              ) || undefined;
+            const visibleLabel = getApprovedVisibleAlias(
+              approvedAlias ? { alias: approvedAlias } : p,
+              pUnit
+            );
+
+            return {
+              id: p.id,
+              ...(approvedAlias ? { alias: approvedAlias } : {}),
+              nombre: visibleLabel,
+              empleo: p.empleo,
+              grupo: p.grupo,
+              tipoServicio: pUnit,
+              activo: p.activo,
+              ...(p.ordenRotacion !== undefined ? { ordenRotacion: p.ordenRotacion } : {}),
+              ...(p.cicloId ? { cicloId: p.cicloId } : {}),
+              ...(isSelf && p.diasVacacionesAsignados !== undefined
+                ? { diasVacacionesAsignados: p.diasVacacionesAsignados }
+                : {}),
+              ...(isSelf && p.diasAsuntosPropiosAsignados !== undefined
+                ? { diasAsuntosPropiosAsignados: p.diasAsuntosPropiosAsignados }
+                : {}),
+              ...(isSelf && p.diasPermisoAsignados !== undefined
+                ? { diasPermisoAsignados: p.diasPermisoAsignados }
+                : {}),
+              telefono: '',
+              notas: '',
+              fechaCreacion: '',
+              fechaActualizacion: '',
+            };
+          });
 
         return res.status(200).json({
           success: true,
@@ -2025,7 +2077,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     const propuestaPendiente =
       propuestasPropias.find((p) => p.estado === 'PENDIENTE_REVISION') || null;
     const ultimaPropuesta = propuestasPropias[0] || null;
-    const aliasActual = resolveCurrentAlias(account, persona);
+    const aliasActual = resolveApprovedAlias(account, persona);
     const aliasVisible = aliasActual || getNeutralTemporaryAlias(tipoServicio);
 
     return res.status(200).json({
@@ -2091,7 +2143,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     }
 
     const tipoServicio: TipoServicio = account.tipoServicio === 'US' ? 'US' : 'GUARDIA';
-    const aliasAnterior = resolveCurrentAlias(account, persona);
+    const aliasAnterior = resolveApprovedAlias(account, persona);
     const aliasVisible = aliasAnterior || getNeutralTemporaryAlias(tipoServicio);
     const nowIso = new Date().toISOString();
     const proposalId = `prop-alias-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
@@ -2192,7 +2244,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         const persona = account.personaId
           ? await store.getPersonaById(account.personaId).catch(() => null)
           : null;
-        const aliasAnterior = resolveCurrentAlias(account, persona);
+        const aliasAnterior = resolveApprovedAlias(account, persona);
 
         const rawDecision = String(body.decision || '').trim().toUpperCase() as AliasDecisionType;
         if (!['MANTENER', 'MODIFICAR', 'ELEGIR_INICIAL'].includes(rawDecision)) {
@@ -3102,7 +3154,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       if (invite.personaId) {
         persona = await store.getPersonaById(invite.personaId);
         if (persona) {
-          existingApprovedAlias = resolveCurrentAlias(null, persona);
+          existingApprovedAlias = resolveApprovedAlias(null, persona);
         }
       }
       if (!persona) {
@@ -3742,10 +3794,10 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       requiereCambioCredenciales: requiereCambio,
     };
     // Si activamos la cuenta de un tercero (no la propia sesión en curso del admin),
-    // invalidamos tokens previos anteriores a esta activación.
+    // invalidamos tokens previos anteriores a esta activación preservando compatibilidad ms/s.
     if (account.uid !== actorUid) {
-      fieldsToUpdate.tokenValidAfter = Math.max(
-        Number(account.tokenValidAfter || 0),
+      fieldsToUpdate.tokenValidAfter = computeNextTokenValidAfterValue(
+        account.tokenValidAfter,
         Math.floor(Date.now() / 1000)
       );
     }
@@ -3890,6 +3942,21 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           ) {
             googleLinks.push({
               firebaseUid: req.authUser.firebaseUid || acc.uid,
+              fechaVinculacion: null,
+            });
+          }
+
+          // Caso en el que el admin actual accedió directamente por contraseña con localId === cuentaUid
+          // (p. ej. cuenta importada vía B1 o creada directamente en /cuentas/{firebaseUid})
+          if (
+            acc.uid === req.authUser?.uid &&
+            req.authUser?.signInProvider === 'password' &&
+            isInternalTechnicalEmailForAccount(req.authUser?.firebaseEmail, acc) &&
+            passwordLinks.length === 0
+          ) {
+            passwordLinks.push({
+              firebaseUid: req.authUser.firebaseUid || acc.uid,
+              technicalEmail: req.authUser.firebaseEmail ?? canonicalTechnicalEmail,
               fechaVinculacion: null,
             });
           }
@@ -4481,6 +4548,161 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             err instanceof FirebaseAuthRestError || err instanceof AuthLinkConflictError
               ? err.message
               : 'No se pudo provisionar la nueva cuenta.',
+        });
+      }
+    }
+  );
+
+  /**
+   * Alta administrativa Zero-IAM de una nueva cuenta de Administrador (p. ej. `Arquero`),
+   * estrictamente reservada a un ADMIN autenticado con Aviso vigente y sin suplantación.
+   * - Crea la identidad técnica `<username_normalizado>@grupo.local` en Firebase Auth (coste 0 €).
+   * - Crea `/cuentas/{firebaseUid}` con `rol: 'ADMIN'`, `personaId: null` y `requiereCambioCredenciales: true`.
+   * - Nunca modifica ni elimina cuentas históricas (ADMIN1/ADMIN2) ni duplica fichas en `/personas`.
+   * - Nunca almacena contraseñas en texto claro en Firestore ni en logs de auditoría.
+   */
+  app.post(
+    '/api/admin/cuentas/provisionar-admin',
+    requireAuth,
+    requireAdmin,
+    requireDataProtection,
+    rejectIfImpersonating,
+    async (req: AuthenticatedRequest, res: Response) => {
+      setNoStoreSensitiveHeaders(res);
+      try {
+        const body = (req.body || {}) as Record<string, unknown>;
+        const rawUsername = String(body.username || '').trim();
+        const cleanUsername = rawUsername
+          .toLowerCase()
+          .replace(/[^a-z0-9._-]/g, '');
+        const cleanEmail = buildCanonicalTechnicalEmail(cleanUsername);
+        const shouldGenerateTemp = body.generateTemporaryPassword === true || !body.password;
+        const rawPassword = shouldGenerateTemp
+          ? generateHighEntropyTemporaryPassword(16)
+          : String(body.password || '');
+        const cleanNombre =
+          typeof body.nombre === 'string' && body.nombre.trim()
+            ? body.nombre.trim().slice(0, 80)
+            : rawUsername || cleanUsername;
+        const cleanAlias =
+          typeof body.alias === 'string' && body.alias.trim()
+            ? body.alias.trim().slice(0, 40)
+            : cleanNombre.slice(0, 40);
+
+        if (!cleanUsername || cleanUsername.length < 4) {
+          return res.status(400).json({
+            success: false,
+            error: 'El nombre de usuario del administrador debe tener al menos 4 caracteres alfanuméricos.',
+          });
+        }
+        if (!isValidEmailAddress(cleanEmail)) {
+          return res.status(400).json({
+            success: false,
+            error: 'El identificador técnico generado para el administrador no es válido.',
+          });
+        }
+
+        const policy = validateStrongPassword(rawPassword, {
+          username: cleanUsername,
+          nombre: cleanNombre,
+        });
+        if (!policy.valid) {
+          return res.status(400).json({
+            success: false,
+            error: `Contraseña insuficiente: ${policy.errors.join(' ')}`,
+            validationErrors: policy.errors,
+          });
+        }
+
+        const existingUser = await store.findAccountByIdentifier(cleanUsername);
+        if (existingUser) {
+          return res.status(409).json({
+            success: false,
+            code: 'USERNAME_ALREADY_EXISTS',
+            error: 'Ese nombre de usuario ya está registrado. No se ha modificado ninguna cuenta histórica.',
+          });
+        }
+
+        const nowIso = new Date().toISOString();
+        let firebaseUid: string;
+        if (isZeroIamMode) {
+          const createdAuth = await signUpWithEmailPasswordRest(cleanEmail, rawPassword, {
+            fetchImpl: options.authRestFetchImpl,
+          });
+          firebaseUid = createdAuth.localId;
+        } else {
+          firebaseUid = `admin-${cleanUsername}-${crypto.randomBytes(4).toString('hex')}`;
+        }
+
+        const scryptCreds = isZeroIamMode ? null : hashPasswordScrypt(rawPassword);
+        const newAdminAccount: StoredAccountRecord = {
+          id: firebaseUid,
+          uid: firebaseUid,
+          personaId: null,
+          username: cleanUsername,
+          email: cleanEmail,
+          nombre: cleanNombre,
+          alias: cleanAlias,
+          rol: 'ADMIN',
+          tipoServicio: 'GUARDIA',
+          activo: true,
+          ...(scryptCreds
+            ? {
+                passwordHash: scryptCreds.hash,
+                passwordSalt: scryptCreds.salt,
+                hashAlgorithm: 'scrypt-v1' as const,
+              }
+            : {}),
+          requiereCambioCredenciales: true,
+          fechaCreacion: nowIso,
+          ultimoAcceso: nowIso,
+        };
+        await store.saveAccount(newAdminAccount);
+
+        if (isZeroIamMode && store.linkLegacyAccountToFirebaseAuth) {
+          await store.linkLegacyAccountToFirebaseAuth({
+            firebaseUid,
+            cuentaUid: firebaseUid,
+            linkedByAdminUid: req.authUser!.uid,
+            authMethod: 'PASSWORD_LOCAL',
+            technicalEmail: cleanEmail,
+          });
+        }
+
+        recordSecurityAudit(
+          req,
+          {
+            event: 'PROVISIONAR_ADMIN_ZERO_IAM',
+            actorUid: req.authUser!.uid,
+            actorRol: req.authUser!.rol,
+            outcome: 'SUCCESS',
+            detail: `Cuenta de Administrador ${firebaseUid} (username=${cleanUsername}, personaId=null, requiereCambioCredenciales=true) provisionada sin alterar cuentas históricas.`,
+          },
+          persistAudit
+        );
+
+        return res.status(201).json({
+          success: true,
+          cuenta: sanitizeAccountForClient(newAdminAccount),
+          firebaseUid,
+          canonicalEmail: cleanEmail,
+          requiereCambioCredenciales: true,
+          temporaryPassword: rawPassword,
+        });
+      } catch (err: any) {
+        const status =
+          err instanceof FirebaseAuthRestError
+            ? err.httpStatus
+            : err instanceof AuthLinkConflictError
+              ? err.httpStatus
+              : 500;
+        return res.status(status).json({
+          success: false,
+          code: err?.code,
+          error:
+            err instanceof FirebaseAuthRestError || err instanceof AuthLinkConflictError
+              ? err.message
+              : 'No se pudo provisionar la nueva cuenta de administrador.',
         });
       }
     }

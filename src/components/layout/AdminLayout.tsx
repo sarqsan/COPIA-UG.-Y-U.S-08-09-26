@@ -18,12 +18,17 @@ import {
   eliminarCuenta,
   toggleEstadoCuenta,
 } from '../../services/cuentasService';
-import { provisionarCuentaZeroIamAdmin } from '../../services/authClientService';
+import {
+  provisionarAdminZeroIam,
+  provisionarCuentaZeroIamAdmin,
+  sincronizarIndicesZeroIamAdmin,
+} from '../../services/authClientService';
 import {
   normalizarApellidoParaLogin,
   getRolSuffixParaLogin,
 } from '../../utils/credencialesHelper';
 import { buildCanonicalTechnicalEmail } from '../../utils/authIdentifierHelper';
+import { getCuadranteDisplayAlias, getPersonaUnit } from '../../utils/cuadranteDisplayHelper';
 import type { CuentaModalSaveData } from '../cuentas/CuentaModal';
 import {
   EntregaCredencialTemporalModal,
@@ -77,7 +82,7 @@ import {
 } from '../../services/emailProgramacionScheduleHelper';
 
 export const AdminLayout: React.FC = () => {
-  const { currentCuenta, startReadOnlyImpersonation } = useAuth();
+  const { currentCuenta, isImpersonating, startReadOnlyImpersonation } = useAuth();
   const [activeTab, setActiveTab] = useState<AdminTab>('inicio');
   const [selectedPersona, setSelectedPersona] = useState<Persona | null>(null);
   const [grupoActiva, setGrupoActiva] = useState<TipoServicio>('GUARDIA');
@@ -105,6 +110,7 @@ export const AdminLayout: React.FC = () => {
   const [mostrarModalAviso, setMostrarModalAviso] = useState(false);
   const slotsPospuestosRef = React.useRef<Set<string>>(new Set());
   const slotsNotificadosRef = React.useRef<Set<string>>(new Set());
+  const indicesSyncTriggeredRef = React.useRef<boolean>(false);
 
   const fetchAllData = async () => {
     try {
@@ -116,6 +122,16 @@ export const AdminLayout: React.FC = () => {
       setPersonas(fetchedPersonas);
       setCuentas(fetchedCuentas);
       setAuditLogs(fetchedLogs);
+
+      // Sincronización idempotente y exclusiva de ADMIN de /directorio_operativo y cupos Zero-IAM
+      if (
+        !indicesSyncTriggeredRef.current &&
+        currentCuenta?.rol === 'ADMIN' &&
+        !isImpersonating
+      ) {
+        indicesSyncTriggeredRef.current = true;
+        sincronizarIndicesZeroIamAdmin().catch(() => {});
+      }
 
       // Asegurar copias diarias en segundo plano para ambas unidades
       asegurarBackupDiario('GUARDIA', {
@@ -242,6 +258,30 @@ export const AdminLayout: React.FC = () => {
       : null;
     const cleanUsername = (data.username || '').trim().toLowerCase();
 
+    if (data.rol === 'ADMIN' && cleanUsername) {
+      const provAdminRes = await provisionarAdminZeroIam({
+        username: cleanUsername,
+        nombre: data.nombre,
+        alias: data.nombre,
+        password: data.generateTemporaryPassword ? undefined : data.password,
+        generateTemporaryPassword: data.generateTemporaryPassword !== false && !data.password,
+      });
+
+      if (!provAdminRes.success || !provAdminRes.cuenta) {
+        throw new Error(
+          provAdminRes.error ||
+            'No se pudo provisionar la nueva cuenta de administrador en Firebase Authentication.'
+        );
+      }
+
+      await fetchAllData();
+      return {
+        temporaryPassword: provAdminRes.temporaryPassword,
+        cuenta: provAdminRes.cuenta,
+        empleo: 'ADMIN',
+      };
+    }
+
     if (data.rol === 'USUARIO' && cleanUsername) {
       const provRes = await provisionarCuentaZeroIamAdmin({
         username: cleanUsername,
@@ -347,7 +387,7 @@ export const AdminLayout: React.FC = () => {
           id: persona.id,
           nombre: persona.nombre,
         },
-        `Admin ${adminInfo.nombre} activó la visualización simulada de SOLO LECTURA como el usuario ${persona.nombre} (${persona.empleo} - ${persona.grupo})`
+        `Admin ${adminInfo.nombre} activó la visualización simulada de SOLO LECTURA como el usuario ${getCuadranteDisplayAlias(persona as any, getPersonaUnit(persona as any), { isAdmin: true })} (${persona.empleo} - ${persona.grupo})`
       );
 
       // 2. Obtener cuenta existente o vista simulada sin escribir credenciales inseguras
