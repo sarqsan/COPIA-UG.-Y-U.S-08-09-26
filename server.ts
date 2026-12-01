@@ -226,6 +226,15 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
   const store = options.store || (await createDefaultServerStore());
   const privilegedPasswordService =
     options.privilegedPasswordService ?? createAdminPasswordResetServiceFromEnv();
+  // Arranque: un único hecho booleano para los logs PRIVADOS del equipo (nunca por HTTP).
+  console.info(
+    JSON.stringify({
+      type: 'STARTUP_CONFIG',
+      component: 'admin-password-reset',
+      configured: privilegedPasswordService.mode === 'admin-sdk',
+      timestamp: new Date().toISOString(),
+    })
+  );
   const isZeroIamMode = Boolean(store.isZeroIamMode);
   const allowedOrigins = (options.allowedOrigins ?? getAllowedCorsOrigins()).map((o) =>
     normalizeOriginUrl(o)
