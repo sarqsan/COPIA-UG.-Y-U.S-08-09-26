@@ -35,9 +35,10 @@
  * `A9_authEmailIncompatible418`. Si no hay candidatas, se informa 0 y se detiene.
  *
  * Uso (Google Cloud Shell, desde la raíz del repo, con `gcloud auth login` hecho):
- *   node diagnostico-a9-us-solo-lectura.mjs
+ *   node diagnosticoA9UsSoloLectura.mjs                  # sondeo A9 (como antes)
+ *   node diagnosticoA9UsSoloLectura.mjs --precheck-b     # PRECHECK Opción B (¿destino libre?), GET-only
  * Validación offline SIN producción (fixture sintética embebida):
- *   node diagnostico-a9-us-solo-lectura.mjs --selftest
+ *   node diagnosticoA9UsSoloLectura.mjs --selftest
  */
 
 import { execFileSync } from 'node:child_process';
@@ -309,17 +310,10 @@ function isUsCuenta(cuenta, personasById) {
   return { isUs: isUsDirect || isUsPersona, persona };
 }
 
-function analyze({ cuentas, personas, authLinks, fbUsers }) {
+function buildUsRows(cuentas, personas, authLinks, fbUsers) {
   const personasById = new Map(personas.map((p) => [String(p.id), p.data]));
   const authLinkByFirebaseUid = new Map(authLinks.map((l) => [String(l.id), l]));
   const fbByLocalId = new Map(fbUsers.map((u) => [String(u?.localId || '').trim(), u]));
-
-  const sensible = [];
-  for (const u of fbUsers) {
-    sensible.push(u?.email, u?.localId, u?.displayName, u?.phoneNumber);
-  }
-  for (const c of cuentas) sensible.push(c.id, c.data?.uid, c.data?.username, c.data?.email, c.data?.nombre);
-  for (const l of authLinks) sensible.push(l.id, l.data?.cuentaUid, l.data?.technicalEmail);
 
   const usRows = [];
   for (const c of cuentas) {
@@ -335,6 +329,23 @@ function analyze({ cuentas, personas, authLinks, fbUsers }) {
     }
     usRows.push({ cuenta: c.data, persona, authUser: authUser || null, viaDirect });
   }
+  return usRows;
+}
+
+function collectSensitiveNeedles(cuentas, authLinks, fbUsers) {
+  const sensible = [];
+  for (const u of fbUsers) {
+    sensible.push(u?.email, u?.localId, u?.displayName, u?.phoneNumber);
+  }
+  for (const c of cuentas) sensible.push(c.id, c.data?.uid, c.data?.username, c.data?.email, c.data?.nombre);
+  for (const l of authLinks) sensible.push(l.id, l.data?.cuentaUid, l.data?.technicalEmail);
+  return sensible;
+}
+
+function analyze({ cuentas, personas, authLinks, fbUsers }) {
+  const sensible = collectSensitiveNeedles(cuentas, authLinks, fbUsers);
+  const usRows = buildUsRows(cuentas, personas, authLinks, fbUsers);
+  const authLinkByFirebaseUid = new Map(authLinks.map((l) => [String(l.id), l]));
 
   const candidates = [];
   let cuentasUsNoCanonico = 0;
@@ -400,6 +411,132 @@ function analyze({ cuentas, personas, authLinks, fbUsers }) {
 }
 
 // --------------------------------------------------------------------------
+// PRECHECK OPCIÓN B — ¿el destino canónico está libre y la operación está acotada?
+// Estrictamente GET. Salida booleana/numérica/enum. Referencia interna: US-A9-1.
+// --------------------------------------------------------------------------
+function precheckB({ cuentas, personas, authLinks, fbUsers }) {
+  const sensible = collectSensitiveNeedles(cuentas, authLinks, fbUsers);
+  const usRows = buildUsRows(cuentas, personas, authLinks, fbUsers);
+
+  const a9 = [];
+  for (const row of usRows) {
+    if (!row.authUser || !row.authUser.email) { a9.push({ row, unresolved: true }); continue; }
+    const canonical = buildCanonicalTechnicalEmailForAccount(row.cuenta).toLowerCase();
+    if (String(row.authUser.email).trim().toLowerCase() !== canonical) a9.push({ row, unresolved: false });
+  }
+
+  const lines = [];
+  lines.push('PRECHECK OPCIÓN B — destino canónico (SOLO LECTURA · NINGÚN VALOR IMPRESO)');
+  lines.push('referencia interna: US-A9-1 (única U.S. con A9_authEmailIncompatible418)');
+  lines.push(`candidatasA9: ${a9.length}`);
+
+  const blockers = [];
+  if (a9.length !== 1 || a9[0].unresolved) {
+    if (a9.length !== 1) blockers.push('CANDIDATAS_DISTINTAS_DE_1');
+    if (a9[0]?.unresolved) blockers.push('SIN_CORREO_AUTH_RESUELTO');
+    blockers.forEach((b) => lines.push(`bloqueo: ${b}`));
+    lines.push('resumen: BLOQUEADO');
+    return { text: lines.join('\n'), sensible, exitCode: 4 };
+  }
+
+  const row = a9[0].row;
+  const cuenta = row.cuenta;
+  const authUser = row.authUser;
+  const cuentaUid = String(cuenta?.uid || cuenta?.id || '').trim();
+  const localId = String(authUser?.localId || '').trim();
+  const canonical = buildCanonicalTechnicalEmailForAccount(cuenta);
+  const canonicalLower = canonical.toLowerCase();
+  const authEmailLower = String(authUser.email).trim().toLowerCase();
+  sensible.push(canonical, authEmailLower, cuentaUid, localId);
+
+  // ¿Existe identidad Auth propietaria del canónico destino?
+  let canonicalOwnerLocalId = null;
+  for (const u of fbUsers) {
+    if (String(u?.email || '').trim().toLowerCase() === canonicalLower) {
+      canonicalOwnerLocalId = String(u?.localId || '').trim();
+      break;
+    }
+  }
+  const canonicalLibreEnAuth = canonicalOwnerLocalId === null;
+  const canonicalOcupadoPorOtraIdentidad =
+    canonicalOwnerLocalId !== null && canonicalOwnerLocalId !== localId;
+
+  // ¿Otras cuentas referencian el canónico destino en /cuentas.email? (la propia no cuenta)
+  let canonicalReferenciadoPorOtrasCuentas = false;
+  for (const c of cuentas) {
+    const cUid = String(c.data?.uid || c.id || '').trim();
+    if (cUid === cuentaUid) continue;
+    if (normalizeAccountUsername(c.data?.email) === canonicalLower) {
+      canonicalReferenciadoPorOtrasCuentas = true;
+      break;
+    }
+  }
+  // ¿Cuántos /auth_links ya llevan ese technicalEmail?
+  let canonicalTechnicalEmailEnAuthLinks = 0;
+  for (const l of authLinks) {
+    if (normalizeAccountUsername(l.data?.technicalEmail) === canonicalLower) {
+      canonicalTechnicalEmailEnAuthLinks += 1;
+    }
+  }
+  const cuentaEmailPropioCoincideCanonico = normalizeAccountUsername(cuenta?.email) === canonicalLower;
+
+  const providers = (Array.isArray(authUser?.providerUserInfo) ? authUser.providerUserInfo : [])
+    .map((p) => String(p?.providerId || '').trim().toLowerCase())
+    .filter(Boolean);
+  const hash = typeof authUser?.passwordHash === 'string' ? authUser.passwordHash.trim() : '';
+  const tieneHashPassword = hash.length > 0 && hash.toUpperCase() !== 'REDACTED';
+  const proveedorPassword = providers.includes('password') || tieneHashPassword;
+  const proveedorGoogle = providers.includes('google.com');
+  const proveedorTelefono = providers.includes('phone');
+  const proveedorFederadoOtro = providers.some((p) => p !== 'password' && p !== 'google.com' && p !== 'phone');
+
+  const authLinkByFirebaseUid = new Map(authLinks.map((l) => [String(l.id), l]));
+  const link = authLinkByFirebaseUid.get(localId);
+  const linkCuentaUid = link && typeof link.data?.cuentaUid === 'string' ? link.data.cuentaUid.trim() : null;
+  const vinculoDirecto = localId === cuentaUid;
+  const vinculoAuthLinkPresenteYActivo = Boolean(link) && link.data?.activo !== false;
+  const vinculoAuthLinkApuntaAEstaCuenta = Boolean(link) && linkCuentaUid === cuentaUid;
+
+  const cuentaActiva = cuenta?.activo !== false;
+  const authDisabled = authUser?.disabled === true;
+  const requiereCambioCredenciales = cuenta?.requiereCambioCredenciales === true;
+  const destinoDominioGrupoLocal = canonicalLower.endsWith(`@${CANONICAL_DOMAIN}`);
+  // buildUsRows solo devuelve filas ya clasificadas como U.S.; estas líneas se
+  // imprimen por transparencia y siempre serán true en esta ruta.
+  const tipoUS = true;
+
+  if (canonicalOcupadoPorOtraIdentidad) blockers.push('DESTINO_OCUPADO_POR_OTRA_IDENTIDAD');
+  if (canonicalReferenciadoPorOtrasCuentas) blockers.push('DESTINO_REFERENCIADO_POR_CUENTAS');
+  if (!proveedorPassword) blockers.push('SIN_PROVEEDOR_PASSWORD');
+  if (proveedorGoogle || proveedorTelefono || proveedorFederadoOtro) blockers.push('PROVEEDOR_ADICIONAL_PRESENTE');
+  if (authDisabled) blockers.push('AUTH_DESHABILITADA');
+  if (!cuentaActiva) blockers.push('CUENTA_INACTIVA');
+  if (!vinculoDirecto && !vinculoAuthLinkApuntaAEstaCuenta) blockers.push('SIN_VINCULO_RESOLUBLE');
+  if (!destinoDominioGrupoLocal) blockers.push('DESTINO_DOMINIO_INESPERADO');
+  if (!tipoUS) blockers.push('NO_ES_UNIDAD_US');
+
+  lines.push('precheck_q1_identidadUnicaA9: true');
+  lines.push(`precheck_q2_vinculoDirectoPropio: ${vinculoDirecto}`);
+  lines.push(`precheck_q3_authLinkActivoApuntaAEstaCuenta: ${vinculoAuthLinkPresenteYActivo && vinculoAuthLinkApuntaAEstaCuenta}`);
+  lines.push(`precheck_q4_canonicalLibreEnAuth: ${canonicalLibreEnAuth}`);
+  lines.push(`precheck_q5_canonicalNoOcupadoPorOtraIdentidad: ${!canonicalOcupadoPorOtraIdentidad}`);
+  lines.push(`precheck_q6_canonicalNoReferenciadoPorOtrasCuentas: ${!canonicalReferenciadoPorOtrasCuentas}`);
+  lines.push(`precheck_q7_canonicalTechnicalEmailEnAuthLinks: ${canonicalTechnicalEmailEnAuthLinks}`);
+  lines.push(`precheck_q8_proveedorPassword: ${proveedorPassword}`);
+  lines.push(`precheck_q9_proveedorGoogle: ${proveedorGoogle}`);
+  lines.push(`precheck_q10_proveedorTelefono: ${proveedorTelefono}`);
+  lines.push(`precheck_q11_proveedorFederadoOtro: ${proveedorFederadoOtro}`);
+  lines.push(`precheck_q12_emailAlmacenadoEstaCuentaCoincideCanonico: ${cuentaEmailPropioCoincideCanonico}`);
+  lines.push(`precheck_q13_requiereCambioCredenciales: ${requiereCambioCredenciales}`);
+  lines.push(`precheck_q14_cuentaActiva: ${cuentaActiva}`);
+  lines.push(`precheck_q15_authNoDeshabilitada: ${!authDisabled}`);
+  lines.push(`precheck_q16_destinoDominioGrupoLocal: ${destinoDominioGrupoLocal}`);
+  for (const b of blockers) lines.push(`bloqueo: ${b}`);
+  lines.push(`resumen: ${blockers.length === 0 ? 'LISTO' : 'BLOQUEADO'}`);
+  return { text: lines.join('\n'), sensible, exitCode: blockers.length === 0 ? 0 : 4 };
+}
+
+// --------------------------------------------------------------------------
 // Selftest offline (fixture sintética; NO toca red ni producción)
 // --------------------------------------------------------------------------
 function selftest() {
@@ -434,8 +571,29 @@ function selftest() {
   expect(text.includes('q3_coincideTrasQuitarPuntos: true'), 'selftest diferencia explicada por puntos');
   expect(text.includes('qX_ningunCandidatoCoincide: false'), 'selftest hay un candidato que coincide');
   expect(text.includes('q5_viaResolucion: directo'), 'selftest vía directa');
+
+  // PRECHECK OPCIÓN B — caso LISTO (destino libre)
+  const pre = precheckB({ cuentas, personas, authLinks, fbUsers });
+  assertAnonymized(pre.text, pre.sensible);
+  expect(pre.text.includes('candidatasA9: 1'), 'precheck detecta 1 candidata');
+  expect(pre.text.includes('precheck_q4_canonicalLibreEnAuth: true'), 'precheck destino libre');
+  expect(pre.text.includes('precheck_q8_proveedorPassword: true'), 'precheck proveedor password');
+  expect(pre.text.includes('precheck_q16_destinoDominioGrupoLocal: true'), 'precheck dominio destino');
+  expect(pre.text.includes('resumen: LISTO'), 'precheck resumen LISTO');
+
+  // PRECHECK OPCIÓN B — caso BLOQUEADO (destino ocupado por otra identidad)
+  const fbUsersOccupied = [
+    ...fbUsers,
+    { localId: 'uid-syn-99', email: 'syntheticrol2@grupo.local', providerUserInfo: [{ providerId: 'password' }], passwordHash: 'Z'.repeat(20) },
+  ];
+  const preBlocked = precheckB({ cuentas, personas, authLinks, fbUsers: fbUsersOccupied });
+  assertAnonymized(preBlocked.text, preBlocked.sensible);
+  expect(preBlocked.text.includes('precheck_q5_canonicalNoOcupadoPorOtraIdentidad: false'), 'precheck detecta destino ocupado');
+  expect(preBlocked.text.includes('bloqueo: DESTINO_OCUPADO_POR_OTRA_IDENTIDAD'), 'precheck bloqueo por destino ocupado');
+  expect(preBlocked.text.includes('resumen: BLOQUEADO'), 'precheck resumen BLOQUEADO');
+
   console.log(text);
-  console.log('SELFTEST OK (fixture sintética, sin red)');
+  console.log('SELFTEST OK (fixture sintética, sin red; incluye PRECHECK en ambos escenarios)');
 }
 
 // --------------------------------------------------------------------------
@@ -444,6 +602,7 @@ function selftest() {
 async function main() {
   if (process.argv.includes('--selftest')) return selftest();
 
+  const precheckMode = process.argv.includes('--precheck-b');
   const cfgPath = path.resolve(process.cwd(), PROJECT_CONFIG_FILE);
   if (!fs.existsSync(cfgPath)) {
     throw new Error(`No encuentro ${PROJECT_CONFIG_FILE} en el directorio actual. Ejecuta desde la raíz del repo en Cloud Shell.`);
@@ -472,10 +631,15 @@ async function main() {
     fetchAllAuthUsers(cfg, accessToken, readOnlyFetch),
   ]);
 
-  const { text, sensible } = analyze({ cuentas, personas, authLinks, fbUsers });
+  const { text, sensible } = precheckMode
+    ? precheckB({ cuentas, personas, authLinks, fbUsers })
+    : analyze({ cuentas, personas, authLinks, fbUsers });
   assertAnonymized(text, [...sensible, accessToken]);
   console.log(text);
   console.log('PUERTA DE ANONIMIZACIÓN: OK');
+  if (precheckMode) {
+    process.exitCode = text.includes('resumen: LISTO') ? 0 : 4;
+  }
 }
 
 // Export de las funciones puras APENAS para verificación offline de equivalencia
