@@ -179,7 +179,51 @@ Pasos exactos (los ejecuta el propietario; **no** los ejecuté):
 
 ---
 
-## 9. Límites respetados (orden §10)
+## 8A. Mecanismo «owner-oauth» (token OAuth2 del propietario) — documentación exigida por la orden 2026-12-01 §4
+
+**[Acreditado en código y en pruebas sintéticas; jamás se ha usado ni solicitado el token real]**
+
+### Qué es
+Token de acceso OAuth2 de Google que **el propietario** obtiene con su propia cuenta y pega manualmente en el panel (sección colapsable «¿El servidor no tiene credenciales configuradas? Vía alternativa…» del modal de restablecimiento) o usa en los endpoints de restauración. El servidor lo emplea **una sola vez en memoria** como `Bearer` de llamadas **servidor → Google** (`identitytoolkit.googleapis.com` para Auth y `firestore.googleapis.com` para Firestore en la restauración). Nunca lo escribe en disco, base de datos, logs, auditoría ni respuestas; la UI lo borra tras cada uso y al cerrar el modal.
+
+### Cómo se obtiene exactamente
+1. Abrir **OAuth 2.0 Playground**: `https://developers.google.com/oauthplayground/` (herramienta pública de Google; no requiere instalación).
+2. En «Select & authorize APIs» → «Input your own scopes» pegar: `https://www.googleapis.com/auth/cloud-platform` → **Authorize APIs**.
+3. Autenticarse con la cuenta Google propietaria del proyecto (`startup-sanctuary-sln7n`) y autorizar el consentimiento.
+4. «Exchange authorization code for tokens» → copiar el **Access token** (no el Refresh token) y pegarlo en el panel **justo antes** de la operación.
+- Alternativa sin instalación manual: `gcloud auth print-access-token --scopes=https://www.googleapis.com/auth/cloud-platform` (requiere gcloud). **No se necesita Cloud Shell** (descartado).
+
+### ¿Exige Google Cloud / consola u otra herramienta?
+Sí, **una única** acción externa: que el propietario obtenga el token en esa página (o con gcloud). **No** exige crear ni descargar service account, **no** exige configurar IAM/Vercel/deploy, **no** exige tocar el servidor más allá de este commit. Es el requisito externo mínimo imprescindible cuando el servidor no tiene credenciales privilegiadas: sin alguna credencial (esta o la del §8) el restablecimiento responde 503 fail-closed y no modifica nada.
+
+### Permisos y alcance
+`cloud-platform` cubre Identity Toolkit y Firestore REST. Los **permisos efectivos son los de la cuenta propietaria** sobre el proyecto (rol Owner/Editor o `roles/firebaseauth.admin` como mínimo para tocar identidades). Si la cuenta no tiene ese rol, Google deniega la llamada (401/403) y el servidor responde tipado (`OWNER_TOKEN_REJECTED` / `AUTH_OPERATION_FAILED`) **con cero escrituras**.
+
+### Duración y caducidad
+El Access token vive **~3600 s (1 h)**. El servidor lo usa y descarta dentro de la misma petición; no hay renovación, ni Refresh token, ni Client secret, ni cacheo. En el navegador vive solo en estado React (`input type=password`, `autoComplete=off`) y se borra tras cada uso y al cerrar el modal.
+
+### Por qué no aparece en logs/trazas/auditorías/almacenamiento/navegador/respuestas
+- Código: todos los caminos de error aplican `.split(token).join('[redactado]')` (verificado en `server.ts` y en `restauracionCredencialesService.ts`); la auditoría registra cuenta/acción/resultado (`ADMIN_RESTABLECER_PASSWORD`, `ADMIN_SUSPENDER_ACCESO`, `ADMIN_REACTIVAR_ACCESO`) **sin** token ni contraseña jamás.
+- UI: entrada `password`, sin persistencia (sin localStorage/sessionStorage/cookies), estado borrado al enviar/cerrar (`setResetOwnerToken('')`).
+- Respuestas HTTP: el token **nunca** se devuelve; las respuestas llevan solo `success/code/message` (setNoStoreSensitiveHeaders).
+- Repo: ninguna validación ni fixture contiene un token real (tests usan token ficticio).
+
+### Cómo se valida en servidor y cómo se evita la reutilización indebida
+- Regex `^[A-Za-z0-9._\-+/=]{20,4096}$` (`INVALID_OWNER_TOKEN` en caso contrario).
+- Uso único por petición; nada persiste; rate-limit dedicado (`adminCredentialLimiter`) más cadena `requireAuth + requireAdmin + requireDataProtection + rejectIfImpersonating`.
+- Google verifica el token en cada llamada (rechazo → 401 `OWNER_TOKEN_REJECTED`, cero escrituras).
+- Toda escritura va precedida de correspondencia inequívoca identidad↔cuenta (UID o vínculo `PASSWORD_LOCAL`; cualquier desviación → 409 `IDENTITY_ACCOUNT_MISMATCH`) y, en la restauración, de huella SHA-256 del plan (`PLAN_FINGERPRINT_MISMATCH` si el plan fue alterado) y de `confirmPhrase` exacta.
+- No es un mecanismo «guardado»: si el token se filtra, basta con esperar su caducidad (1 h) o revocar el consentimiento en `myaccount.google.com/permissions`.
+
+### Alternativa si el propietario NO puede obtener el token
+1. **Service account del servidor (mecanismo A, §8)**: armar `FIREBASE_SERVICE_ACCOUNT_JSON` una sola vez (§8). Después el restablecimiento funciona desde el panel **sin token manual por operación**. Es el requisito externo imprescindible para desatender la operación.
+2. **Firebase Console** (propietario): vía manual Authentication, siempre disponible, fuera del panel.
+3. **Sin ninguna de las dos**: restablecimiento **503 fail-closed** (`ADMIN_SDK_NOT_CONFIGURED`); suspensión/reactivación y cambio obligatorio de contraseña siguen operativos (no dependen del token). La **restauración masiva** exige siempre UNA de las dos credenciales (owner-oauth o service account); no hay tercera vía en la arquitectura Zero-IAM actual.
+
+### En desarrollo y pruebas
+Jamás se usa ni se solicita el token real. Los tests (`tests/restauracionInApp.test.ts`, `tests/suspensionAccesoRestablecimientoIndividual.test.ts`) inyectan un `OWNER_TOKEN` ficticio y un `fetch` simulado que lo exige como llave del Google simulado.
+
+---## 9. Límites respetados (orden §10)
 
 - ✔ No se restableció/cambió/creó/eliminó **ninguna** contraseña o identidad real (Arquero, ADMIN2, usuarios).
 - ✔ No se ejecutó B1/B2/Opción B; no se tocó `estado-b1`; no se crearon identidades.
