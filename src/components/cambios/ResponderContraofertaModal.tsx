@@ -17,6 +17,7 @@ import {
   Send,
   RotateCcw,
 } from 'lucide-react';
+import { getCuadranteDisplayAlias } from '../../utils/cuadranteDisplayHelper';
 
 interface ResponderContraofertaModalProps {
   isOpen: boolean;
@@ -51,10 +52,12 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
     currentPersona.grupo === 'US_SEGURIDAD' ||
     solicitud.solicitanteGrupo === 'US_SEGURIDAD' ||
     solicitud.destinatarioGrupo === 'US_SEGURIDAD';
-  const solicitanteVisible = isUS
-    ? resolveApprovedAliasById(sessionPersonas, solicitud.solicitantePersonaId, 'US')
-    : solicitud.solicitanteNombre;
-  const miNombreVisible = isUS ? getApprovedAliasUS(currentPersona) : currentPersona.nombre;
+  const solicitanteVisible = resolveApprovedAliasById(
+    sessionPersonas,
+    solicitud.solicitantePersonaId,
+    isUS ? 'US' : 'GUARDIA'
+  );
+  const miNombreVisible = getCuadranteDisplayAlias(currentPersona, isUS ? 'US' : 'GUARDIA');
 
   if (!isOpen) return null;
 

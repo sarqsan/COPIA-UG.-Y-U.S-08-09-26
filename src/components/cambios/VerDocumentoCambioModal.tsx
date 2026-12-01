@@ -23,6 +23,7 @@ import {
   Mail,
   CheckCircle,
 } from 'lucide-react';
+import { maskDisplayName } from '../../utils/nameMask';
 
 interface VerDocumentoCambioModalProps {
   isOpen: boolean;
@@ -116,15 +117,22 @@ export const VerDocumentoCambioModal: React.FC<VerDocumentoCambioModalProps> = (
         (doc.personaA.grupo as string) === 'U.S.' ||
         (doc.personaB.grupo as string) === 'U.S.')
   );
+  const viewerId = authPersona?.id;
+  const viewerFullA = Boolean(authIsAdmin) || Boolean(viewerId && doc?.personaA.id === viewerId);
+  const viewerFullB = Boolean(authIsAdmin) || Boolean(viewerId && doc?.personaB.id === viewerId);
   const nombreVisibleA = doc
     ? isDocUS
-      ? resolveApprovedAliasById(sessionPersonas, doc.personaA.id, 'US')
-      : doc.personaA.nombre
+      ? resolveApprovedAliasById(sessionPersonas, doc.personaA.id, 'US', { isAdmin: viewerFullA })
+      : viewerFullA
+        ? doc.personaA.nombre
+        : maskDisplayName(doc.personaA.nombre)
     : '';
   const nombreVisibleB = doc
     ? isDocUS
-      ? resolveApprovedAliasById(sessionPersonas, doc.personaB.id, 'US')
-      : doc.personaB.nombre
+      ? resolveApprovedAliasById(sessionPersonas, doc.personaB.id, 'US', { isAdmin: viewerFullB })
+      : viewerFullB
+        ? doc.personaB.nombre
+        : maskDisplayName(doc.personaB.nombre)
     : '';
 
   const handleDescargarExcel = async () => {

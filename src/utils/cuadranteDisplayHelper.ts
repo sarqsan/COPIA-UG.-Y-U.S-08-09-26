@@ -4,9 +4,9 @@
  *
  * REGLAS:
  * - Respetar estrictamente el alias voluntario aprobado (`persona.alias`).
- * - Si una persona todavía no dispone de alias aprobado, mostrar únicamente la denominación
- *   neutra correspondiente («Usuario U.G.» / «Usuario U.S.»), sin recurrir a nombres reales ni
- *   campos históricos y sin concatenar identificaciones genéricas tipo «USUARIO U.G. — ROL 1».
+ * - Si una persona todavía no dispone de alias aprobado, el usuario ordinario ve el NOMBRE
+ *   ENMASCARADO (3 primeras letras visibles + '*' para el resto); nunca el nombre completo de un tercero.
+ * - El administrador (`options.isAdmin === true`) ve los datos completos.
  * - Mantener separación estricta entre U.G. (`GUARDIA`) y U.S. (`US`): nunca mezclar plantillas.
  * - No ocultar nunca compañeros con servicio asignado en el cuadrante mensual o diario.
  * - Mantener completamente separado el enmascaramiento de descargas/impresión (cuadrantePrivacyMask.ts)
@@ -34,9 +34,12 @@ export function getPersonaUnit(
 /**
  * Obtiene la etiqueta visible en pantalla para una persona en cuadrantes U.G. o U.S.
  * - Si existe `alias` aprobado, devuelve exactamente ese alias (nunca reemplazado por genéricos).
- * - Para usuarios ordinarios (`!isAdmin`) sin alias aprobado todavía, devuelve «Usuario U.G.» o
- *   «Usuario U.S.» (nunca nombres históricos ni concatenaciones «USUARIO U.G. — ROL 1»).
- * - En U.S. (tanto usuario como admin) usa siempre `getApprovedAliasUS`.
+ * - Si no hay alias aprobado:
+ *   - ADMIN (`options.isAdmin === true`): devuelve los datos completos (nomenclatura histórica U.G.
+ *     o nombre completo en U.S.).
+ *   - Usuario ordinario (por defecto, fail-closed): NOMBRE ENMASCARADO
+ *     (3 primeras letras visibles + '*' para el resto); nunca el nombre completo de un tercero.
+ * - Si no hay dato identificativo utilizable, devuelve la denominación neutra («Usuario U.G.» / «Usuario U.S.»).
  */
 export function getCuadranteDisplayAlias(
   entity?: (AliasBearingEntity & { empleo?: Empleo | string }) | null,
@@ -48,15 +51,17 @@ export function getCuadranteDisplayAlias(
     return approved;
   }
 
+  const isAdmin = options?.isAdmin === true;
+
   if (tipoServicio === 'US') {
-    return getApprovedAliasUS(entity);
+    return getApprovedAliasUS(entity, { isAdmin });
   }
 
-  if (options?.isAdmin && entity && typeof entity.nombre === 'string' && entity.nombre.trim().length > 0) {
+  if (isAdmin && entity && typeof entity.nombre === 'string' && entity.nombre.trim().length > 0) {
     return getApellidoUG(entity);
   }
 
-  return getApprovedVisibleAlias(entity, 'GUARDIA');
+  return getApprovedVisibleAlias(entity, 'GUARDIA', { isAdmin });
 }
 
 /**

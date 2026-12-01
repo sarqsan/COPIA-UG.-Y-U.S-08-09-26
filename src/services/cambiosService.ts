@@ -29,6 +29,7 @@ import { getPersonas } from './personasService';
 import { assertNotImpersonating } from '../utils/impersonationGuard';
 import { computeDocumentContentHash, generateSecureRandomHex } from '../utils/cryptoHelper';
 import { getApprovedAliasUS } from '../utils/aliasHelper';
+import { getCuadranteDisplayAlias } from '../utils/cuadranteDisplayHelper';
 import { sealDocumentoViaServer, getAuthSessionToken } from './authClientService';
 
 const SOLICITUDES_COLLECTION = 'solicitudes_cambio';
@@ -1809,8 +1810,15 @@ export const crearSolicitudCambio = async (params: {
     solicitante.grupo === 'US_SEGURIDAD' ||
     destinatario.tipoServicio === 'US' ||
     destinatario.grupo === 'US_SEGURIDAD';
-  const solicitanteVisible = esSolicitudUS ? getApprovedAliasUS(solicitante) : solicitante.nombre;
-  const destinatarioVisible = esSolicitudUS ? getApprovedAliasUS(destinatario) : destinatario.nombre;
+  // Etiquetas visibles almacenadas en la solicitud: alias aprobado si existe;
+  // si no, nombre enmascarado (usuario ordinario) — el ADMIN resuelve los datos
+  // completos en el modal de aprobación a partir del directorio por personaId.
+  const solicitanteVisible = esSolicitudUS
+    ? getApprovedAliasUS(solicitante)
+    : getCuadranteDisplayAlias(solicitante, 'GUARDIA');
+  const destinatarioVisible = esSolicitudUS
+    ? getApprovedAliasUS(destinatario)
+    : getCuadranteDisplayAlias(destinatario, 'GUARDIA');
 
   const nuevaSolicitud: SolicitudCambio = {
     id: solicitudId,
@@ -2638,7 +2646,14 @@ export const resolverSolicitudAdmin = async (params: {
       console.warn('Actualización de rechazo en Firestore diferida:', err.message || err);
     }
 
-    // Registrar en auditoría
+    // Registrar en auditoría (el ADMIN ve datos completos: resolver nombres reales por personaId)
+    const nombreCompletoAudit = (personaId?: string, almacenada?: string): string => {
+      const p = personaId ? (personas || []).find((x: any) => x.id === personaId) : undefined;
+      const n = typeof p?.nombre === 'string' ? p.nombre.trim() : '';
+      return n || almacenada || 'Persona';
+    };
+    const solFull = nombreCompletoAudit(sol.solicitantePersonaId, sol.solicitanteNombre);
+    const destFull = nombreCompletoAudit(sol.destinatarioPersonaId, sol.destinatarioNombre);
     await registrarAuditLog({
       adminUid: adminInfo.uid,
       adminNombre: adminInfo.nombre,
@@ -2646,8 +2661,8 @@ export const resolverSolicitudAdmin = async (params: {
       cuadranteId: sol.cuadranteId,
       fechaAfectada: sol.fechaServicio,
       personaId: sol.solicitantePersonaId,
-      personaNombre: sol.solicitanteNombre,
-      detalles: `El administrador ${adminInfo.nombre} denegó la solicitud de cambio del ${sol.fechaServicio} entre ${sol.solicitanteNombre} y ${sol.destinatarioNombre}. Motivo: ${sol.motivoRechazoAdmin}`,
+      personaNombre: solFull,
+      detalles: `El administrador ${adminInfo.nombre} denegó la solicitud de cambio del ${sol.fechaServicio} entre ${solFull} y ${destFull}. Motivo: ${sol.motivoRechazoAdmin}`,
     });
 
     // Notificar a ambos usuarios
@@ -2990,10 +3005,10 @@ export const resolverSolicitudAdmin = async (params: {
     fechaAfectada: sol.fechaServicio,
     personaIdOriginal: sol.solicitantePersonaId,
     personaIdReal: sol.destinatarioPersonaId,
-    personaNombre: sol.destinatarioNombre,
+    personaNombre: destinatarioObj?.nombre || sol.destinatarioNombre,
     detalles: esPermuta
-      ? `PERMUTA AUTORIZADA Y APLICADA por ${adminInfo.nombre} (Documento: ${codigoVerificacion}). Intercambio simultáneo: ${sol.solicitanteNombre} (${sol.fechaServicio}) ↔ ${sol.destinatarioNombre} (${sol.servicioDevolucionFecha}). Validación del resultado final: VÁLIDA (descansos reglamentarios respetados).`
-      : `CAMBIO INDIVIDUAL AUTORIZADO Y APLICADO por ${adminInfo.nombre} (Documento: ${codigoVerificacion}) en fecha ${sol.fechaServicio}. Titular original: ${sol.solicitanteNombre} -> Realiza: ${sol.destinatarioNombre}.${sol.servicioDevolucionFecha ? ` Devolución: ${sol.servicioDevolucionFecha}.` : ''}`,
+      ? `PERMUTA AUTORIZADA Y APLICADA por ${adminInfo.nombre} (Documento: ${codigoVerificacion}). Intercambio simultáneo: ${solicitanteObj?.nombre || sol.solicitanteNombre} (${sol.fechaServicio}) ↔ ${destinatarioObj?.nombre || sol.destinatarioNombre} (${sol.servicioDevolucionFecha}). Validación del resultado final: VÁLIDA (descansos reglamentarios respetados).`
+      : `CAMBIO INDIVIDUAL AUTORIZADO Y APLICADO por ${adminInfo.nombre} (Documento: ${codigoVerificacion}) en fecha ${sol.fechaServicio}. Titular original: ${solicitanteObj?.nombre || sol.solicitanteNombre} -> Realiza: ${destinatarioObj?.nombre || sol.destinatarioNombre}.${sol.servicioDevolucionFecha ? ` Devolución: ${sol.servicioDevolucionFecha}.` : ''}`,
   });
 
   // 6. Notificar a ambos usuarios y al Administrador (Centro de Notificaciones)

@@ -11,7 +11,6 @@ import {
 import { generarYDescargarDocumentoCambioExcel } from '../../services/documentoCambioExcelService';
 import { getServiciosByCuadranteId, getCuadrantes } from '../../services/cuadranteService';
 import { getPersonas } from '../../services/personasService';
-import { resolveApprovedAliasById } from '../../utils/aliasHelper';
 import { enviarDocumentoCambioPorGmail } from '../../services/emailCambioEnvioService';
 import { comprobarEnvioPrevio } from '../../services/emailPersonalConfigService';
 import {
@@ -33,7 +32,6 @@ import { VerDocumentoCambioModal } from './VerDocumentoCambioModal';
 import {
   getRolUG,
   getApellidoUG,
-  formatUsuarioUG,
   NOMBRE_GRUPO_UG,
 } from '../../utils/ugNomenclatura';
 
@@ -49,6 +47,22 @@ export interface DetalleAprobacionCambioModalProps {
   onSuccess?: () => void;
   onResolved?: () => void;
 }
+
+/**
+ * Resuelve los datos completos de una persona para el administrador a partir del
+ * directorio disponible en sesión (el modal de aprobación es exclusivo de ADMIN).
+ * Si no se encuentra la ficha, devuelve la etiqueta almacenada en la solicitud.
+ */
+const nombreCompletoAdmin = (
+  personas: Persona[] | undefined,
+  personaId?: string,
+  storedFallback?: string | null
+): string => {
+  const p = personaId ? (personas || []).find((x) => x.id === personaId) : undefined;
+  const n = typeof p?.nombre === 'string' ? p.nombre.trim() : '';
+  if (n) return n;
+  return (storedFallback && storedFallback.trim()) || 'Persona';
+};
 
 export const DetalleAprobacionCambioModal: React.FC<DetalleAprobacionCambioModalProps> = ({
   isOpen,
@@ -493,9 +507,7 @@ export const DetalleAprobacionCambioModal: React.FC<DetalleAprobacionCambioModal
                       </span>
                     </div>
                     <div className="text-sm font-bold text-slate-900 dark:text-white">
-                      {getUnidadSolicitud(solicitud) === 'US'
-                        ? resolveApprovedAliasById(personas, solicitud.solicitantePersonaId, 'US')
-                        : formatUsuarioUG(solicitud.solicitanteNombre, solicitud.solicitanteEmpleo)}
+                      {nombreCompletoAdmin(personas, solicitud.solicitantePersonaId, solicitud.solicitanteNombre)}
                     </div>
                     <div className="text-xs text-slate-500">
                       Grupo: <strong>{solicitud.solicitanteGrupo || (getUnidadSolicitud(solicitud) === 'US' ? 'US_SEGURIDAD' : 'U.G.')}</strong>
@@ -519,9 +531,7 @@ export const DetalleAprobacionCambioModal: React.FC<DetalleAprobacionCambioModal
                       </span>
                     </div>
                     <div className="text-sm font-bold text-slate-900 dark:text-white">
-                      {getUnidadSolicitud(solicitud) === 'US'
-                        ? resolveApprovedAliasById(personas, solicitud.destinatarioPersonaId, 'US')
-                        : formatUsuarioUG(solicitud.destinatarioNombre, solicitud.destinatarioEmpleo)}
+                      {nombreCompletoAdmin(personas, solicitud.destinatarioPersonaId, solicitud.destinatarioNombre)}
                     </div>
                     <div className="text-xs text-slate-500">
                       Grupo: <strong>{solicitud.destinatarioGrupo || (getUnidadSolicitud(solicitud) === 'US' ? 'US_SEGURIDAD' : 'U.G.')}</strong>
@@ -561,9 +571,7 @@ export const DetalleAprobacionCambioModal: React.FC<DetalleAprobacionCambioModal
                       </div>
                       <div className="mt-2 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
                         ↳ Realizará:{' '}
-                        {getUnidadSolicitud(solicitud) === 'US'
-                          ? resolveApprovedAliasById(personas, solicitud.destinatarioPersonaId, 'US')
-                          : formatUsuarioUG(solicitud.destinatarioNombre, solicitud.destinatarioEmpleo)}
+                        {nombreCompletoAdmin(personas, solicitud.destinatarioPersonaId, solicitud.destinatarioNombre)}
                       </div>
                     </div>
 
@@ -582,9 +590,7 @@ export const DetalleAprobacionCambioModal: React.FC<DetalleAprobacionCambioModal
                           </div>
                           <div className="mt-2 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
                             ↳ Realizará:{' '}
-                            {getUnidadSolicitud(solicitud) === 'US'
-                              ? resolveApprovedAliasById(personas, solicitud.solicitantePersonaId, 'US')
-                              : formatUsuarioUG(solicitud.solicitanteNombre, solicitud.solicitanteEmpleo)}
+                            {nombreCompletoAdmin(personas, solicitud.solicitantePersonaId, solicitud.solicitanteNombre)}
                           </div>
                         </>
                       ) : (

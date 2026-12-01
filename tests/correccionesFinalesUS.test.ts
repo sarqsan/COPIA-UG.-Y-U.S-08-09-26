@@ -11,9 +11,9 @@
  *  CF-04. Incidencia A (Minimización cliente y reglas): sanitizePersonaForUser() y firestore.rules
  *         restringen /personas/{personaId} al titular o ADMIN.
  *  CF-05. Incidencia B (Alias aprobado U.S.): getApprovedAliasUS y resolveApprovedAliasById muestran
- *         únicamente el alias aprobado o «Usuario U.S.» (nunca el nombre histórico).
+ *         el alias aprobado o el nombre histórico ENMASCARADO (3 primeras letras + '*'), nunca el nombre completo.
  *  CF-06. Incidencia B (Servicios y vistas U.S.): evaluarCandidatosCambioIndividualUS y las pantallas U.S.
- *         identifican a los participantes mediante alias aprobado o «Usuario U.S.», preservando el flujo de
+ *         identifican a los participantes mediante alias aprobado o nombre enmascarado (3 letras + '*'), preservando el flujo de
  *         propuesta/revisión/aprobación de alias y la lógica operativa.
  *  CF-07. Incidencia C (Alineación local v4): firestore.rules coincide con PROTECCION_DATOS_AVISO_VERSION
  *         ('2026-11-27-v4') sin promover borradores no aprobados como vigentes.
@@ -38,6 +38,7 @@ import {
 import { sanitizePersonaForUser } from '../src/services/personasService';
 import { evaluarCandidatosCambioIndividualUS } from '../src/services/cambiosService';
 import type { Persona } from '../src/types';
+import { maskDisplayName } from '../src/utils/nameMask';
 
 const REPO_ROOT = process.cwd();
 
@@ -287,7 +288,12 @@ async function run() {
 
       const p3 = res.body.personas.find((p: any) => p.id === 'p-us-3');
       assert.equal(p3.alias, undefined);
-      assert.equal(p3.nombre, 'Usuario U.S.', 'Sin alias aprobado devuelve denominación neutra Usuario U.S.');
+      assert.equal(
+        p3.nombre,
+        'His****** **** *** *****',
+        'Sin alias aprobado recibe el nombre enmascarado (3 primeras letras visibles), nunca el nombre completo ni la etiqueta antigua'
+      );
+      assert.notEqual(p3.nombre, 'Historico Tres Sin Alias');
       assert.equal(p3.telefono, '');
       assert.equal(p3.notas, '');
 
@@ -328,7 +334,7 @@ async function run() {
         fechaActualizacion: '2026-01-02T00:00:00Z',
       };
       const sanitized = sanitizePersonaForUser(rawThirdParty, 'p-us-1');
-      assert.equal(sanitized.nombre, 'Usuario U.S.');
+      assert.equal(sanitized.nombre, maskDisplayName('Apellido Historico Real'));
       assert.equal(sanitized.telefono, '');
       assert.equal(sanitized.notas, '');
       assert.equal(sanitized.diasVacacionesAsignados, undefined);
@@ -342,7 +348,7 @@ async function run() {
       );
     });
 
-    await test('CF-05 Helpers U.S. muestran únicamente alias aprobado o «Usuario U.S.» (nunca nombre histórico)', () => {
+    await test('CF-05 Helpers U.S. muestran alias aprobado o nombre histórico enmascarado (3 letras + asteriscos)', () => {
       const pConAlias: Persona = {
         id: 'p-1',
         nombre: 'Apellido Historico Confidencial',
@@ -370,15 +376,15 @@ async function run() {
         fechaActualizacion: nowIso,
       };
       assert.equal(getApprovedAliasUS(pConAlias), 'Brisa-04');
-      assert.equal(getApprovedAliasUS(pSinAlias), 'Usuario U.S.');
+      assert.equal(getApprovedAliasUS(pSinAlias), maskDisplayName('Apellido Historico Sin Alias'));
       assert.equal(getApprovedAliasUS(null), 'Usuario U.S.');
-      assert.equal(getApprovedVisibleAlias(pSinAlias, 'US'), 'Usuario U.S.');
+      assert.equal(getApprovedVisibleAlias(pSinAlias, 'US'), maskDisplayName('Apellido Historico Sin Alias'));
       assert.equal(resolveApprovedAliasById([pConAlias, pSinAlias], 'p-1'), 'Brisa-04');
-      assert.equal(resolveApprovedAliasById([pConAlias, pSinAlias], 'p-2'), 'Usuario U.S.');
+      assert.equal(resolveApprovedAliasById([pConAlias, pSinAlias], 'p-2'), maskDisplayName('Apellido Historico Sin Alias'));
       assert.equal(resolveApprovedAliasById([pConAlias, pSinAlias], 'desconocido'), 'Usuario U.S.');
     });
 
-    await test('CF-06 Servicios y vistas U.S. utilizan alias aprobado o «Usuario U.S.» sin alterar la lógica operativa', () => {
+    await test('CF-06 Servicios y vistas U.S. utilizan alias aprobado o nombre enmascarado sin alterar la lógica operativa', () => {
       const solicitante: Persona = {
         id: 'p-sol',
         nombre: 'NombreSolicitanteNoVisible',
@@ -432,7 +438,7 @@ async function run() {
         !motivoDesc.includes('NombreRealNoVisible'),
         'Los motivos de incompatibilidad U.S. no deben exponer el nombre histórico'
       );
-      assert.ok(motivoDesc.includes('Usuario U.S.'));
+      assert.ok(motivoDesc.includes(maskDisplayName('NombreRealNoVisible')));
 
       const archivosUS = [
         'src/components/cuadrante/CuadranteUSMensualView.tsx',
@@ -442,7 +448,8 @@ async function run() {
         'src/components/cambios/ResponderContraofertaModal.tsx',
         'src/components/cambios/VerDocumentoCambioModal.tsx',
         'src/components/cambios/DocumentosCambioSection.tsx',
-        'src/components/cambios/DetalleAprobacionCambioModal.tsx',
+        // NOTA (2026-12): DetalleAprobacionCambioModal es exclusivo de ADMIN; por acuerdo de producto
+        // muestra los datos completos resueltos por personaId contra el directorio (ver nombreCompletoAdmin).
         'src/components/ausencias/SolicitarAusenciaUSModal.tsx',
         'src/components/ausencias/DetalleDiasConsumidosModal.tsx',
         'src/services/excelUSCuadranteExport.ts',
@@ -453,8 +460,10 @@ async function run() {
       for (const rel of archivosUS) {
         const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
         assert.ok(
-          src.includes('getApprovedAliasUS') || src.includes('resolveApprovedAliasById'),
-          `${rel} debe usar los helpers de alias aprobado U.S.`
+          src.includes('getApprovedAliasUS') ||
+            src.includes('resolveApprovedAliasById') ||
+            src.includes('getCuadranteDisplayAlias'),
+          `${rel} debe usar los helpers de identidad visible U.S. (alias aprobado o nombre enmascarado)`
         );
       }
     });

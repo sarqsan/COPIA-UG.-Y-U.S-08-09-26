@@ -57,6 +57,7 @@ import { generarWorkbookCuadranteUS } from '../src/services/excelUSCuadranteExpo
 import { buildCuadranteExportPrivacyOptions } from '../src/utils/cuadrantePrivacyMask';
 import { CuadranteMaestro, Persona, ServicioDia, Cuenta } from '../src/types';
 import { ServicioDiaUS } from '../src/types/usTypes';
+import { maskDisplayName } from '../src/utils/nameMask';
 
 const FROZEN_FIRESTORE_RULES_SHA256 =
   '36b9b9879acce66d64e908b5d1c005695dcd187763d3c7278923add7bc736b8a';
@@ -1131,7 +1132,7 @@ async function runSuite() {
       assert.ok(htmlRol2.includes('Santiago'), 'HTML de Rol 2 debe mostrar compañero Rol 1 Santiago');
       assert.ok(htmlRol2.includes('Fenix'), 'HTML de Rol 2 debe mostrar compañero Rol 1 Fenix');
       assert.ok(htmlRol2.includes('Lince'), 'HTML de Rol 2 debe mostrar compañero Rol 2 Lince');
-      assert.ok(htmlRol2.includes('Usuario U.G.'), 'El compañero sin alias aprobado debe mostrarse como Usuario U.G.');
+      assert.ok(htmlRol2.includes(maskDisplayName('NOMBRE REAL OCULTO')) || htmlRol2.includes('Usuario U.G.'), 'El compañero sin alias aprobado debe mostrarse enmascarado o con etiqueta neutra (sin nombre completo)');
       assert.ok(!htmlRol2.includes('SANCHEZ TORRES REAL'), 'Jamás debe filtrar nombre histórico de Rol 2');
       assert.ok(!htmlRol2.includes('NOMBRE REAL OCULTO'), 'Jamás debe filtrar nombre histórico del usuario sin alias');
       assert.ok(!htmlRol2.includes('BrisaUS'), 'Jamás debe mezclar personal U.S.');
@@ -1266,7 +1267,7 @@ async function runSuite() {
       // En el cuadrante, Orion NO debe aparecer activo (sigue pendiente) ni el nombre real
       assert.ok(!htmlCuadranteLegacy.includes('Orion'), 'El alias PENDIENTE_REVISION jamás debe aparecer activo en el cuadrante');
       assert.ok(!htmlCuadranteLegacy.includes('NOMBRE REAL OCULTO'), 'El nombre histórico jamás debe aparecer en el cuadrante');
-      assert.ok(htmlCuadranteLegacy.includes('Usuario U.G.'), 'El usuario sin alias aprobado aparece con etiqueta neutra «Usuario U.G.»');
+      assert.ok(htmlCuadranteLegacy.includes(maskDisplayName('NOMBRE REAL OCULTO')), 'El usuario sin alias aprobado aparece con su nombre histórico ENMASCARADO (3 primeras letras visibles)');
       assert.ok(!htmlCuadranteLegacy.includes('USUARIO U.G. — ROL 1'), 'Jamás debe duplicar el rol en la etiqueta neutra');
     });
 
@@ -1521,8 +1522,8 @@ async function runSuite() {
       assert.equal(getCuadranteDisplayAlias(dirRol1.find((p) => p.id === 'pers-ug-rol1-a'), 'GUARDIA'), 'Santiago');
       assert.equal(getCuadranteDisplayAlias(dirRol2.find((p) => p.id === 'pers-ug-rol2-a'), 'GUARDIA'), 'Arquero');
       assert.equal(getCuadranteDisplayAlias(dirUS.find((p) => p.id === 'pers-us-1'), 'US'), 'HalconUS');
-      assert.equal(getCuadranteDisplayAlias({ nombre: 'SOLO NOMBRE REAL' }, 'GUARDIA'), 'Usuario U.G.');
-      assert.equal(getCuadranteDisplayAlias({ nombre: 'SOLO NOMBRE REAL US' }, 'US'), 'Usuario U.S.');
+      assert.equal(getCuadranteDisplayAlias({ nombre: 'SOLO NOMBRE REAL' }, 'GUARDIA'), maskDisplayName('SOLO NOMBRE REAL'));
+      assert.equal(getCuadranteDisplayAlias({ nombre: 'SOLO NOMBRE REAL US' }, 'US'), maskDisplayName('SOLO NOMBRE REAL US'));
 
       // Vista diaria para Rol 1 en 2026-11-10
       const slotsRol1 = extractDailyAssignedPersonnelUG(fixtures.serviciosUG[0], dirRol1, 'pers-ug-rol1-a');

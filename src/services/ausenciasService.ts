@@ -30,6 +30,7 @@ import {
   ETIQUETA_AUSENCIA_SOBREVENIDA,
   validarPayloadAusenciaSobrevenida,
 } from '../utils/ausenciaSobrevenidaValidator';
+import { maskDisplayName } from '../utils/nameMask';
 
 const INCIDENCIAS_COLLECTION = 'incidencias_ausencia';
 const INCIDENCIAS_STORAGE_KEY = 'incidencias_ausencia_cache_v2';
@@ -218,7 +219,7 @@ export const comunicarAusencia = async (params: {
       tipo: 'SOLICITUD_COBERTURA',
       tipoServicio: 'GUARDIA',
       titulo: `AVISO DE COBERTURA: Guardia del ${fechaServicio} asignada por ausencia sobrevenida del titular.`,
-      mensaje: `Debes presentarte para cubrir la guardia de 24h de ${titularApellido} (${titularRol}) el día ${fechaServicio}. Confirma la recepción en la aplicación. Recuerda: la notificación en la app no sustituye la llamada telefónica reglamentaria.`,
+      mensaje: `Debes presentarte para cubrir la guardia de 24h de ${maskDisplayName(titularApellido)} (${titularRol}) el día ${fechaServicio}. Confirma la recepción en la aplicación. Recuerda: la notificación en la app no sustituye la llamada telefónica reglamentaria.`,
       destinatarioPersonaId: imagAsignada.id,
       linkTab: 'imaginarias',
       referenciaId: incidenciaId,

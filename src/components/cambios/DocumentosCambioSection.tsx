@@ -27,6 +27,7 @@ import {
   CheckCircle,
   AlertTriangle,
 } from 'lucide-react';
+import { maskDisplayName } from '../../utils/nameMask';
 
 interface DocumentosCambioSectionProps {
   currentPersona?: Persona | null;
@@ -143,10 +144,12 @@ export const DocumentosCambioSection: React.FC<DocumentosCambioSectionProps> = (
     party: 'A' | 'B'
   ): string => {
     const p = party === 'A' ? doc.personaA : doc.personaB;
+    const viewerId = effectivePersona?.id;
+    const viewerFull = effectiveIsAdmin || Boolean(viewerId && p.id === viewerId);
     if (isDocUS(doc)) {
-      return resolveApprovedAliasById(sessionPersonas, p.id, 'US');
+      return resolveApprovedAliasById(sessionPersonas, p.id, 'US', { isAdmin: viewerFull });
     }
-    return p.nombre;
+    return viewerFull ? p.nombre : maskDisplayName(p.nombre);
   };
 
   const docsFiltrados = documentos.filter((doc) => {

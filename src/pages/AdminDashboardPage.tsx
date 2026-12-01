@@ -623,7 +623,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                         1. Usuario Solicitante ({esUS ? 'U.S.' : getRolUG(sol.solicitanteEmpleo)})
                       </p>
                       <p className="text-slate-900 dark:text-white font-bold">
-                        {esUS ? sol.solicitanteNombre : formatUsuarioUG(sol.solicitanteNombre, sol.solicitanteEmpleo)}
+                        {personas.find((p) => p.id === sol.solicitantePersonaId)?.nombre || sol.solicitanteNombre}
                       </p>
                       <p className="text-[11px] text-slate-600 dark:text-slate-300">
                         Servicio a transferir: <strong>{sol.fechaServicio}</strong> ({turnoSolTexto})
@@ -637,7 +637,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                         2. Compañero Destinatario ({esUS ? 'U.S.' : getRolUG(sol.destinatarioEmpleo)})
                       </p>
                       <p className="text-slate-900 dark:text-white font-bold">
-                        {esUS ? sol.destinatarioNombre : formatUsuarioUG(sol.destinatarioNombre, sol.destinatarioEmpleo)}
+                        {personas.find((p) => p.id === sol.destinatarioPersonaId)?.nombre || sol.destinatarioNombre}
                       </p>
                       <p className="text-[11px] text-slate-600 dark:text-slate-300">
                         {sol.servicioDevolucionFecha ? (

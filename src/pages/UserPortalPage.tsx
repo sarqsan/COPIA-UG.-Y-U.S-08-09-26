@@ -33,7 +33,8 @@ import { PushNotificationPrompt } from '../components/notificaciones/PushNotific
 import { CambiarPasswordModal } from '../components/auth/CambiarPasswordModal';
 import { MiPerfilAliasModal } from '../components/auth/MiPerfilAliasModal';
 import { ConsultaAvisoPrivacidadModal } from '../components/auth/ConsultaAvisoPrivacidadModal';
-import { getVisibleAlias } from '../utils/aliasHelper';
+import { getVisibleAlias, getApprovedVisibleAlias } from '../utils/aliasHelper';
+import { maskDisplayName } from '../utils/nameMask';
 import { CuadranteMensualView } from '../components/cuadrante/CuadranteMensualView';
 import { CuadranteUSMensualView } from '../components/cuadrante/CuadranteUSMensualView';
 import { clasificarDiaUS } from '../services/cuadranteUSCalendarHelper';
@@ -568,7 +569,7 @@ export const UserPortalPage: React.FC = () => {
               horasTurno: 24,
               tipoIcono: 'shield',
               esTitularOriginal: false,
-              titularOriginalNombre: inc.titularNombre ? formatUsuarioUG(inc.titularNombre, inc.puesto) : undefined,
+              titularOriginalNombre: inc.titularNombre ? maskDisplayName(inc.titularNombre) : undefined,
               estaCambiado: true,
               esCoberturaImaginaria: true,
             });
@@ -682,11 +683,11 @@ export const UserPortalPage: React.FC = () => {
 
         const rolCubridor = inc.puesto || currentPersona.empleo;
         const cubridorNombre = cubridorPersona
-          ? formatUsuarioUG(cubridorPersona, rolCubridor)
+          ? getCuadranteDisplayAlias(cubridorPersona, 'GUARDIA')
           : inc.imaginariaAceptanteNombre
-          ? formatUsuarioUG(inc.imaginariaAceptanteNombre, rolCubridor)
+          ? maskDisplayName(inc.imaginariaAceptanteNombre)
           : inc.imaginariaNotificadaNombre
-          ? formatUsuarioUG(inc.imaginariaNotificadaNombre, rolCubridor)
+          ? maskDisplayName(inc.imaginariaNotificadaNombre)
           : 'Imaginaria de guardia asignado';
 
         lista.push({
@@ -734,7 +735,7 @@ export const UserPortalPage: React.FC = () => {
           motivo: 'AUSENCIA SOBREVENIDA',
           puestoNombre: `${getRolUG(rolCubridor)} (Titular)`,
           imaginariaCubridorId: slotBaja.personaIdReal,
-          imaginariaCubridorNombre: cubridor ? formatUsuarioUG(cubridor, rolCubridor) : 'Imaginaria de guardia',
+          imaginariaCubridorNombre: cubridor ? getCuadranteDisplayAlias(cubridor, 'GUARDIA') : 'Imaginaria de guardia',
           imaginariaCubridorRol: getRolUG(rolCubridor),
           estadoBaja: 'Servicio Cubierto por Imaginaria',
           fechaComunicacion: slotBaja.fechaModificacion,
@@ -778,7 +779,7 @@ export const UserPortalPage: React.FC = () => {
       firmaSolicitante: `ACEPTACION_ELECTRONICA_${currentPersona.id}_${Date.now()}`,
       personaInfo: {
         id: currentPersona.id,
-        nombre: userTipoServicio === 'US' ? getApprovedAliasUS(currentPersona) : currentPersona.nombre,
+        nombre: getCuadranteDisplayAlias(currentPersona, userTipoServicio === 'US' ? 'US' : 'GUARDIA'),
       },
     });
     alert(res.message);
@@ -1003,7 +1004,7 @@ export const UserPortalPage: React.FC = () => {
                         )}
                       </div>
                       <p className="text-[11px] text-slate-600 mt-0.5">
-                        Titular ausente: <strong>{formatUsuarioUG(inc.titularNombre, inc.puesto)}</strong> • Clasificación: AUSENCIA SOBREVENIDA
+                        Titular ausente: <strong>{maskDisplayName(inc.titularNombre)}</strong> • Clasificación: AUSENCIA SOBREVENIDA
                       </p>
                     </div>
 
@@ -1660,7 +1661,7 @@ export const UserPortalPage: React.FC = () => {
                             <h5 className="text-xs font-bold text-slate-900 dark:text-white">
                               {userTipoServicio === 'US'
                                 ? `${resolveApprovedAliasById(personas, sol.solicitantePersonaId, 'US')} solicita que cubras su servicio del ${sol.fechaServicio}`
-                                : `${formatUsuarioUG(sol.solicitanteNombre, sol.solicitanteEmpleo)} solicita que cubras su guardia del ${sol.fechaServicio}`}
+                                : `${resolveApprovedAliasById(personas, sol.solicitantePersonaId, 'GUARDIA')} solicita que cubras su guardia del ${sol.fechaServicio}`}
                             </h5>
                             <p className="text-[11px] text-slate-500 mt-0.5">
                               Tipo: <strong>{sol.tipoCambio === 'IMAGINARIA' ? 'Imaginaria' : 'Guardia 24h'}</strong> • Motivo: {sol.motivo || 'Sin motivo especificado'}
@@ -1733,7 +1734,7 @@ export const UserPortalPage: React.FC = () => {
                               Permuta para el {sol.fechaServicio} a{' '}
                               {userTipoServicio === 'US'
                                 ? resolveApprovedAliasById(personas, sol.destinatarioPersonaId, 'US')
-                                : formatUsuarioUG(sol.destinatarioNombre, sol.destinatarioEmpleo)}
+                                : resolveApprovedAliasById(personas, sol.destinatarioPersonaId, 'GUARDIA')}
                             </h5>
                             <span className="text-[11px] text-slate-500">
                               Enviada el {new Date(sol.fechaSolicitud).toLocaleDateString('es-ES')}
@@ -1765,7 +1766,7 @@ export const UserPortalPage: React.FC = () => {
                               <span>
                                 {userTipoServicio === 'US'
                                   ? resolveApprovedAliasById(personas, sol.destinatarioPersonaId, 'US')
-                                  : formatUsuarioUG(sol.destinatarioNombre, sol.destinatarioEmpleo)}{' '}
+                                  : resolveApprovedAliasById(personas, sol.destinatarioPersonaId, 'GUARDIA')}{' '}
                                 ha propuesto una contraoferta:
                               </span>
                             </div>
@@ -2433,11 +2434,11 @@ export const UserPortalPage: React.FC = () => {
                                 Sustitución Registrada
                               </span>
                               <p className="text-slate-600 dark:text-slate-300">
-                                {pat.estado === 'REALIZADA' ? 'Realizada efectivamente por: ' : 'Sustituida por: '}<strong>{sustituto?.nombre || pat.personaSustitutaNombre}</strong>
+                                {pat.estado === 'REALIZADA' ? 'Realizada efectivamente por: ' : 'Sustituida por: '}<strong>{sustituto ? getApprovedVisibleAlias(sustituto, userTipoServicio) : maskDisplayName(pat.personaSustitutaNombre)}</strong>
                               </p>
                               {pat.personaOriginalNombre && pat.personaId === pat.personaSustitutaId && (
                                 <p className="text-slate-500 dark:text-slate-400 text-[10px]">
-                                  Titular original: {pat.personaOriginalNombre}
+                                  Titular original: {maskDisplayName(pat.personaOriginalNombre)}
                                 </p>
                               )}
                               {pat.motivoSustitucion && (

@@ -684,7 +684,7 @@ export const CuadranteUSMensualView: FC<CuadranteUSMensualViewProps> = ({
                     >
                       <div className="truncate">
                         <div className="flex items-center gap-1 truncate">
-                          <span className="font-bold truncate">{getApprovedAliasUS(p)}</span>
+                          <span className="font-bold truncate">{getApprovedAliasUS(p, { isAdmin })}</span>
                           {esUsuarioActual && (
                             <span className="rounded bg-blue-600 px-1 py-0.2 text-[9px] font-black text-white shrink-0">
                               TÚ
@@ -703,7 +703,7 @@ export const CuadranteUSMensualView: FC<CuadranteUSMensualViewProps> = ({
                       return (
                         <td
                           key={s.fecha}
-                          title={`${getApprovedAliasUS(p)}: ${est.tooltip}${isAdmin && onEditDia ? ' (Haz clic para editar este día)' : ''}`}
+                          title={`${getApprovedAliasUS(p, { isAdmin })}: ${est.tooltip}${isAdmin && onEditDia ? ' (Haz clic para editar este día)' : ''}`}
                           onClick={() => {
                             if (isAdmin && onEditDia) onEditDia(s);
                           }}

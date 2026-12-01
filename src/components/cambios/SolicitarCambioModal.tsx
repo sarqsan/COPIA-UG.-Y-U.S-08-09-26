@@ -11,7 +11,6 @@ import {
   ResultadoTransparenciaCandidatosUS,
 } from '../../services/cambiosService';
 import { SelectorTransparenteCandidatosUS } from './SelectorTransparenteCandidatosUS';
-import { getApprovedAliasUS } from '../../utils/aliasHelper';
 import {
   ArrowRightLeft,
   Calendar,
@@ -24,6 +23,7 @@ import {
   ShieldCheck,
   Info,
 } from 'lucide-react';
+import { getCuadranteDisplayAlias } from '../../utils/cuadranteDisplayHelper';
 
 interface SolicitarCambioModalProps {
   isOpen: boolean;
@@ -598,7 +598,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
       fechaHora: nowIso,
       origenAceptacion: 'SESION_AUTENTICADA_CLIENTE',
       identificadorFirmante: currentPersona.id,
-      nombreCompleto: isUS ? getApprovedAliasUS(currentPersona) : currentPersona.nombre,
+      nombreCompleto: getCuadranteDisplayAlias(currentPersona, isUS ? 'US' : 'GUARDIA'),
       empleo: currentPersona.empleo,
     };
 
@@ -642,7 +642,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
       if (res.success) {
         setSolicitudEnviadaConExito({
           modalidad,
-          destinatarioNombre: isUS ? getApprovedAliasUS(destinatarioSeleccionado) : destinatarioSeleccionado.nombre,
+          destinatarioNombre: getCuadranteDisplayAlias(destinatarioSeleccionado, isUS ? 'US' : 'GUARDIA'),
           destinatarioEmpleo: destinatarioSeleccionado.empleo,
           fecha: itemSeleccionado.label,
           fechaDevolucion:
@@ -879,7 +879,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
                       >
                         {candidatosPermuta.map((c) => (
                           <option key={c.persona.id} value={c.persona.id}>
-                            {c.persona.nombre} ({c.persona.grupo || 'U.G.'}) — {c.serviciosViables.length} servicio(s) intercambiable(s)
+                            {getCuadranteDisplayAlias(c.persona, isUS ? 'US' : 'GUARDIA')} ({c.persona.grupo || 'U.G.'}) — {c.serviciosViables.length} servicio(s) intercambiable(s)
                           </option>
                         ))}
                       </select>
@@ -891,7 +891,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
                     <div>
                       <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1 flex items-center gap-1.5">
                         <ArrowRightLeft className="w-4 h-4 text-blue-600" />
-                        3. Servicio de {destinatarioSeleccionado.nombre} que asumirás tú
+                        3. Servicio de {getCuadranteDisplayAlias(destinatarioSeleccionado, isUS ? 'US' : 'GUARDIA')} que asumirás tú
                       </label>
                       {serviciosPermutaDisponibles.length === 0 ? (
                         <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-500">
@@ -924,12 +924,12 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
                     <div className="p-2 bg-white rounded-lg border border-blue-100 shadow-2xs">
-                      <span className="font-bold text-slate-800 block">Tú ({isUS ? getApprovedAliasUS(currentPersona) : currentPersona.nombre}):</span>
+                      <span className="font-bold text-slate-800 block">Tú ({getCuadranteDisplayAlias(currentPersona, isUS ? 'US' : 'GUARDIA')}):</span>
                       <span className="text-emerald-700 font-semibold block">✓ Quedas libre: día {itemSeleccionado.servicio.fecha}</span>
                       <span className="text-blue-700 font-semibold block">➜ Asumes servicio: día {servicioPermutaSeleccionado.fecha}</span>
                     </div>
                     <div className="p-2 bg-white rounded-lg border border-blue-100 shadow-2xs">
-                      <span className="font-bold text-slate-800 block">{isUS ? getApprovedAliasUS(destinatarioSeleccionado) : destinatarioSeleccionado.nombre}:</span>
+                      <span className="font-bold text-slate-800 block">{getCuadranteDisplayAlias(destinatarioSeleccionado, isUS ? 'US' : 'GUARDIA')}:</span>
                       <span className="text-emerald-700 font-semibold block">✓ Queda libre: día {servicioPermutaSeleccionado.fecha}</span>
                       <span className="text-blue-700 font-semibold block">➜ Asume tu servicio: día {itemSeleccionado.servicio.fecha}</span>
                     </div>
@@ -985,7 +985,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
                     >
                       {candidatosCompatibles.map((p) => (
                         <option key={p.id} value={p.id}>
-                          {p.nombre} ({p.grupo || 'U.G.'}) — Compatible
+                          {getCuadranteDisplayAlias(p, isUS ? 'US' : 'GUARDIA')} ({p.grupo || 'U.G.'}) — Compatible
                         </option>
                       ))}
                     </select>
@@ -1084,7 +1084,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
                 className="rounded text-blue-600 focus:ring-blue-500 w-4 h-4"
               />
               <span className="text-xs font-bold text-slate-900">
-                Firmar electrónicamente como {isUS ? getApprovedAliasUS(currentPersona) : currentPersona.nombre} ({currentPersona.empleo})
+                Firmar electrónicamente como {getCuadranteDisplayAlias(currentPersona, isUS ? 'US' : 'GUARDIA')} ({currentPersona.empleo})
               </span>
             </label>
           </div>
