@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { ConsultaAvisoPrivacidadModal } from '../components/auth/ConsultaAvisoPrivacidadModal';
 import { PROTECCION_DATOS_AVISO_VERSION } from '../constants/proteccionDatosAviso';
+import { BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO } from '../constants/featureFlags';
 
 interface LoginPageProps {
   onLoginComplete?: () => void;
@@ -512,23 +513,28 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
               <span>Sesión verificada en servidor · Bloqueo automático ante fuerza bruta</span>
             </div>
-            <button
-              id="btn-login-aviso-privacidad"
-              type="button"
-              onClick={() => setIsAvisoPrivacidadOpen(true)}
-              className="inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400 dark:hover:text-indigo-300 underline underline-offset-2 cursor-pointer"
-            >
-              <FileCheck2 className="w-3.5 h-3.5" />
-              <span>Consultar Aviso de Privacidad ({PROTECCION_DATOS_AVISO_VERSION})</span>
-            </button>
+            {/* REVERSIÓN TEMPORAL (orden expresa): enlace al Aviso retirado de la pantalla de acceso. */}
+            {BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO && (
+              <button
+                id="btn-login-aviso-privacidad"
+                type="button"
+                onClick={() => setIsAvisoPrivacidadOpen(true)}
+                className="inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400 dark:hover:text-indigo-300 underline underline-offset-2 cursor-pointer"
+              >
+                <FileCheck2 className="w-3.5 h-3.5" />
+                <span>Consultar Aviso de Privacidad ({PROTECCION_DATOS_AVISO_VERSION})</span>
+              </button>
+            )}
           </div>
         </form>
       </div>
 
-      <ConsultaAvisoPrivacidadModal
-        isOpen={isAvisoPrivacidadOpen}
-        onClose={() => setIsAvisoPrivacidadOpen(false)}
-      />
+      {BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO && (
+        <ConsultaAvisoPrivacidadModal
+          isOpen={isAvisoPrivacidadOpen}
+          onClose={() => setIsAvisoPrivacidadOpen(false)}
+        />
+      )}
     </div>
   );
 };

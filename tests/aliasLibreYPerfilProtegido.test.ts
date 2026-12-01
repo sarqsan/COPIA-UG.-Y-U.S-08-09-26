@@ -28,6 +28,7 @@ import {
   PROTECCION_DATOS_TEXTO_ID,
   getProteccionDatosTextoCompleto,
 } from '../src/constants/proteccionDatosAviso';
+import { BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO } from '../src/constants/featureFlags';
 import { getVisibleAlias, validateFreeAlias } from '../src/utils/aliasHelper';
 import { formatUsuarioUG, getApellidoUG } from '../src/utils/ugNomenclatura';
 
@@ -264,18 +265,22 @@ async function run() {
       assert.equal(loginUG.body.perfilAlias.aliasActual, 'MARTINEZ');
       assert.deepEqual(loginUG.body.perfilAlias.camposEditables, ['alias']);
 
-      // Acceso a perfil de edición directa bloqueado con HTTP 451 antes de aceptar v3
-      const blockedProfilePut = await req(baseUrl, 'PUT', '/api/perfil/alias', {
-        headers: { Authorization: `Bearer ${ugToken}` },
-        body: { alias: 'IntentoPrematuro' },
-      });
-      assert.equal(blockedProfilePut.status, 451);
+      // Acceso a perfil bloqueable con HTTP 451 antes de aceptar (solo con el interruptor activo).
+      // REVERSIÓN TEMPORAL (orden expresa): no hay bloqueo; no ejecutar la mutación para no
+      // alterar el escenario de las pruebas siguientes.
+      if (BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO) {
+        const blockedProfilePut = await req(baseUrl, 'PUT', '/api/perfil/alias', {
+          headers: { Authorization: `Bearer ${ugToken}` },
+          body: { alias: 'IntentoPrematuro' },
+        });
+        assert.equal(blockedProfilePut.status, 451);
+      }
     });
 
     // ------------------------------------------------------------------
     // PRUEBA 1: Conservación del alias actual (MANTENER)
     // ------------------------------------------------------------------
-    await test('AL-02 Conservación del alias actual (MANTENER) se registra de forma independiente y mantiene bloqueo hasta aceptar consentimiento', async () => {
+    await test('AL-02 Conservación del alias actual (MANTENER) se registra de forma independiente (bloqueo 451 solo con interruptor activo)', async () => {
       // Consultar perfil antes de aceptar consentimiento
       const perfilAntes = await req(baseUrl, 'GET', '/api/perfil', {
         headers: { Authorization: `Bearer ${ugToken}` },
@@ -296,12 +301,15 @@ async function run() {
       assert.equal(keepRes.body.decisionAlias.aliasAnterior, 'MARTINEZ');
       assert.equal(keepRes.body.decisionAlias.aliasElegido, 'MARTINEZ');
 
-      // PUNTO 7: Aunque ya haya decidido el alias, SIN aceptar el consentimiento v2 sigue bloqueado (HTTP 451)
-      const stillBlocked = await req(baseUrl, 'PUT', '/api/perfil/alias', {
-        headers: { Authorization: `Bearer ${ugToken}` },
-        body: { alias: 'AunBloqueado' },
-      });
-      assert.equal(stillBlocked.status, 451, 'Decidir alias NO debe desbloquear el acceso sin aceptar consentimiento');
+      // PUNTO 7: Aunque ya haya decidido el alias, SIN aceptar el consentimiento sigue bloqueado (HTTP 451).
+      // REVERSIÓN TEMPORAL (orden expresa): sin bloqueo, no ejecutar la mutación.
+      if (BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO) {
+        const stillBlocked = await req(baseUrl, 'PUT', '/api/perfil/alias', {
+          headers: { Authorization: `Bearer ${ugToken}` },
+          body: { alias: 'AunBloqueado' },
+        });
+        assert.equal(stillBlocked.status, 451, 'Decidir alias NO debe desbloquear el acceso sin aceptar consentimiento');
+      }
 
       // Verificar que todavía NO existe aceptación v2 en /aceptaciones_proteccion_datos
       const statusBeforeAccept = await req(baseUrl, 'GET', '/api/proteccion-datos/estado', {

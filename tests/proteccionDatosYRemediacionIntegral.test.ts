@@ -33,6 +33,7 @@ import {
   PROTECCION_DATOS_TEXTO_ID,
   PROTECCION_DATOS_MENSAJE_RECHAZO,
 } from '../src/constants/proteccionDatosAviso';
+import { BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO } from '../src/constants/featureFlags';
 import {
   activateImpersonationMode,
   clearImpersonationMode,
@@ -219,42 +220,74 @@ async function runSuite() {
       assert.ok(!/seguridad/i.test(serialized), 'El aviso no debe contener el término prohibido');
     });
 
-    await test('B4.2 Los 3 perfiles (ADMIN, U.G., U.S.) nacen bloqueados hasta aceptar expresamente (HTTP 451)', async () => {
+    await test('B4.2 Perfiles ADMIN/U.G./U.S. y gate 451 (reversión temporal: no bloqueados; con bloqueo reactivado, 451)', async () => {
       assert.equal(loginAdmin.body.proteccionDatos.aceptadoVigente, false);
       assert.equal(loginUG.body.proteccionDatos.aceptadoVigente, false);
       assert.equal(loginUS.body.proteccionDatos.aceptadoVigente, false);
 
-      // ADMIN bloqueado
-      const adminBlocked1 = await req(baseUrl, 'POST', '/api/auth/invitaciones', {
-        headers: { Authorization: `Bearer ${adminToken}` },
-        body: { grupo: 'U.G.' },
-      });
-      assert.equal(adminBlocked1.status, 451);
-      assert.equal(adminBlocked1.body.code, 'DATA_PROTECTION_ACCEPTANCE_REQUIRED');
+      // REVERSIÓN TEMPORAL (orden expresa del propietario): con el bloqueo desactivado los
+      // perfiles NO son bloqueados (nunca 451); con el bloqueo reactivado rige el 451 original.
+      if (BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO) {
+        // ADMIN bloqueado
+        const adminBlocked1 = await req(baseUrl, 'POST', '/api/auth/invitaciones', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+          body: { grupo: 'U.G.' },
+        });
+        assert.equal(adminBlocked1.status, 451);
+        assert.equal(adminBlocked1.body.code, 'DATA_PROTECTION_ACCEPTANCE_REQUIRED');
 
-      const adminBlocked2 = await req(baseUrl, 'POST', '/api/admin/respaldos/restaurar', {
-        headers: { Authorization: `Bearer ${adminToken}` },
-        body: { backupId: 'bkp-ug-test-001' },
-      });
-      assert.equal(adminBlocked2.status, 451);
+        const adminBlocked2 = await req(baseUrl, 'POST', '/api/admin/respaldos/restaurar', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+          body: { backupId: 'bkp-ug-test-001' },
+        });
+        assert.equal(adminBlocked2.status, 451);
 
-      const adminBlocked3 = await req(baseUrl, 'GET', '/api/proteccion-datos/constancias', {
-        headers: { Authorization: `Bearer ${adminToken}` },
-      });
-      assert.equal(adminBlocked3.status, 451);
+        const adminBlocked3 = await req(baseUrl, 'GET', '/api/proteccion-datos/constancias', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        });
+        assert.equal(adminBlocked3.status, 451);
 
-      // U.G. bloqueado
-      const ugBlocked = await req(baseUrl, 'POST', '/api/documentos/verificar', {
-        headers: { Authorization: `Bearer ${ugToken}` },
-        body: { documento: {} },
-      });
-      assert.equal(ugBlocked.status, 451);
+        // U.G. bloqueado
+        const ugBlocked = await req(baseUrl, 'POST', '/api/documentos/verificar', {
+          headers: { Authorization: `Bearer ${ugToken}` },
+          body: { documento: {} },
+        });
+        assert.equal(ugBlocked.status, 451);
 
-      // U.S. bloqueado
-      const usBlocked = await req(baseUrl, 'GET', '/api/ausencias-us/resumen-operativo', {
-        headers: { Authorization: `Bearer ${usToken}` },
-      });
-      assert.equal(usBlocked.status, 451);
+        // U.S. bloqueado
+        const usBlocked = await req(baseUrl, 'GET', '/api/ausencias-us/resumen-operativo', {
+          headers: { Authorization: `Bearer ${usToken}` },
+        });
+        assert.equal(usBlocked.status, 451);
+      } else {
+        const adminAllowed1 = await req(baseUrl, 'POST', '/api/auth/invitaciones', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+          body: { grupo: 'U.G.' },
+        });
+        assert.notEqual(adminAllowed1.status, 451);
+
+        const adminAllowed2 = await req(baseUrl, 'POST', '/api/admin/respaldos/restaurar', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+          body: { backupId: 'bkp-ug-test-001' },
+        });
+        assert.notEqual(adminAllowed2.status, 451);
+
+        const adminAllowed3 = await req(baseUrl, 'GET', '/api/proteccion-datos/constancias', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        });
+        assert.notEqual(adminAllowed3.status, 451);
+
+        const ugAllowed = await req(baseUrl, 'POST', '/api/documentos/verificar', {
+          headers: { Authorization: `Bearer ${ugToken}` },
+          body: { documento: {} },
+        });
+        assert.notEqual(ugAllowed.status, 451);
+
+        const usAllowed = await req(baseUrl, 'GET', '/api/ausencias-us/resumen-operativo', {
+          headers: { Authorization: `Bearer ${usToken}` },
+        });
+        assert.notEqual(usAllowed.status, 451);
+      }
     });
 
     await test('B4.3 Intentos de bypass en /api/proteccion-datos/aceptar son rechazados (401/400/409)', async () => {
@@ -351,7 +384,15 @@ async function runSuite() {
       const blockedAgain = await req(baseUrl, 'GET', '/api/ausencias-us/resumen-operativo', {
         headers: { Authorization: `Bearer ${usToken}` },
       });
-      assert.equal(blockedAgain.status, 451, 'Con versión anterior debe volver a bloquear con 451');
+      if (BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO) {
+        assert.equal(blockedAgain.status, 451, 'Con versión anterior debe volver a bloquear con 451');
+      } else {
+        assert.notEqual(
+          blockedAgain.status,
+          451,
+          'Reversión temporal vigente: versión obsoleta NO debe bloquear con 451'
+        );
+      }
 
       // Re-aceptar versión vigente para las pruebas siguientes
       const reAccept = await req(baseUrl, 'POST', '/api/proteccion-datos/aceptar', {
@@ -366,16 +407,25 @@ async function runSuite() {
       assert.equal(reAccept.body.proteccionDatos.aceptadoVigente, true);
     });
 
-    await test('B4.6 Frontend App.tsx bloquea montaje de AdminLayout y UserPortalPage si !dataProtectionAccepted', () => {
+    await test('B4.6 Frontend App.tsx: gate tras interruptor temporal (reversión orden expresa 2026-12)', () => {
       const appSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/App.tsx'), 'utf8');
       const modalSrc = fs.readFileSync(
         path.join(REPO_ROOT, 'src/components/auth/AvisoProteccionDatosModal.tsx'),
         'utf8'
       );
-      assert.ok(appSrc.includes('if (!dataProtectionAccepted)'), 'App.tsx debe bloquear por dataProtectionAccepted');
+      assert.ok(
+        appSrc.includes('BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO && !dataProtectionAccepted'),
+        'App.tsx debe activar el gate únicamente con el interruptor de reversión temporal habilitado'
+      );
       assert.ok(appSrc.includes('<AvisoProteccionDatosModal />'));
-      assert.ok(appSrc.indexOf('if (!dataProtectionAccepted)') < appSrc.indexOf('<AdminLayout />'));
-      assert.ok(appSrc.indexOf('if (!dataProtectionAccepted)') < appSrc.indexOf('<UserPortalPage />'));
+      assert.ok(
+        appSrc.indexOf('BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO && !dataProtectionAccepted') <
+          appSrc.indexOf('<AdminLayout />')
+      );
+      assert.ok(
+        appSrc.indexOf('BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO && !dataProtectionAccepted') <
+          appSrc.indexOf('<UserPortalPage />')
+      );
       assert.ok(modalSrc.includes('btn-rechazar-proteccion-datos'));
       assert.ok(modalSrc.includes('No confirmar lectura'));
       assert.ok(modalSrc.includes('PROTECCION_DATOS_MENSAJE_RECHAZO'));

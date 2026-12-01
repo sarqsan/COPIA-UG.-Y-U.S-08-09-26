@@ -30,6 +30,7 @@ import {
   PROTECCION_DATOS_AVISO_VERSION,
   PROTECCION_DATOS_TEXTO_ID,
 } from '../src/constants/proteccionDatosAviso';
+import { BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO } from '../src/constants/featureFlags';
 import {
   getApprovedAliasUS,
   getApprovedVisibleAlias,
@@ -235,14 +236,18 @@ async function run() {
     const adminToken = (loginAdmin.body.sessionToken || loginAdmin.body.token) as string;
     assert.ok(adminToken, 'Debe recibir sessionToken de admin válido');
 
-    await test('CF-01 GET /api/personas/directorio-operativo exige autenticación (401) y aceptación vigente del Aviso v4 (451)', async () => {
+    await test('CF-01 GET /api/personas/directorio-operativo exige sesión (401); gate Aviso v4 condicional al interruptor temporal', async () => {
       const anon = await httpReq(baseUrl, 'GET', '/api/personas/directorio-operativo');
       assert.equal(anon.status, 401);
 
       const sinAviso = await httpReq(baseUrl, 'GET', '/api/personas/directorio-operativo', {
         headers: { Authorization: `Bearer ${usToken}` },
       });
-      assert.equal(sinAviso.status, 451);
+      if (BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO) {
+        assert.equal(sinAviso.status, 451);
+      } else {
+        assert.notEqual(sinAviso.status, 451, 'Reversión temporal: sin aceptación no debe bloquear con 451');
+      }
     });
 
     // Aceptar aviso v4 para ambos usuarios

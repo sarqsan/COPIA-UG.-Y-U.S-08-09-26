@@ -32,6 +32,7 @@ import {
   PROTECCION_DATOS_VERSIONES_ANTERIORES,
   getProteccionDatosTextoCompleto,
 } from '../src/constants/proteccionDatosAviso';
+import { BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO } from '../src/constants/featureFlags';
 
 const REPO_ROOT = process.cwd();
 
@@ -352,7 +353,7 @@ async function run() {
     assert.equal(loginAdmin.status, 200);
     const adminToken = loginAdmin.body.sessionToken as string;
 
-    await test('V4-04 Separación estricta entre constancia de lectura v4, consentimientos específicos y decisión/propuesta de alias (incluyendo elección voluntaria de nombre/apellido)', async () => {
+    await test('V4-04 Separación estricta (stillBlocked 451 solo con interruptor activo) entre constancia de lectura v4, consentimientos específicos y decisión/propuesta de alias (incluyendo elección voluntaria de nombre/apellido)', async () => {
       // 1. Mezclar campos de alias en /api/proteccion-datos/aceptar es rechazado (HTTP 403)
       const mixed = await httpReq(baseUrl, 'POST', '/api/proteccion-datos/aceptar', {
         headers: { Authorization: `Bearer ${ugToken}` },
@@ -383,11 +384,15 @@ async function run() {
       assert.equal(aliasDec.body.propuestaPendiente.estado, 'PENDIENTE_REVISION');
 
       // Sigue bloqueado ante v4 (la decisión sobre el alias NO sustituye la lectura del aviso)
-      const stillBlocked = await httpReq(baseUrl, 'PUT', '/api/perfil/alias', {
-        headers: { Authorization: `Bearer ${ugToken}` },
-        body: { alias: 'OtroIntento' },
-      });
-      assert.equal(stillBlocked.status, 451);
+      // REVERSIÓN TEMPORAL (orden expresa): sin bloqueo 451; no ejecutar la mutación para no
+      // interferir con la aprobación posterior de la propuesta "Carlos" en V4-05.
+      if (BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO) {
+        const stillBlocked = await httpReq(baseUrl, 'PUT', '/api/perfil/alias', {
+          headers: { Authorization: `Bearer ${ugToken}` },
+          body: { alias: 'OtroIntento' },
+        });
+        assert.equal(stillBlocked.status, 451);
+      }
 
       // Comprobación en UI del modal de separación explícita
       const modalSrc = fs.readFileSync(
@@ -400,7 +405,7 @@ async function run() {
       assert.ok(modalSrc.includes('Este es tu alias actual: {aliasActual}'));
     });
 
-    await test('V4-05 Actualización a v4 bloquea cuentas con v3 (HTTP 451 / 409) y al confirmar v4 conserva íntegro el historial v1 -> v2 -> v3 -> v4', async () => {
+    await test('V4-05 Actualización a v4 (gate 451 solo con interruptor activo) y conservación íntegra del historial v1 -> v4 y al confirmar v4 conserva íntegro el historial v1 -> v2 -> v3 -> v4', async () => {
       // Estado previo: tenía v3, por tanto aceptadoVigente es false frente a v4
       const estadoAntes = await httpReq(baseUrl, 'GET', '/api/proteccion-datos/estado', {
         headers: { Authorization: `Bearer ${ugToken}` },

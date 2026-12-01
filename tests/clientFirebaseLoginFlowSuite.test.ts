@@ -45,6 +45,7 @@ import {
   PROTECCION_DATOS_AVISO_VERSION,
   PROTECCION_DATOS_TEXTO_ID,
 } from '../src/constants/proteccionDatosAviso';
+import { BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO } from '../src/constants/featureFlags';
 
 const TEST_PROJECT_ID = 'startup-sanctuary-sln7n';
 const TEST_DB_ID = 'ai-studio-copiaparaarenare-515803b6-e919-45f1-b85c-678bfaf81f13';
@@ -491,12 +492,17 @@ async function run() {
       assert.equal(JSON.stringify(capturedHeaders[0]).includes(secretPassword), false);
       assert.equal(capturedBodies[0].firebaseIdToken, adminToken);
 
-      // Sin Aviso v4 aceptado, las rutas operativas/admin responden 451
+      // Sin Aviso v4 aceptado, las rutas operativas/admin responden 451 (solo con interruptor activo)
+      // REVERSIÓN TEMPORAL (orden expresa): sin bloqueo; la aceptación posterior se registra igualmente.
       const rSyncBeforeV4 = await fetch(`${apiBase}/api/admin/indices/sincronizar`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${adminToken}` },
       });
-      assert.equal(rSyncBeforeV4.status, 451);
+      if (BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO) {
+        assert.equal(rSyncBeforeV4.status, 451);
+      } else {
+        assert.notEqual(rSyncBeforeV4.status, 451, 'Reversión temporal: no debe bloquear con 451');
+      }
 
       // Aceptar Aviso v4 con ADMIN 1
       const rAcceptAdmin = await fetch(`${apiBase}/api/proteccion-datos/aceptar`, {
