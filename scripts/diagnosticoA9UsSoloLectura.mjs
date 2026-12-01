@@ -36,6 +36,7 @@
  *
  * Uso (Google Cloud Shell, desde la raíz del repo, con `gcloud auth login` hecho):
  *   node diagnosticoA9UsSoloLectura.mjs                  # sondeo A9 (como antes)
+ *   node diagnosticoA9UsSoloLectura.mjs --unidad=ug      # sondeo solo U.G.; --unidad=todas barre todas las cuentas
  *   node diagnosticoA9UsSoloLectura.mjs --precheck-b     # PRECHECK Opción B (¿destino libre?), GET-only
  *   node diagnosticoA9UsSoloLectura.mjs --modo-operador --confirmo-operador
  *      # localiza US-A9-1 e imprime LOS VALORES (uid, correos, username) ÚNICAMENTE
@@ -314,7 +315,15 @@ function isUsCuenta(cuenta, personasById) {
   return { isUs: isUsDirect || isUsPersona, persona };
 }
 
-function buildUsRows(cuentas, personas, authLinks, fbUsers) {
+function normalizeUnitArg(argv = []) {
+  const raw = String((argv.find((a) => String(a).startsWith('--unidad=')) || '').split('=')[1] || 'us').toLowerCase();
+  if (raw === 'guard' || raw === 'ug') return 'ug';
+  if (raw === 'todas' || raw === 'all') return 'todas';
+  return 'us';
+}
+const UNIT_LABELS = { us: 'cuentasUs', ug: 'cuentasUG', todas: 'cuentasTodas' };
+
+function buildUsRows(cuentas, personas, authLinks, fbUsers, unit = 'us') {
   const personasById = new Map(personas.map((p) => [String(p.id), p.data]));
   const authLinkByFirebaseUid = new Map(authLinks.map((l) => [String(l.id), l]));
   const fbByLocalId = new Map(fbUsers.map((u) => [String(u?.localId || '').trim(), u]));
@@ -322,7 +331,9 @@ function buildUsRows(cuentas, personas, authLinks, fbUsers) {
   const usRows = [];
   for (const c of cuentas) {
     const { isUs, persona } = isUsCuenta(c.data, personasById);
-    if (!isUs) continue;
+    if (unit === 'us' && !isUs) continue;
+    if (unit === 'ug' && isUs) continue;
+    if (!['us', 'ug', 'todas'].includes(unit)) continue;
     const cuentaUid = String(c.data?.uid || c.id || '').trim();
     let authUser = fbByLocalId.get(cuentaUid);
     let viaDirect = Boolean(authUser);
@@ -346,9 +357,10 @@ function collectSensitiveNeedles(cuentas, authLinks, fbUsers) {
   return sensible;
 }
 
-function analyze({ cuentas, personas, authLinks, fbUsers }) {
+function analyze({ cuentas, personas, authLinks, fbUsers }, unit = 'us') {
+  const label = UNIT_LABELS[unit] || UNIT_LABELS.us;
   const sensible = collectSensitiveNeedles(cuentas, authLinks, fbUsers);
-  const usRows = buildUsRows(cuentas, personas, authLinks, fbUsers);
+  const usRows = buildUsRows(cuentas, personas, authLinks, fbUsers, unit);
   const authLinkByFirebaseUid = new Map(authLinks.map((l) => [String(l.id), l]));
 
   const candidates = [];
@@ -369,11 +381,12 @@ function analyze({ cuentas, personas, authLinks, fbUsers }) {
   }
 
   const lines = [];
-  lines.push('DIAGNÓSTICO A9-41807 — cuentas U.S. incompatible(s) con el canónico del login de producción 418af07');
+  lines.push('DIAGNÓSTICO A9-41807 — cuentas incompatible(s) con el canónico del login de producción 418af07');
   lines.push('MODO: SOLO LECTURA · NINGÚN VALOR REAL IMPRESO');
-  lines.push(`cuentasUsEvaluadas: ${usRows.length}`);
-  lines.push(`cuentasUsA9_noCanonico: ${cuentasUsNoCanonico}`);
-  lines.push(`cuentasUsA9_ningunCandidato: ${cuentasUsNingunCandidato}`);
+  lines.push(`unidad: ${unit}`);
+  lines.push(`${label}Evaluadas: ${usRows.length}`);
+  lines.push(`${label}A9_noCanonico: ${cuentasUsNoCanonico}`);
+  lines.push(`${label}A9_ningunCandidato: ${cuentasUsNingunCandidato}`);
   lines.push('(el login de producción 418af07 acepta 1 canónico + hasta 5 legacy; ver q4)');
   candidates.forEach((cand, i) => {
     lines.push(`== candidata A9 n.º ${i + 1} ==`);
@@ -643,6 +656,14 @@ function selftest() {
   const opZero = operadorFlow({ cuentas: cuentas.slice(0, 1), personas, authLinks, fbUsers: fbUsers.filter((u) => u.localId === 'uid-syn-01') });
   expect(opZero.exitCode === 4, 'operador aborta sin candidata A9');
 
+  const todas = analyze({ cuentas, personas, authLinks, fbUsers }, 'todas');
+  assertAnonymized(todas.text, todas.sensible);
+  expect(todas.text.includes('unidad: todas'), 'selftest todas unidad');
+  expect(todas.text.includes('cuentasTodasEvaluadas: 3'), 'selftest todas evalúa 3');
+  expect(todas.text.includes('cuentasTodasA9_noCanonico: 1'), 'selftest todas detecta 1 no canónica');
+  const ug = analyze({ cuentas, personas, authLinks, fbUsers }, 'ug');
+  expect(ug.text.includes('cuentasUGEvaluadas: 1'), 'selftest ug evalúa 1');
+
   console.log(text);
   console.log('SELFTEST OK (fixture sintética, sin red; incluye PRECHECK y MODO OPERADOR)');
 }
@@ -655,6 +676,10 @@ async function main() {
 
   const precheckMode = process.argv.includes('--precheck-b');
   const operadorMode = process.argv.includes('--modo-operador');
+  const unit = normalizeUnitArg(process.argv);
+  if (unit !== 'us' && (precheckMode || operadorMode)) {
+    throw new Error('--unidad solo aplica al sondeo A9; --precheck-b y --modo-operador operan sobre la única candidata U.S.');
+  }
   if (operadorMode && !process.argv.includes('--confirmo-operador')) {
     throw new Error('--modo-operador requiere también --confirmo-operador. Su salida es CONFIDENCIAL: solo en el terminal del administrador ejecutor; nunca en chats, tickets, informes ni Git.');
   }
@@ -697,7 +722,7 @@ async function main() {
 
   const { text, sensible } = precheckMode
     ? precheckB({ cuentas, personas, authLinks, fbUsers })
-    : analyze({ cuentas, personas, authLinks, fbUsers });
+    : analyze({ cuentas, personas, authLinks, fbUsers }, unit);
   assertAnonymized(text, [...sensible, accessToken]);
   console.log(text);
   console.log('PUERTA DE ANONIMIZACIÓN: OK');
