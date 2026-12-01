@@ -145,7 +145,15 @@ Ninguno es necesario. Servicio de reset por email, SMS OTP o terceros implicarí
 | 13 | Sin contraseñas en registros/trazas | T-13 (captura de `console.*` + volcado de auditoría persistida) | ✔ PASS |
 | 14 | Errores servidor sin estado incoherente | T-14 (a–f: 503 sin credenciales fail-closed, cuenta y clave intactas; 404; 400 confirmación; 400 modo; 400 WEAK_PASSWORD; fábrica real sin credenciales → unconfigured) + T-15 | ✔ PASS |
 
-Complementos: T-06b (derivación determinista `GARCÍA→garciarol1`, `RAMÍREZ→ramirezrol2`, `PEÑA→penarol2`).
+Complementos añadidos en la orden de activación (2026-12-01):
+
+| Caso | Test | Resultado |
+|---|---|---|
+| Usuario nunca activado: acceso con identificador/contraseña inicial y cambio obligatorio | T-16 (ciclo completo: login inicial → cambio forzado → definitiva OK → inicial rechazada) | ✔ PASS |
+| Contraseña anterior rechazada tras restablecer (A) | T-17 (doble restablecimiento; la previa queda inválida; la nueva válida) | ✔ PASS |
+| Separación U.G. (GUARDIA/Rol 1) y U.S. (US/Rol 2) preservada | T-18 | ✔ PASS |
+
+Resultado global de la suite específica: **19/19 PASS** (`npm run test:restablecimiento-admin`); derivación determinista en T-06b (`GARCÍA→garciarol1`, `RAMÍREZ→ramirezrol2`, `PEÑA→penarol2`).
 
 ### Regresión de la suite existente — **cero regresiones**
 `test:recuperacion-acceso` 19/19 · `test:zero-iam` 10/10 · `test:orden-prioritaria` 8/8 · `test:phase2-auth` 10/10 · `test:client-login` 6/6 · `test:transition` 4/4 · `test:remediacion` 37/37 · `test:integridad-datos` 9/9 · `test:correcciones-us` 7/7 · `test:alias-libre` 9/9 · `tsc --noEmit` limpio · `npm run build` OK.
@@ -197,7 +205,7 @@ Pasos exactos (los ejecuta el propietario; **no** los ejecuté):
 
 ## 11. Estado final y autorización requerida
 
-**[Acreditado]** Rama `arena/d66cf238-copia-ug-y-u-s-08-09-26`, commit de trabajo (ver `git log -1`; mensaje `feat(admin): restablecimiento administrativo de contraseña y activación inicial`). Sin push, sin merge, sin deploy. Lint limpio, build OK, 16/16 tests nuevos y todas las suites previas en verde.
+**[Acreditado]** Rama `arena/d66cf238-copia-ug-y-u-s-08-09-26`, commit de trabajo (ver `git log -1`; mensaje `feat(admin): restablecimiento administrativo de contraseña y activación inicial`). Sin push, sin merge, sin deploy. Lint limpio, build OK, 19/19 tests nuevos y todas las suites previas en verde (`npm test` completo alcanzó la última suite y finalizó con código 0).
 
 **Para cerrar §12 en producción falta UNA decisión del propietario (orden §10):**
 1. Autorizar la puesta en servicio del mecanismo A (pasos de §8) — operación de infraestructura con credencial de administrador; **o bien**
