@@ -1793,6 +1793,93 @@ export async function activarAccesoCuentaAdmin(params: {
   }
 }
 
+export interface RestablecerPasswordCuentaResult {
+  success: boolean;
+  code?: string;
+  cuentaUid?: string;
+  username?: string;
+  nombre?: string;
+  rol?: 'ADMIN' | 'USUARIO';
+  canonicalEmail?: string;
+  identityEmail?: string;
+  authUid?: string;
+  requiereCambioCredenciales?: boolean;
+  preservedUid?: boolean;
+  identityCorrespondence?: 'AUTH_UID_IGUAL_CUENTA_UID' | 'VINCULO_AUTH_LINKS_VERIFICADO';
+  temporaryPassword?: string;
+  error?: string;
+  guidance?: string;
+}
+
+export async function restablecerPasswordCuentaAdmin(params: {
+  cuentaUid: string;
+  mode?: 'GENERATE' | 'MANUAL';
+  temporaryPassword?: string;
+  confirm: true;
+}): Promise<RestablecerPasswordCuentaResult> {
+  if (!getAuthSessionToken()) {
+    return { success: false, error: 'Sesión no autenticada.' };
+  }
+  try {
+    const res = await fetch('/api/admin/cuentas/restablecer-password', {
+      method: 'POST',
+      headers: buildAuthenticatedHeaders(),
+      cache: 'no-store',
+      body: JSON.stringify(params),
+    });
+    const data = await res.json().catch(() => ({}));
+    return {
+      ...(data as RestablecerPasswordCuentaResult),
+      success: Boolean(res.ok && data?.success),
+      error: res.ok && data?.success ? undefined : data?.error || 'No se pudo restablecer la contraseña.',
+    };
+  } catch {
+    return { success: false, error: 'Error de conexión al restablecer la contraseña.' };
+  }
+}
+
+export interface ActivacionInicialCuentaResult {
+  success: boolean;
+  code?: string;
+  cuentaUid?: string;
+  username?: string;
+  nombre?: string;
+  rol?: 'ADMIN' | 'USUARIO';
+  canonicalEmail?: string;
+  requiereCambioCredenciales?: boolean;
+  initialCredentials?: {
+    username: string;
+    password: string;
+  };
+  error?: string;
+  guidance?: string;
+}
+
+export async function activacionInicialCuentaAdmin(params: {
+  cuentaUid: string;
+  confirm: true;
+}): Promise<ActivacionInicialCuentaResult> {
+  if (!getAuthSessionToken()) {
+    return { success: false, error: 'Sesión no autenticada.' };
+  }
+  try {
+    const res = await fetch('/api/admin/cuentas/activacion-inicial', {
+      method: 'POST',
+      headers: buildAuthenticatedHeaders(),
+      cache: 'no-store',
+      body: JSON.stringify(params),
+    });
+    const data = await res.json().catch(() => ({}));
+    return {
+      ...(data as ActivacionInicialCuentaResult),
+      success: Boolean(res.ok && data?.success),
+      error: res.ok && data?.success ? undefined : data?.error || 'No se pudo completar la activación inicial.',
+    };
+  } catch {
+    return { success: false, error: 'Error de conexión al activar la cuenta.' };
+  }
+}
+
 export interface ActivarAccesoLoteResponse {
   success: boolean;
   summary?: {

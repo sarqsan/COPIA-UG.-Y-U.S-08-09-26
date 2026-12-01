@@ -15,7 +15,7 @@ import {
   CheckCircle2,
   Clock,
   AlertTriangle,
-  HelpCircle,
+  ShieldCheck,
 } from 'lucide-react';
 
 interface CuentaTableProps {
@@ -27,8 +27,8 @@ interface CuentaTableProps {
   onToggleActive: (cuenta: Cuenta) => void;
   onEditCuenta: (cuenta: Cuenta) => void;
   onDeleteCuenta: (cuenta: Cuenta) => void;
-  onActivateAccess?: (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => void;
-  onOpenRecoveryHelp?: (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => void;
+  onResetPassword?: (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => void;
+  onInitialActivation?: (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => void;
 }
 
 export const CuentaTable: React.FC<CuentaTableProps> = ({
@@ -40,8 +40,8 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
   onToggleActive,
   onEditCuenta,
   onDeleteCuenta,
-  onActivateAccess,
-  onOpenRecoveryHelp,
+  onResetPassword,
+  onInitialActivation,
 }) => {
   const getPersonaNombre = (personaId: string | null) => {
     if (!personaId) return null;
@@ -229,29 +229,29 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
                   {/* Acciones */}
                   <td className="px-4 py-3.5 text-right">
                     <div className="flex items-center justify-end gap-1.5 flex-wrap">
-                      {onActivateAccess && needsActivation && (
+                      {onInitialActivation && needsActivation && (
                         <button
-                          id={`btn-activar-acceso-${cuenta.uid}`}
+                          id={`btn-activacion-inicial-${cuenta.uid}`}
                           type="button"
-                          onClick={() => onActivateAccess(cuenta, authStatus)}
-                          title="Activar acceso ordinario por usuario y contraseña conservando la cuenta histórica"
+                          onClick={() => onInitialActivation(cuenta, authStatus)}
+                          title="Primer acceso: identificador y contraseña iniciales (apellido + rol). Solo para cuentas nunca activadas."
                           className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-emerald-700 transition cursor-pointer shadow-2xs"
                         >
                           <KeyRound className="h-3.5 w-3.5" />
-                          <span>Activar acceso</span>
+                          <span>Activación inicial</span>
                         </button>
                       )}
 
-                      {onOpenRecoveryHelp && cuenta.activo && !needsActivation && (
+                      {onResetPassword && cuenta.activo && (!authStatus || authStatus.passwordAuthStatus === 'ACTIVE' || (authStatus.linksCount ?? 0) > 0) && (
                         <button
-                          id={`btn-recuperar-acceso-${cuenta.uid}`}
+                          id={`btn-restablecer-password-${cuenta.uid}`}
                           type="button"
-                          onClick={() => onOpenRecoveryHelp(cuenta, authStatus)}
-                          title="Guía de recuperación en caso de contraseña olvidada"
+                          onClick={() => onResetPassword(cuenta, authStatus)}
+                          title="Restablecer contraseña sobre la identidad EXISTENTE (usuario, UID y vínculos preservados)"
                           className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900 dark:bg-indigo-950/40 dark:text-indigo-300 transition cursor-pointer"
                         >
-                          <HelpCircle className="h-3.5 w-3.5" />
-                          <span>Recuperar</span>
+                          <ShieldCheck className="h-3.5 w-3.5" />
+                          <span>Restablecer contraseña</span>
                         </button>
                       )}
 
@@ -345,14 +345,25 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <Badge tipo="estado" valor={cuenta.activo} size="sm" />
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {onActivateAccess && needsActivation && (
+                  {onInitialActivation && needsActivation && (
                     <button
                       type="button"
-                      onClick={() => onActivateAccess(cuenta, authStatus)}
+                      onClick={() => onInitialActivation(cuenta, authStatus)}
                       className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-bold text-white flex items-center gap-1"
                     >
                       <KeyRound className="w-3.5 h-3.5" />
-                      <span>Activar acceso</span>
+                      <span>Activación inicial</span>
+                    </button>
+                  )}
+
+                  {onResetPassword && cuenta.activo && (!authStatus || authStatus.passwordAuthStatus === 'ACTIVE' || (authStatus.linksCount ?? 0) > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => onResetPassword(cuenta, authStatus)}
+                      className="rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-xs font-bold text-indigo-700 flex items-center gap-1 dark:border-indigo-900 dark:bg-indigo-950 dark:text-indigo-300"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>Restablecer contraseña</span>
                     </button>
                   )}
 
