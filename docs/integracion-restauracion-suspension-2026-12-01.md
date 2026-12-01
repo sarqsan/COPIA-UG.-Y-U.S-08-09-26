@@ -104,5 +104,15 @@ Resumen (detalle íntegro en `docs/restablecimiento-administrativo-password-2026
 10. Sigue abierta la **contradicción histórica 15/16 vs 42/42** de la orden de recuperación (no la resuelve esta integración). **[Pendiente histórico]**
 11. `dist/` se genera en local y queda fuera de git (convención del repo); nada que ocultar ni que publicar hoy.
 
+## 9. Cierre y verificación en CI (orden de 2026-12-01, cierre)
+
+- **Baselines corregidos:** son **6** archivos de prueba (no «7»): `retiradaMatriculasYGoogleLogin` (RG-04), `clientFirebaseLoginFlowSuite` (L-04), `phase2OrdinaryAuthSuite` (D-04), `privacidadDescargasCuadrante`, `recuperacionAccesoGeneral` (R-08), `visualizacionCuadrantesAlias` (VC-10). Todas las aserciones siguen siendo `assert.equal(hash, hash_esperado)` — misma fuerza, nuevo valor de reglas.
+- **Prueba dinámica de Firestore (emulador oficial) EJECUTADA EN CI Y EN VERDE** el 2026-12-01 sobre este commit: push `d8ae1d9` y evento `pull_request` del PR #10 — job «Lint, Build, Tests y Emulador Oficial Firestore» ✓ (Java 21 + Firebase CLI 14.x; `npm run test:rules:emulator`):
+  - Suite oficial Rules Emulator: **sin errores (332 aserciones verificadas)** — incluye la matriz NUEVA de suspensión individual (usuario y administrador suspendidos denegados en lecturas/escrituras operativas y Zero-IAM, bypass por claim ignorado, lectura de la propia cuenta permitida solo para informar del estado, y reactivación que restaura el acceso sin recrear);
+  - Suite distribuida + respaldo >1 MiB: **298/298**;
+  - Suite REST Zero-IAM: **17/17**.
+- **Token OAuth:** precisión obligatoria añadida en `restablecimiento-administrativo-password-2026-12-01.md` §8A — que la aplicación descarte el token **no equivale a su revocación en Google** (caduca en ~1 h o se revoca en `myaccount.google.com/permissions`).
+- **Identidades Auth ausentes (`RESTORE_CREATE_IDENTITY`):** endurecidas (`allowOverwrite=false`) pero **fuera de cualquier ejecución real** hasta autorización explícita posterior tras conocer el `/analisis`.
+
 ## 8. Alcance no ejecutado — espero tus instrucciones
 No hice push, merge ni deploy; no actualicé el PR; no operé contra datos reales; no ejecuté restauración ni suspensiones. Tras tu revisión puedes indicarme, por ejemplo: **(a)** autorizar el push de `db830d8` (+ este informe) y actualización del PR #10; **(b)** ordenar/autorizar o no el deploy a producción; **(c)** confirmar la vía de activación del restablecimiento (owner-oauth puntual o service account del §8); **(d)** aprobar el plan de ejecución **real** de la restauración con respaldo previo y cuenta testigo; **(e)** o revertir la rotación de baselines/reglas si lo decides.
