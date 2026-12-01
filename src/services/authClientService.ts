@@ -247,6 +247,14 @@ export function mapFirebaseClientAuthError(
     };
   }
 
+  if (upperCode === 'ACCOUNT_SUSPENDED') {
+    return {
+      code: 'ACCOUNT_SUSPENDED',
+      message:
+        'Tu acceso se encuentra suspendido por decisión administrativa. Contacta con los administradores.',
+    };
+  }
+
   if (
     lowerCode === 'auth/too-many-requests' ||
     upperCode === 'TOO_MANY_ATTEMPTS_TRY_LATER' ||
@@ -1687,6 +1695,12 @@ export interface CuentaAuthStatusItem {
     firebaseUid: string;
     fechaVinculacion: string | null;
   }>;
+  /** ESTADO DE ACCESO independiente de `activo` (suspensión administrativa individual). */
+  accesoSuspendido?: boolean;
+  accesoSuspensionMotivo?: string | null;
+  accesoSuspensionFecha?: string | null;
+  accesoSuspensionAdminUid?: string | null;
+  accesoReactivacionFecha?: string | null;
 }
 
 export interface GrupoAuthSummary {
@@ -1790,6 +1804,101 @@ export async function activarAccesoCuentaAdmin(params: {
     };
   } catch {
     return { success: false, error: 'Error de conexión al activar las credenciales.' };
+  }
+}
+
+export interface RestablecerPasswordCuentaResult {
+  success: boolean;
+  code?: string;
+  cuentaUid?: string;
+  username?: string;
+  nombre?: string;
+  rol?: 'ADMIN' | 'USUARIO';
+  canonicalEmail?: string;
+  identityEmail?: string;
+  authUid?: string;
+  requiereCambioCredenciales?: boolean;
+  preservedUid?: boolean;
+  identityCorrespondence?: 'AUTH_UID_IGUAL_CUENTA_UID' | 'VINCULO_AUTH_LINKS_VERIFICADO';
+  temporaryPassword?: string;
+  via?: 'owner-oauth' | 'admin-sdk';
+  error?: string;
+  guidance?: string;
+}
+
+export async function restablecerPasswordCuentaAdmin(params: {
+  cuentaUid: string;
+  mode?: 'GENERATE' | 'MANUAL';
+  temporaryPassword?: string;
+  confirm: true;
+  /**
+   * Ruta alternativa SIN configuración del servidor: token OAuth2 del PROPIETARIO.
+   * Viaja únicamente en el cuerpo de la petición (nunca cabecera, storage ni logs);
+   * el servidor lo usa una sola vez y no lo persiste. Omitir si el servidor tiene
+   * credenciales de administrador configuradas (vía Admin SDK).
+   */
+  ownerOauthToken?: string;
+}): Promise<RestablecerPasswordCuentaResult> {
+  if (!getAuthSessionToken()) {
+    return { success: false, error: 'Sesión no autenticada.' };
+  }
+  try {
+    const res = await fetch('/api/admin/cuentas/restablecer-password', {
+      method: 'POST',
+      headers: buildAuthenticatedHeaders(),
+      cache: 'no-store',
+      body: JSON.stringify(params),
+    });
+    const data = await res.json().catch(() => ({}));
+    return {
+      ...(data as RestablecerPasswordCuentaResult),
+      success: Boolean(res.ok && data?.success),
+      error: res.ok && data?.success ? undefined : data?.error || 'No se pudo restablecer la contraseña.',
+    };
+  } catch {
+    return { success: false, error: 'Error de conexión al restablecer la contraseña.' };
+  }
+}
+
+export interface ActivacionInicialCuentaResult {
+  success: boolean;
+  code?: string;
+  cuentaUid?: string;
+  username?: string;
+  nombre?: string;
+  rol?: 'ADMIN' | 'USUARIO';
+  canonicalEmail?: string;
+  requiereCambioCredenciales?: boolean;
+  initialCredentials?: {
+    username: string;
+    password: string;
+  };
+  error?: string;
+  guidance?: string;
+}
+
+export async function activacionInicialCuentaAdmin(params: {
+  cuentaUid: string;
+  confirm: true;
+}): Promise<ActivacionInicialCuentaResult> {
+  if (!getAuthSessionToken()) {
+    return { success: false, error: 'Sesión no autenticada.' };
+  }
+  try {
+    const res = await fetch('/api/admin/cuentas/activacion-inicial', {
+      method: 'POST',
+      headers: buildAuthenticatedHeaders(),
+      cache: 'no-store',
+      body: JSON.stringify(params),
+    });
+    const data = await res.json().catch(() => ({}));
+    return {
+      ...(data as ActivacionInicialCuentaResult),
+      success: Boolean(res.ok && data?.success),
+      error: res.ok && data?.success ? undefined : data?.error || 'No se pudo completar la activación inicial.',
+    };
+  } catch {
+    return { success: false, error: 'Error de conexión al activar la cuenta.' };
   }
 }
 
@@ -1910,3 +2019,232 @@ export async function provisionarAdminZeroIam(params: {
 
 
 
+
+// ============================================================================
+// R) Restauración global de credenciales iniciales (apellido + rol1/rol2)
+// ----------------------------------------------------------------------------
+// El token OAuth2 del PROPIETARIO se recibe como parámetro, se envía en el body
+// y NUNCA se persiste en storage/headers/logs. Solo vive en la llamada.
+// ============================================================================
+
+export type RestauracionPlanEntryKind =
+  | 'RESTORE_READY'
+  | 'RESTORE_CREATE_IDENTITY'
+  | 'RENAMED_IDENTIFIER'
+  | 'AMBIGUOUS_CANDIDATE'
+  | 'EMAIL_TAKEN_OTHER_UID'
+  | 'INACTIVE_ACCOUNT'
+  | 'NO_PERSONA'
+  | 'NO_DERIVATION'
+  | 'ADMIN_DECISION';
+
+export interface RestauracionPlanEntryDTO {
+  kind: RestauracionPlanEntryKind;
+  uid: string;
+  rol?: string | null;
+  empleo?: string | null;
+  personaId?: string | null;
+  derivedIdentifier?: string;
+  targetEmail?: string;
+  currentAuthEmail?: string | null;
+  currentAuthDisabled?: boolean;
+  displayName?: string;
+  cuentaUsername?: string | null;
+  tokenValidAfter?: number;
+  reason?: string;
+  linkMustBeCreated?: boolean;
+  rebaseTechnicalEmail?: boolean;
+}
+
+export interface RestauracionPlanSummaryDTO {
+  total: number;
+  restoreReady: number;
+  restoreCreate: number;
+  renamed: number;
+  ambiguous: number;
+  emailTakenOtherUid: number;
+  inactive: number;
+  noPersona: number;
+  noDerivation: number;
+  adminDecision: number;
+}
+
+export interface RestauracionBackupDTO {
+  fileName: string;
+  generatedAt: string;
+  cuentas: Array<{ id: string; data: Record<string, any> }>;
+  personas: Array<{ id: string; nombre?: string | null; empleo?: string | null; grupo?: string | null }>;
+  authLinks: Array<{ id: string; data: Record<string, any> }>;
+  authUsers: Array<{ localId: string; email?: string | null; displayName?: string | null; disabled?: boolean }>;
+}
+
+export interface RestauracionAnalisisResult {
+  success: boolean;
+  code?: string;
+  error?: string;
+  generatedAt?: string;
+  baseCommit?: string;
+  includeRenamed?: boolean;
+  entries?: RestauracionPlanEntryDTO[];
+  summary?: RestauracionPlanSummaryDTO;
+  planSha256?: string;
+  backup?: RestauracionBackupDTO;
+  message?: string;
+}
+
+export async function restauracionCredencialesAnalisis(params: {
+  ownerOauthToken: string;
+  includeRenamed: boolean;
+}): Promise<RestauracionAnalisisResult> {
+  if (!getAuthSessionToken()) {
+    return { success: false, error: 'Sesión no autenticada.' };
+  }
+  try {
+    const res = await fetch('/api/admin/restauracion-credenciales/analisis', {
+      method: 'POST',
+      headers: buildAuthenticatedHeaders(),
+      cache: 'no-store',
+      body: JSON.stringify(params),
+    });
+    const data = await res.json().catch(() => ({}));
+    return {
+      ...(data as RestauracionAnalisisResult),
+      success: Boolean(res.ok && data?.success),
+      error: res.ok && data?.success ? undefined : data?.error || 'No se pudo completar el análisis.',
+    };
+  } catch {
+    return { success: false, error: 'Error de conexión al analizar la restauración.' };
+  }
+}
+
+export interface RestauracionAplicarResult {
+  success: boolean;
+  code?: string;
+  error?: string;
+  restored?: number;
+  created?: number;
+  rebased?: number;
+  adminsRestored?: number;
+  skipped?: number;
+  failed?: Array<{ uid: string; reason: string }>;
+  adminTemporaryPasswords?: Array<{ uid: string; username: string; password: string }>;
+  message?: string;
+}
+
+export async function restauracionCredencialesAplicar(params: {
+  ownerOauthToken: string;
+  plan: {
+    version: number;
+    generatedAt?: string;
+    baseCommit?: string;
+    includeRenamed: boolean;
+    entries: RestauracionPlanEntryDTO[];
+    planSha256: string;
+  };
+  confirmPhrase: string;
+  backupDownloaded: true;
+  adminMode: 'identifier' | 'csprng' | 'ninguno';
+}): Promise<RestauracionAplicarResult> {
+  if (!getAuthSessionToken()) {
+    return { success: false, error: 'Sesión no autenticada.' };
+  }
+  try {
+    const res = await fetch('/api/admin/restauracion-credenciales/aplicar', {
+      method: 'POST',
+      headers: buildAuthenticatedHeaders(),
+      cache: 'no-store',
+      body: JSON.stringify(params),
+    });
+    const data = await res.json().catch(() => ({}));
+    return {
+      ...(data as RestauracionAplicarResult),
+      success: Boolean(res.ok && data?.success),
+      error: res.ok && data?.success ? undefined : data?.error || 'No se pudo aplicar la restauración.',
+    };
+  } catch {
+    return { success: false, error: 'Error de conexión al aplicar la restauración.' };
+  }
+}
+
+// ============================================================================
+// SUSPENSIÓN / REACTIVACIÓN INDIVIDUAL DEL ACCESO (estado independiente de activo)
+// ============================================================================
+// El servidor comprueba el estado en cada petición y en el inicio de sesión.
+// La cuenta se conserva íntegra; jamás se elimina, desactiva ni recrea.
+
+export interface SuspensionAccesoResult {
+  success: boolean;
+  code?: string;
+  cuentaUid?: string;
+  accesoSuspendido?: boolean;
+  activo?: boolean;
+  suspensionFecha?: string;
+  reactivacionFecha?: string;
+  sesionesAnterioresInvalidadas?: boolean;
+  message?: string;
+  error?: string;
+}
+
+/**
+ * Suspende el acceso de UNA cuenta individual. La cuenta sigue figurando como
+ * activa y conserva UID, identificador, rol, unidad, personaId, relaciones,
+ * cuadrantes, servicios e históricos; únicamente se impide el inicio de sesión
+ * y se invalidan las sesiones anteriores. `motivo` es obligatorio (≥10 caracteres)
+ * y queda registrado en la auditoría append-only con fecha y administrador responsable.
+ */
+export async function suspenderAccesoCuentaAdmin(params: {
+  cuentaUid: string;
+  motivo: string;
+  confirm: true;
+}): Promise<SuspensionAccesoResult> {
+  if (!getAuthSessionToken()) {
+    return { success: false, error: 'Sesión no autenticada.' };
+  }
+  try {
+    const res = await fetch('/api/admin/cuentas/suspender-acceso', {
+      method: 'POST',
+      headers: buildAuthenticatedHeaders(),
+      cache: 'no-store',
+      body: JSON.stringify(params),
+    });
+    const data = await res.json().catch(() => ({}));
+    return {
+      ...(data as SuspensionAccesoResult),
+      success: Boolean(res.ok && data?.success),
+      error: res.ok && data?.success ? undefined : data?.error || 'No se pudo suspender el acceso.',
+    };
+  } catch {
+    return { success: false, error: 'Error de conexión al suspender el acceso.' };
+  }
+}
+
+/**
+ * Reactiva el acceso de UNA cuenta suspendida. No recrea ni recupera nada:
+ * simplemente limpia el estado de acceso. Las sesiones anteriores a la suspensión
+ * permanecen invalidadas; el titular vuelve a poder iniciar sesión.
+ */
+export async function reactivarAccesoCuentaAdmin(params: {
+  cuentaUid: string;
+  motivo: string;
+  confirm: true;
+}): Promise<SuspensionAccesoResult> {
+  if (!getAuthSessionToken()) {
+    return { success: false, error: 'Sesión no autenticada.' };
+  }
+  try {
+    const res = await fetch('/api/admin/cuentas/reactivar-acceso', {
+      method: 'POST',
+      headers: buildAuthenticatedHeaders(),
+      cache: 'no-store',
+      body: JSON.stringify(params),
+    });
+    const data = await res.json().catch(() => ({}));
+    return {
+      ...(data as SuspensionAccesoResult),
+      success: Boolean(res.ok && data?.success),
+      error: res.ok && data?.success ? undefined : data?.error || 'No se pudo reactivar el acceso.',
+    };
+  } catch {
+    return { success: false, error: 'Error de conexión al reactivar el acceso.' };
+  }
+}

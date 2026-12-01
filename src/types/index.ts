@@ -57,6 +57,19 @@ export interface Cuenta {
   tipoServicio?: TipoServicio;
   fechaCreacion: string;
   ultimoAcceso: string;
+  /**
+   * ESTADO DE ACCESO INDEPENDIENTE de `activo` (suspensión administrativa individual).
+   * La cuenta sigue figurando como activa y conserva su UID, rol, unidad, personaId,
+   * relaciones, cuadrantes, servicios e históricos; únicamente se impide el inicio de
+   * sesión y se invalidan las sesiones previas. Solo lo modifica el servidor (ADMIN).
+   */
+  accesoSuspendido?: boolean;
+  accesoSuspensionMotivo?: string | null;
+  accesoSuspensionFecha?: string | null;
+  accesoSuspensionAdminUid?: string | null;
+  accesoReactivacionMotivo?: string | null;
+  accesoReactivacionFecha?: string | null;
+  accesoReactivacionAdminUid?: string | null;
 }
 
 export type TipoAccionAudit =

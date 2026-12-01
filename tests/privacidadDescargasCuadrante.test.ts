@@ -658,7 +658,7 @@ async function main() {
       .digest('hex');
     assert.equal(
       rulesHash,
-      '36b9b9879acce66d64e908b5d1c005695dcd187763d3c7278923add7bc736b8a',
+      '741d37833de878da010167e080b00bb356b51f9b61ecb925d71d6169c43574eb',
       'firestore.rules v4 no debe haberse modificado'
     );
 

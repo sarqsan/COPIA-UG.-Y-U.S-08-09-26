@@ -61,6 +61,7 @@ import {
 import {
   buildCanonicalTechnicalEmail,
   buildCanonicalTechnicalEmailForAccount,
+  buildLoginTechnicalIdentifierCandidates,
   hasLegacyTechnicalEmailFormat,
   isCanonicalTechnicalEmailForAccount,
   isExternalOrGoogleAuthSession,
@@ -90,6 +91,33 @@ import {
   runWithZeroIamAuthContext,
   type ZeroIamRequestAuthContext,
 } from './server/zeroIamServerStore.js';
+import {
+  AdminPasswordResetError,
+  createAdminPasswordResetServiceFromEnv,
+  deriveInitialCredentialsFromPersona,
+  type PrivilegedPasswordResetService,
+} from './server/adminPasswordResetService.js';
+import {
+  applyRestorationPlan,
+  buildRestorationPlan,
+  computePlanSha256,
+  fetchAllFirebaseAuthUsers,
+  fetchRestauracionInventory,
+  resetPasswordForExistingIdentityWithOwnerToken,
+  RESTAURACION_PLAN_VERSION,
+  type AdminRestoreMode,
+  type RestorationPlanEntry,
+} from './server/restauracionCredencialesService.js';
+import {
+  buildReactivationFields,
+  buildSuspensionAuditDetail,
+  buildSuspensionFields,
+  isAccountSuspended,
+  validateSuspensionMotivo,
+  ACCOUNT_ALREADY_SUSPENDED_MESSAGE,
+  ACCOUNT_NOT_SUSPENDED_MESSAGE,
+} from './server/suspensionAccesoService.js';
+import { readConfiguredFirestoreDatabaseId } from './server/firestoreRestClient.js';
 import { validateStrongPassword } from './src/utils/passwordPolicy.js';
 import {
   findDisallowedProfileFields,
@@ -152,6 +180,10 @@ export interface CreateServerAppOptions {
   zeroIamVerifyOptions?: VerifyFirebaseIdTokenOptions;
   /** Exclusivo para pruebas aisladas Zero-IAM (inyecta fetch para Identity Toolkit REST) */
   authRestFetchImpl?: typeof fetch;
+  /** Inyectable para pruebas: servicio privilegiado de restablecimiento admin (por defecto: Admin SDK si hay credenciales; si no, fail-closed) */
+  privilegedPasswordService?: PrivilegedPasswordResetService;
+  /** Exclusivo para pruebas aisladas: inyecta fetch para las llamadas de la restauración global con token OAuth del propietario */
+  restauracionFetchImpl?: typeof fetch;
 }
 
 function projectOwnPersonaSummary(
@@ -215,6 +247,17 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
   app.set('trust proxy', 1);
 
   const store = options.store || (await createDefaultServerStore());
+  const privilegedPasswordService =
+    options.privilegedPasswordService ?? createAdminPasswordResetServiceFromEnv();
+  // Arranque: un único hecho booleano para los logs PRIVADOS del equipo (nunca por HTTP).
+  console.info(
+    JSON.stringify({
+      type: 'STARTUP_CONFIG',
+      component: 'admin-password-reset',
+      configured: privilegedPasswordService.mode === 'admin-sdk',
+      timestamp: new Date().toISOString(),
+    })
+  );
   const isZeroIamMode = Boolean(store.isZeroIamMode);
   const allowedOrigins = (options.allowedOrigins ?? getAllowedCorsOrigins()).map((o) =>
     normalizeOriginUrl(o)
@@ -238,6 +281,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         activo: acc.activo,
         tokenValidAfter: acc.tokenValidAfter,
         requiereCambioCredenciales: Boolean(acc.requiereCambioCredenciales),
+        accesoSuspendido: acc.accesoSuspendido === true,
       };
     },
     persistAudit,
@@ -329,6 +373,25 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         standardHeaders: true,
         legacyHeaders: false,
         message: { success: false, error: 'Demasiadas solicitudes. Inténtalo de nuevo más tarde.' },
+      });
+
+  // Credenciales administrativas (restablecimiento / activación inicial): máx 10 operaciones / 15 min por IP+cuenta admin
+  const adminCredentialLimiter = options.disableRateLimit
+    ? noopLimiter
+    : rateLimit({
+        windowMs: 15 * 60 * 1000,
+        max: 10,
+        standardHeaders: true,
+        legacyHeaders: false,
+        keyGenerator: (req: Request) => {
+          const authReq = req as AuthenticatedRequest;
+          const uid = authReq.authUser?.uid || getClientIp(req);
+          return `admincred:${getClientIp(req)}:${uid}`;
+        },
+        message: {
+          success: false,
+          error: 'Demasiadas operaciones administrativas de credenciales. Inténtalo de nuevo más tarde.',
+        },
       });
 
   const authLoginLimiter = options.disableRateLimit
@@ -753,6 +816,27 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
                 error: 'Tu cuenta se encuentra desactivada. Contacta con los administradores.',
               });
             }
+            if (account.accesoSuspendido === true) {
+              recordSecurityAudit(
+                req,
+                {
+                  event: 'LOGIN_FALLIDO',
+                  actorUid: account.uid,
+                  actorRol: account.rol,
+                  outcome: 'DENIED',
+                  detail:
+                    'Intento de acceso Zero-IAM sobre cuenta con acceso suspendido administrativamente.',
+                },
+                persistAudit
+              );
+              return res.status(403).json({
+                success: false,
+                code: 'ACCOUNT_SUSPENDED',
+                accesoSuspendido: true,
+                error:
+                  'Tu acceso se encuentra suspendido por decisión administrativa. Contacta con los administradores.',
+              });
+            }
 
             loginCtx.cuentaUid = account.uid;
             loginCtx.rol = account.rol === 'ADMIN' ? 'ADMIN' : 'USUARIO';
@@ -959,7 +1043,29 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         );
         return res.status(403).json({
           success: false,
+          code: 'ACCOUNT_DISABLED',
           error: 'Tu cuenta se encuentra desactivada. Contacta con los administradores.',
+        });
+      }
+
+      if (account.accesoSuspendido === true) {
+        recordSecurityAudit(
+          req,
+          {
+            event: 'LOGIN_FALLIDO',
+            actorUid: account.uid,
+            actorRol: account.rol,
+            outcome: 'DENIED',
+            detail: 'Intento de acceso sobre cuenta con acceso suspendido administrativamente.',
+          },
+          persistAudit
+        );
+        return res.status(403).json({
+          success: false,
+          code: 'ACCOUNT_SUSPENDED',
+          accesoSuspendido: true,
+          error:
+            'Tu acceso se encuentra suspendido por decisión administrativa. Contacta con los administradores.',
         });
       }
 
@@ -4005,6 +4111,11 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             passwordLinks,
             googleLinks,
             legacyUnclassifiedLinks,
+            accesoSuspendido: acc.accesoSuspendido === true,
+            accesoSuspensionMotivo: acc.accesoSuspensionMotivo ?? null,
+            accesoSuspensionFecha: acc.accesoSuspensionFecha ?? null,
+            accesoSuspensionAdminUid: acc.accesoSuspensionAdminUid ?? null,
+            accesoReactivacionFecha: acc.accesoReactivacionFecha ?? null,
           };
         });
 
@@ -4101,6 +4212,1073 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             err instanceof FirebaseAuthRestError || err instanceof AuthLinkConflictError
               ? err.message
               : 'No se pudo completar la activación de acceso para la cuenta indicada.',
+        });
+      }
+    }
+  );
+
+  /**
+   * A) Restablecimiento administrativo individual de contraseña (Zero-IAM + Admin SDK)
+   * ------------------------------------------------------------------
+   * Sobrescribe la contraseña de una identidad Firebase Authentication YA EXISTENTE,
+   * exclusivamente si el servicio privilegiado verifica la correspondencia inequívoca
+   * cuenta histórica ↔ identidad (uid de Auth === cuenta.uid ó vínculo PASSWORD_LOCAL
+   * verificado en /auth_links). NUNCA crea, borra ni recrea identidades; nunca toca
+   * /auth_links, /cuentas (salvo marca de cambio obligatorio + tokenValidAfter),
+   * roles, unidades, personaId ni históricos.
+   * Sin credenciales privilegiadas (FIREBASE_SERVICE_ACCOUNT_JSON /
+   * GOOGLE_APPLICATION_CREDENTIALS) la operación es fail-closed (503) e informa al admin.
+   */
+  app.post(
+    '/api/admin/cuentas/restablecer-password',
+    requireAuth,
+    requireAdmin,
+    requireDataProtection,
+    rejectIfImpersonating,
+    adminCredentialLimiter,
+    async (req: AuthenticatedRequest, res: Response) => {
+      setNoStoreSensitiveHeaders(res);
+      try {
+        const body = (req.body || {}) as Record<string, unknown>;
+        const cuentaUid = String(body.cuentaUid || '').trim();
+        const modeRaw = String(body.mode || 'GENERATE').trim().toUpperCase();
+        const confirmed = body.confirm === true || body.confirmacion === true;
+
+        if (!cuentaUid) {
+          return res.status(400).json({
+            success: false,
+            error: 'Debes indicar cuentaUid de la cuenta a restablecer.',
+          });
+        }
+        if (modeRaw !== 'GENERATE' && modeRaw !== 'MANUAL') {
+          return res.status(400).json({
+            success: false,
+            error: 'Modo no válido. Usa GENERATE (generar temporal) o MANUAL (escribir temporal).',
+          });
+        }
+        if (!confirmed) {
+          return res.status(400).json({
+            success: false,
+            code: 'CONFIRMATION_REQUIRED',
+            error: 'Confirmación expresa requerida: restablecer una contraseña invalida el acceso actual del usuario.',
+          });
+        }
+
+        const account = await store.getAccountByUid(cuentaUid);
+        if (!account) {
+          return res.status(404).json({
+            success: false,
+            code: 'ACCOUNT_NOT_FOUND',
+            error: 'La cuenta indicada no existe en /cuentas.',
+          });
+        }
+        if (!account.activo) {
+          return res.status(409).json({
+            success: false,
+            code: 'ACCOUNT_DISABLED',
+            error: 'La cuenta está desactivada. Reactívala conscientemente antes de restablecer sus credenciales.',
+          });
+        }
+
+        const cleanUsername = resolveHistoricalAccountUsername(account);
+        const canonicalEmail = buildCanonicalTechnicalEmail(cleanUsername);
+        if (!cleanUsername || !canonicalEmail || !isValidEmailAddress(canonicalEmail)) {
+          return res.status(400).json({
+            success: false,
+            code: 'INVALID_ACCOUNT_USERNAME',
+            error: 'La cuenta no dispone de un nombre de usuario válido para construir su identificador técnico.',
+          });
+        }
+
+        const newPassword =
+          modeRaw === 'GENERATE'
+            ? generateHighEntropyTemporaryPassword(16)
+            : String(body.temporaryPassword || '');
+        const policy = validateStrongPassword(newPassword, {
+          username: cleanUsername,
+          nombre: account.nombre,
+        });
+        if (!policy.valid) {
+          return res.status(400).json({
+            success: false,
+            code: 'WEAK_PASSWORD',
+            error: `La contraseña temporal no cumple la política del portal: ${policy.errors.join(' ')}`,
+          });
+        }
+
+        // Vínculo verificado existente (si lo hay) para la correspondencia cuenta↔identidad,
+        // más candidatos canónicos e heredados en orden de confianza.
+        // FAIL-CLOSED: si no se pueden leer los vínculos, la operación se detiene sin escribir nada.
+        if (!store.listAuthLinksAdmin) {
+          return res.status(501).json({
+            success: false,
+            code: 'AUTH_STATE_UNAVAILABLE',
+            error: 'El almacén actual no implementa lectura administrativa de vínculos. Operación detenida sin modificar nada.',
+          });
+        }
+        let links: AuthLinkRecord[];
+        try {
+          links = await store.listAuthLinksAdmin();
+        } catch {
+          return res.status(503).json({
+            success: false,
+            code: 'AUTH_STATE_UNAVAILABLE',
+            error: 'No se pudo verificar el estado de los vínculos en este momento. Operación detenida sin modificar nada.',
+          });
+        }
+        const adminCtx = {
+          firebaseUid: req.authUser?.firebaseUid,
+          signInProvider: req.authUser?.signInProvider,
+          firebaseEmail: req.authUser?.firebaseEmail,
+        };
+        const passwordLocalLink = links.find(
+          (l) =>
+            l.cuentaUid === account.uid &&
+            classifyAccountAuthLink(l, canonicalEmail, adminCtx) === 'PASSWORD_LOCAL'
+        );
+        const candidateEmails = Array.from(
+          new Set(
+            [
+              passwordLocalLink?.technicalEmail || '',
+              canonicalEmail,
+              ...buildLoginTechnicalIdentifierCandidates(cleanUsername).fallbackTechnicalIds,
+            ]
+              .map((e) => String(e || '').trim().toLowerCase())
+              .filter((e) => isValidEmailAddress(e))
+          )
+        );
+
+        // Ruta ALTERNATIVA (sin configuración del servidor): token OAuth2 del PROPIETARIO.
+        // Se usa una sola vez en memoria; jamás se persiste, registra ni devuelve.
+        const ownerOauthTokenRaw = String((body as any).ownerOauthToken || '').trim();
+        if (ownerOauthTokenRaw && !/^[A-Za-z0-9._\-+/=]{20,4096}$/.test(ownerOauthTokenRaw)) {
+          return res.status(400).json({
+            success: false,
+            code: 'INVALID_OWNER_TOKEN',
+            error: 'Token OAuth2 del propietario no válido. Se usa o se sustituye; no se almacena.',
+          });
+        }
+
+        let result;
+        let via: 'owner-oauth' | 'admin-sdk' = 'admin-sdk';
+        if (ownerOauthTokenRaw) {
+          via = 'owner-oauth';
+          try {
+            result = await resetPasswordForExistingIdentityWithOwnerToken({
+              cfg: buildRestauracionCfg(),
+              accessToken: ownerOauthTokenRaw,
+              cuentaUid: account.uid,
+              candidateEmails,
+              newPassword,
+              authLinkFirebaseUid: passwordLocalLink?.firebaseUid ?? null,
+            });
+          } catch (err: any) {
+            if (err?.name === 'OwnerOauthTokenRejectedError') {
+              recordSecurityAudit(
+                req,
+                {
+                  event: 'ADMIN_RESTABLECER_PASSWORD',
+                  actorUid: req.authUser!.uid,
+                  actorRol: req.authUser!.rol,
+                  outcome: 'ERROR',
+                  detail: `Restablecimiento no aplicado para la cuenta ${account.uid} (vía=owner-oauth; Google rechazó el token del propietario). Cero escrituras realizadas.`,
+                },
+                persistAudit
+              );
+              return res.status(401).json({
+                success: false,
+                code: 'OWNER_TOKEN_REJECTED',
+                error: err.message,
+              });
+            }
+            if (err instanceof AdminPasswordResetError) {
+              const statusMap: Record<string, number> = {
+                ADMIN_SDK_NOT_CONFIGURED: 503,
+                AUTH_IDENTITY_NOT_FOUND: 409,
+                IDENTITY_ACCOUNT_MISMATCH: 409,
+                AUTH_OPERATION_FAILED: 502,
+              };
+              recordSecurityAudit(
+                req,
+                {
+                  event: 'ADMIN_RESTABLECER_PASSWORD',
+                  actorUid: req.authUser!.uid,
+                  actorRol: req.authUser!.rol,
+                  outcome: 'ERROR',
+                  detail: `Restablecimiento no aplicado para cuenta histórica ${account.uid} (vía=owner-oauth, código=${err.code}). Ningún dato ha sido modificado.`,
+                },
+                persistAudit
+              );
+              return res.status(statusMap[err.code] || 500).json({
+                success: false,
+                code: err.code,
+                error: err.message,
+              });
+            }
+            const safeMsg = String(err?.message || err).split(ownerOauthTokenRaw).join('[redactado]');
+            throw new Error(safeMsg);
+          }
+        } else {
+        try {
+          result = await privilegedPasswordService.setPasswordForExistingIdentity({
+            cuentaUid: account.uid,
+            candidateEmails,
+            newPassword,
+            authLinkFirebaseUid: passwordLocalLink?.firebaseUid ?? null,
+          });
+        } catch (err: any) {
+          if (err instanceof AdminPasswordResetError) {
+            const statusMap: Record<string, number> = {
+              ADMIN_SDK_NOT_CONFIGURED: 503,
+              AUTH_IDENTITY_NOT_FOUND: 409,
+              IDENTITY_ACCOUNT_MISMATCH: 409,
+              AUTH_OPERATION_FAILED: 502,
+            };
+            recordSecurityAudit(
+              req,
+              {
+                event: 'ADMIN_RESTABLECER_PASSWORD',
+                actorUid: req.authUser!.uid,
+                actorRol: req.authUser!.rol,
+                outcome: 'ERROR',
+                // NUNCA incluir la contraseña; solo el código y la referencia de cuenta.
+                detail: `Restablecimiento no aplicado para cuenta histórica ${account.uid} (código=${err.code}). Ningún dato ha sido modificado.`,
+              },
+              persistAudit
+            );
+            return res.status(statusMap[err.code] || 500).json({
+              success: false,
+              code: err.code,
+              error: err.message,
+              guidance:
+                err.code === 'AUTH_IDENTITY_NOT_FOUND'
+                  ? 'La cuenta aún no tiene identidad en Firebase Authentication: utiliza «Activación inicial» (primer acceso) para esta cuenta.'
+                  : err.code === 'ADMIN_SDK_NOT_CONFIGURED'
+                    ? 'El responsable del sistema debe configurar credenciales privilegiadas del servidor (FIREBASE_SERVICE_ACCOUNT_JSON o GOOGLE_APPLICATION_CREDENTIALS) o aplicar el restablecimiento desde Firebase Console.'
+                    : undefined,
+            });
+          }
+          throw err;
+        }
+        }
+
+        const isSelf = account.uid === req.authUser!.uid;
+        const fieldsToUpdate: Partial<StoredAccountRecord> = {
+          requiereCambioCredenciales: true,
+          ...(!isSelf
+            ? {
+                tokenValidAfter: computeNextTokenValidAfterValue(
+                  account.tokenValidAfter,
+                  Math.floor(Date.now() / 1000)
+                ),
+              }
+            : {}),
+        };
+        await store.updateAccountFields(account.uid, fieldsToUpdate);
+
+        recordSecurityAudit(
+          req,
+          {
+            event: 'ADMIN_RESTABLECER_PASSWORD',
+            actorUid: req.authUser!.uid,
+            actorRol: req.authUser!.rol,
+            outcome: 'SUCCESS',
+            detail: `Contraseña restablecida administrativamente sobre la identidad EXISTENTE ${isSelf ? 'del propio administrador' : `de la cuenta histórica ${account.uid}`} (vía=${via}, modo=${modeRaw}, cambioObligatorio=true). UID, vínculos, unidad, rol y personaId preservados.`,
+          },
+          persistAudit
+        );
+
+        return res.json({
+          success: true,
+          cuentaUid: account.uid,
+          username: cleanUsername,
+          nombre: account.nombre,
+          rol: account.rol,
+          canonicalEmail,
+          identityEmail: result.email,
+          authUid: result.uid,
+          requiereCambioCredenciales: true,
+          via,
+          preservedUid: result.uid === account.uid,
+          // NUNCA se sustituye el uid histórico de la cuenta ni el uid de la identidad.
+          identityCorrespondence:
+            result.uid === account.uid
+              ? 'AUTH_UID_IGUAL_CUENTA_UID'
+              : 'VINCULO_AUTH_LINKS_VERIFICADO',
+          ...(modeRaw === 'GENERATE' ? { temporaryPassword: newPassword } : {}),
+          message:
+            'Contraseña restablecida sobre la identidad existente. El usuario deberá establecer una contraseña personal en su próximo acceso.',
+        });
+      } catch (err: any) {
+        console.error('[Admin Restablecer Password] Error interno:', err?.message || err);
+        return res.status(500).json({
+          success: false,
+          error: 'No se pudo completar el restablecimiento. La cuenta y sus vínculos NO han sido modificados.',
+        });
+      }
+    }
+  );
+
+  // =========================================================================
+  // SUSPENSIÓN / REACTIVACIÓN INDIVIDUAL DEL ACCESO (estado independiente de `activo`)
+  // =========================================================================
+  // Garantías: la cuenta se conserva íntegra (UID, identificador, rol, unidad, personaId,
+  // relaciones, cuadrantes, servicios e históricos); suspendida no puede iniciar sesión
+  // aunque sus credenciales sean correctas; las sesiones anteriores se invalidan; la
+  // reactivación no recrea nada. Registro en auditoría append-only con fecha, responsable
+  // y motivo. Criterio uniforme: idéntico para cualquier cuenta, nunca represalia.
+  const suspenderChain = [requireAuth, requireAdmin, requireDataProtection, rejectIfImpersonating, adminCredentialLimiter];
+
+  app.post(
+    '/api/admin/cuentas/suspender-acceso',
+    ...suspenderChain,
+    async (req: AuthenticatedRequest, res: Response) => {
+      setNoStoreSensitiveHeaders(res);
+      try {
+        const body = (req.body || {}) as Record<string, unknown>;
+        const cuentaUid = String(body.cuentaUid || '').trim();
+        if (!/^[A-Za-z0-9_-]{1,128}$/.test(cuentaUid)) {
+          return res.status(400).json({ success: false, code: 'INVALID_CUENTA_UID', error: 'Identificador de cuenta no válido.' });
+        }
+        if (body.confirm !== true && body.confirmacion !== true) {
+          return res.status(400).json({
+            success: false,
+            code: 'CONFIRMATION_REQUIRED',
+            error: 'Confirmación expresa requerida: la cuenta no podrá iniciar sesión desde este momento, aunque sus credenciales sean correctas.',
+          });
+        }
+        const motivoCheck = validateSuspensionMotivo(body.motivo, 'suspender');
+        if (!motivoCheck.ok) {
+          return res.status(400).json({ success: false, code: motivoCheck.code, error: motivoCheck.error });
+        }
+        const account = await store.getAccountByUid(cuentaUid);
+        if (!account) {
+          return res.status(404).json({ success: false, code: 'ACCOUNT_NOT_FOUND', error: 'La cuenta indicada no existe en /cuentas.' });
+        }
+        if (isAccountSuspended(account)) {
+          return res.status(409).json({
+            success: false,
+            code: 'ACCOUNT_ALREADY_SUSPENDED',
+            accesoSuspendido: true,
+            error: ACCOUNT_ALREADY_SUSPENDED_MESSAGE,
+          });
+        }
+
+        const nowMs = Date.now();
+        const nowSec = Math.floor(nowMs / 1000);
+        const nowIso = new Date(nowMs).toISOString();
+        // +1s: pool de invalidación total — cualquier sesión emitida antes de este instante
+        // (incluye las del mismo segundo: iat <= nowSec) queda estrictamente por debajo del umbral.
+        const nextTokenValidAfter = computeNextTokenValidAfterValue(account.tokenValidAfter, nowSec + 1);
+        await store.updateAccountFields(
+          cuentaUid,
+          buildSuspensionFields({
+            motivo: motivoCheck.motivo,
+            adminUid: req.authUser!.uid,
+            nowIso,
+            nextTokenValidAfter,
+          })
+        );
+
+        const detail = buildSuspensionAuditDetail({
+          accion: 'SUSPENDER',
+          targetUid: cuentaUid,
+          adminUid: req.authUser!.uid,
+          motivo: motivoCheck.motivo,
+          nowIso,
+        });
+        recordSecurityAudit(
+          req,
+          {
+            event: 'ADMIN_SUSPENDER_ACCESO',
+            actorUid: req.authUser!.uid,
+            actorRol: req.authUser!.rol,
+            outcome: 'SUCCESS',
+            detail,
+          },
+          persistAudit
+        );
+
+        return res.json({
+          success: true,
+          cuentaUid,
+          accesoSuspendido: true,
+          activo: account.activo, // la cuenta sigue activa; solo se bloquea el acceso
+          suspensionFecha: nowIso,
+          sesionesAnterioresInvalidadas: true,
+          message: 'Acceso suspendido. La cuenta se conserva íntegra (UID, rol, unidad, personaId, relaciones e históricos) y el titular no podrá iniciar sesión hasta la reactivación.',
+        });
+      } catch (err: any) {
+        console.error('[Suspender Acceso] Error interno:', err?.message || err);
+        return res.status(500).json({
+          success: false,
+          error: 'No se pudo suspender el acceso. La cuenta NO ha sido modificada (operación detenida de forma segura).',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/cuentas/reactivar-acceso',
+    ...suspenderChain,
+    async (req: AuthenticatedRequest, res: Response) => {
+      setNoStoreSensitiveHeaders(res);
+      try {
+        const body = (req.body || {}) as Record<string, unknown>;
+        const cuentaUid = String(body.cuentaUid || '').trim();
+        if (!/^[A-Za-z0-9_-]{1,128}$/.test(cuentaUid)) {
+          return res.status(400).json({ success: false, code: 'INVALID_CUENTA_UID', error: 'Identificador de cuenta no válido.' });
+        }
+        if (body.confirm !== true && body.confirmacion !== true) {
+          return res.status(400).json({
+            success: false,
+            code: 'CONFIRMATION_REQUIRED',
+            error: 'Confirmación expresa requerida para reactivar el acceso.',
+          });
+        }
+        const motivoCheck = validateSuspensionMotivo(body.motivo, 'reactivar');
+        if (!motivoCheck.ok) {
+          return res.status(400).json({ success: false, code: motivoCheck.code, error: motivoCheck.error });
+        }
+        const account = await store.getAccountByUid(cuentaUid);
+        if (!account) {
+          return res.status(404).json({ success: false, code: 'ACCOUNT_NOT_FOUND', error: 'La cuenta indicada no existe en /cuentas.' });
+        }
+        if (!isAccountSuspended(account)) {
+          return res.status(409).json({
+            success: false,
+            code: 'ACCOUNT_NOT_SUSPENDED',
+            accesoSuspendido: false,
+            error: ACCOUNT_NOT_SUSPENDED_MESSAGE,
+          });
+        }
+
+        const nowIso = new Date().toISOString();
+        // tokenValidAfter se CONSERVA: las sesiones anteriores a la suspensión permanecen invalidadas.
+        await store.updateAccountFields(
+          cuentaUid,
+          buildReactivationFields({
+            motivo: motivoCheck.motivo,
+            adminUid: req.authUser!.uid,
+            nowIso,
+          })
+        );
+
+        const detail = buildSuspensionAuditDetail({
+          accion: 'REACTIVAR',
+          targetUid: cuentaUid,
+          adminUid: req.authUser!.uid,
+          motivo: motivoCheck.motivo,
+          nowIso,
+        });
+        recordSecurityAudit(
+          req,
+          {
+            event: 'ADMIN_REACTIVAR_ACCESO',
+            actorUid: req.authUser!.uid,
+            actorRol: req.authUser!.rol,
+            outcome: 'SUCCESS',
+            detail,
+          },
+          persistAudit
+        );
+
+        return res.json({
+          success: true,
+          cuentaUid,
+          accesoSuspendido: false,
+          reactivacionFecha: nowIso,
+          message: 'Acceso reactivado. La cuenta y sus datos no se han recreado ni recuperado: se conserva íntegra; el titular puede iniciar sesión de nuevo.',
+        });
+      } catch (err: any) {
+        console.error('[Reactivar Acceso] Error interno:', err?.message || err);
+        return res.status(500).json({
+          success: false,
+          error: 'No se pudo reactivar el acceso. La cuenta NO ha sido modificada (operación detenida de forma segura).',
+        });
+      }
+    }
+  );
+
+  /**
+   * B) Activación inicial (primer acceso) para cuentas históricas AÚN NO activadas
+   * ------------------------------------------------------------------
+   * Mecanismo restaurado: identificador inicial = apellido + rol1/rol2 y
+   * contraseña inicial = la misma combinación. En el primer acceso la aplicación
+   * obliga a establecer una contraseña personal y la inicial deja de ser válida.
+   *
+   * Salvaguardas (todas fail-closed):
+   *  - La cuenta debe existir, estar activa y estar vinculada a UNA persona de plantilla.
+   *  - La persona debe ser ROL 1 o ROL 2 (correspondencia inequívoca).
+   *  - NO debe existir NINGÚN vínculo en /auth_links para la cuenta o la persona.
+   *  - NO debe existir otra cuenta (histórica) para la misma persona (sin duplicados).
+   *  - Ante colisión EMAIL_EXISTS en Firebase Auth: se detiene sin sobrescribir nada.
+   *  - Nunca se sustituye un identificador histórico válido (se preserva tal cual).
+   *  - Sin efectos sobre /cuentas salvo: marca de cambio obligatorio, email canónico
+   *    y (si faltaba) identificador, más invalidación de tokens previos.
+   */
+  app.post(
+    '/api/admin/cuentas/activacion-inicial',
+    requireAuth,
+    requireAdmin,
+    requireDataProtection,
+    rejectIfImpersonating,
+    adminCredentialLimiter,
+    async (req: AuthenticatedRequest, res: Response) => {
+      setNoStoreSensitiveHeaders(res);
+      try {
+        const body = (req.body || {}) as Record<string, unknown>;
+        const cuentaUid = String(body.cuentaUid || '').trim();
+        const confirmed = body.confirm === true || body.confirmacion === true;
+
+        if (!cuentaUid) {
+          return res.status(400).json({
+            success: false,
+            error: 'Debes indicar cuentaUid de la cuenta histórica a activar.',
+          });
+        }
+        if (!confirmed) {
+          return res.status(400).json({
+            success: false,
+            code: 'CONFIRMATION_REQUIRED',
+            error: 'Confirmación expresa requerida para la activación inicial.',
+          });
+        }
+
+        const account = await store.getAccountByUid(cuentaUid);
+        if (!account) {
+          return res.status(404).json({
+            success: false,
+            code: 'ACCOUNT_NOT_FOUND',
+            error: 'La cuenta indicada no existe en /cuentas.',
+          });
+        }
+        if (!account.activo) {
+          return res.status(409).json({
+            success: false,
+            code: 'ACCOUNT_DISABLED',
+            error: 'La cuenta está desactivada. Reactívala conscientemente antes de activarla.',
+          });
+        }
+
+        // Correspondencia inequívoca cuenta histórica ↔ persona de plantilla
+        if (!account.personaId) {
+          return res.status(409).json({
+            success: false,
+            code: 'NO_PERSONA_LINK',
+            error: 'La activación inicial solo aplica a cuentas de plantilla vinculadas a una persona. Esta cuenta no tiene persona asociada.',
+          });
+        }
+        const persona = await store.getPersonaById(account.personaId).catch(() => null);
+        if (!persona) {
+          return res.status(409).json({
+            success: false,
+            code: 'PERSONA_NOT_FOUND',
+            error: 'La persona vinculada a esta cuenta no existe en /personas. Activación detenida sin modificar nada.',
+          });
+        }
+
+        const derived = deriveInitialCredentialsFromPersona({
+          nombre: persona.nombre,
+          empleo: persona.empleo,
+        });
+        if (!derived.suffix || !derived.derivedUsername) {
+          return res.status(409).json({
+            success: false,
+            code: 'PERSONA_NOT_ROL1_ROL2',
+            error: 'La persona vinculada no es ROL 1 ni ROL 2: la activación inicial (apellido + rol1/rol2) no es aplicable.',
+          });
+        }
+        if (derived.derivedUsername.length < 6) {
+          return res.status(400).json({
+            success: false,
+            code: 'DERIVED_CREDENTIAL_TOO_SHORT',
+            error: 'Las credenciales iniciales derivadas no cumplen la longitud mínima de Firebase Authentication. Contacta con el responsable del sistema.',
+          });
+        }
+
+        // Sin duplicados: ninguna otra cuenta histórica para la misma persona
+        // FAIL-CLOSED: sin poder leer /cuentas completo no se garantiza la ausencia de duplicados.
+        if (!store.listAccountsAdmin) {
+          return res.status(501).json({
+            success: false,
+            code: 'AUTH_STATE_UNAVAILABLE',
+            error: 'El almacén actual no implementa lectura administrativa de cuentas. Activación detenida sin modificar nada.',
+          });
+        }
+        let allAccounts: typeof account[];
+        try {
+          allAccounts = await store.listAccountsAdmin();
+        } catch {
+          return res.status(503).json({
+            success: false,
+            code: 'AUTH_STATE_UNAVAILABLE',
+            error: 'No se pudo verificar la existencia de duplicados en este momento. Activación detenida sin modificar nada.',
+          });
+        }
+        const duplicated = allAccounts.filter(
+          (a) => a.personaId && a.personaId === account.personaId && a.uid !== account.uid
+        );
+        if (duplicated.length > 0) {
+          return res.status(409).json({
+            success: false,
+            code: 'DUPLICATE_PERSONA_ACCOUNTS',
+            error: `La persona ${account.personaId} aparece vinculada a ${duplicated.length + 1} cuentas históricas. Activación detenida: resuelve el duplicado antes de continuar.`,
+          });
+        }
+
+        // Identidad Firebase ya vinculada a la cuenta O a la persona (cualquier método)
+        if (!store.listAuthLinksAdmin) {
+          return res.status(501).json({
+            success: false,
+            code: 'AUTH_STATE_UNAVAILABLE',
+            error: 'El almacén actual no implementa lectura administrativa de vínculos. Activación detenida sin modificar nada.',
+          });
+        }
+        let links: AuthLinkRecord[];
+        try {
+          links = await store.listAuthLinksAdmin();
+        } catch {
+          return res.status(503).json({
+            success: false,
+            code: 'AUTH_STATE_UNAVAILABLE',
+            error: 'No se pudo verificar el estado de los vínculos en este momento. Activación detenida sin modificar nada.',
+          });
+        }
+        const relatedLinks = links.filter(
+          (l) => l.cuentaUid === account.uid || (l.personaId && l.personaId === persona.id)
+        );
+        if (relatedLinks.length > 0) {
+          const adminCtxLocal = {
+            firebaseUid: req.authUser?.firebaseUid,
+            signInProvider: req.authUser?.signInProvider,
+            firebaseEmail: req.authUser?.firebaseEmail,
+          };
+          const resolvedUsernameForCheck = resolveHistoricalAccountUsername(account);
+          const canonicalForCheck = buildCanonicalTechnicalEmail(resolvedUsernameForCheck);
+          const hasPasswordLocal = relatedLinks.some(
+            (l) =>
+              classifyAccountAuthLink(l, canonicalForCheck || '', adminCtxLocal) === 'PASSWORD_LOCAL'
+          );
+          return res.status(409).json({
+            success: false,
+            code: hasPasswordLocal ? 'ALREADY_ACTIVATED_PASSWORD' : 'IDENTITY_ALREADY_LINKED',
+            error: hasPasswordLocal
+              ? 'Esta cuenta ya tiene un acceso activo por usuario y contraseña. Usa «Restablecer contraseña» si el usuario olvidó sus credenciales.'
+              : 'Existe una identidad de Firebase vinculada a esta persona (p. ej., recuperación Google). La activación inicial NO se aplica: usa «Restablecer contraseña» o el acceso existente.',
+          });
+        }
+
+        // Identificador histórico preservado si es válido; derivado SOLO si la cuenta
+        // carece de identificador propio (ni username ni email normalizable).
+        const explicitFromUsername = normalizeAccountUsername(account.username || '');
+        const explicitFromEmail = explicitFromUsername
+          ? ''
+          : normalizeAccountUsername(account.email || '');
+        const hasHistoricalIdentifier = Boolean(explicitFromUsername || explicitFromEmail);
+        const cleanUsername = hasHistoricalIdentifier
+          ? explicitFromUsername || explicitFromEmail
+          : derived.derivedUsername;
+        const canonicalEmail = buildCanonicalTechnicalEmail(cleanUsername);
+        if (!canonicalEmail || !isValidEmailAddress(canonicalEmail)) {
+          return res.status(400).json({
+            success: false,
+            code: 'INVALID_ACCOUNT_USERNAME',
+            error: 'No se pudo construir un identificador técnico válido para la activación.',
+          });
+        }
+
+        let createdAuth;
+        try {
+          createdAuth = await signUpWithEmailPasswordRest(canonicalEmail, derived.derivedPassword, {
+            fetchImpl: options.authRestFetchImpl,
+          });
+        } catch (err: any) {
+          if (err instanceof FirebaseAuthRestError && err.code === 'EMAIL_EXISTS') {
+            recordSecurityAudit(
+              req,
+              {
+                event: 'ADMIN_ACTIVACION_INICIAL',
+                actorUid: req.authUser!.uid,
+                actorRol: req.authUser!.rol,
+                outcome: 'DENIED',
+                detail: `EMAIL_EXISTS al activar inicialmente la cuenta ${account.uid}. No se borró ni sobrescribió ningún registro.`,
+              },
+              persistAudit
+            );
+            return res.status(409).json({
+              success: false,
+              code: 'EMAIL_EXISTS',
+              error: `Ya existe un registro previo en Firebase Authentication para ${canonicalEmail}. No se ha borrado ni sobrescrito nada.`,
+              guidance:
+                'Si conoces la contraseña anterior, usa «Restablecer contraseña de usuario» (requiere credenciales privilegiadas del servidor) o vincúlala con contraseña existente desde la opción de acceso ya disponible.',
+            });
+          }
+          throw err;
+        }
+
+        try {
+          await store.linkLegacyAccountToFirebaseAuth({
+            firebaseUid: createdAuth.localId,
+            cuentaUid: account.uid,
+            linkedByAdminUid: req.authUser!.uid,
+            authMethod: 'PASSWORD_LOCAL',
+            technicalEmail: canonicalEmail,
+          });
+        } catch (err: any) {
+          if (err instanceof AuthLinkConflictError) {
+            return res.status(409).json({
+              success: false,
+              code: 'LINK_CONFLICT_OTHER_ACCOUNT',
+              error: err.message,
+            });
+          }
+          throw err;
+        }
+
+        const fieldsToUpdate: Partial<StoredAccountRecord> = {
+          email: canonicalEmail,
+          requiereCambioCredenciales: true,
+          ...(hasHistoricalIdentifier ? {} : { username: derived.derivedUsername }),
+          ...(account.uid !== req.authUser!.uid
+            ? {
+                tokenValidAfter: computeNextTokenValidAfterValue(
+                  account.tokenValidAfter,
+                  Math.floor(Date.now() / 1000)
+                ),
+              }
+            : {}),
+        };
+        await store.updateAccountFields(account.uid, fieldsToUpdate, {
+          deleteLegacyPlaintextPassword: true,
+        });
+
+        recordSecurityAudit(
+          req,
+          {
+            event: 'ADMIN_ACTIVACION_INICIAL',
+            actorUid: req.authUser!.uid,
+            actorRol: req.authUser!.rol,
+            outcome: 'SUCCESS',
+            detail: `Activación inicial (apellido+rol) para cuenta histórica ${account.uid} (rol=${account.rol}, personaId=${account.personaId}). Cambio obligatorio en el primer acceso. El identificador inicial NO se registra: coincide con la contraseña inicial y es secreto transitorio.`,
+          },
+          persistAudit
+        );
+
+        return res.json({
+          success: true,
+          cuentaUid: account.uid,
+          username: cleanUsername,
+          nombre: account.nombre,
+          rol: account.rol,
+          canonicalEmail,
+          requiereCambioCredenciales: true,
+          initialCredentials: {
+            username: cleanUsername,
+            password: derived.derivedPassword,
+          },
+          message:
+            'Activación inicial completada. Entrega las credenciales iniciales al usuario: en su primer acceso la aplicación le obligará a establecer una contraseña personal.',
+        });
+      } catch (err: any) {
+        console.error('[Admin Activación Inicial] Error interno:', err?.message || err);
+        return res.status(500).json({
+          success: false,
+          error: 'No se pudo completar la activación inicial. No se ha modificado ninguna credencial existente.',
+        });
+      }
+    }
+  );
+
+  /**
+   * R) Restauración de credenciales iniciales (apellido + rol1/rol2) — operación GLOBAL de primer acceso
+   * --------------------------------------------------------------------------------------------------
+   * Devuelve a TODAS las cuentas Rol 1/Rol 2 (y, por decisión expresa, a las de administración)
+   * el acceso con el identificador original (apellido normalizado + rol1/rol2) y la contraseña inicial
+   * (la misma combinación), preservando UID, vínculos, rol, unidad, personaId e históricos.
+   *
+   * Mecanismo: el PROPIETARIO pega, solo en el panel, un token OAuth2 de corta duración
+   * obtenido en su navegador (Google OAuth 2.0 Playground, scope `https://www.googleapis.com/auth/identitytoolkit`).
+   * El token vive exclusivamente en memoria durante la petición; NUNCA se persiste, loguea ni audita.
+   * Sin Service Account, sin claves IAM, sin dependencias nuevas de Vercel/Firebase.
+   *
+   * Paso 1 (`analisis`): SOLO LECTURA. Devuelve resumen + plan revisable cuenta por cuenta + respaldo JSON descargable.
+   * Paso 2 (`aplicar`): exige frase de confirmación + constancia de respaldo descargado + huella SHA-256 del plan intacta.
+   *   Sobrescribe SOLO la contraseña (allowOverwrite=true sobre el mismo localId → UID conservado), invalida sesiones
+   *   previas y fuerza cambio de contraseña en el próximo acceso (requiereCambioCredenciales=true).
+   *
+   * Fail-closed: ambigüedad (mismo identificador derivado), inactivas, email destino ocupado por otra identidad,
+   * cuentas sin persona, empleos no ROL 1/2, renombradas (salvo includeRenamed=true) y administradores
+   * (salvo adminMode='identifier'|'csprng') se EXCLUYEN y se reportan; jamás se inventan identificadores.
+   * No toca cuadrantes, servicios, solicitudes ni históricos. No borra ni recrea identidades.
+   */
+  const restauracionFetch = options.restauracionFetchImpl ?? fetch;
+  const buildRestauracionCfg = () => ({
+    projectId: getConfiguredFirebaseProjectId(),
+    databaseId: readConfiguredFirestoreDatabaseId(),
+    fetchImpl: restauracionFetch,
+  });
+  const OWNER_OAUTH_TOKEN_PATTERN = /^[A-Za-z0-9._\-+/=]{20,4096}$/;
+  const RESTAURACION_CONFIRM_PHRASE = 'RESTAURAR ACCESO ORIGINAL';
+
+  const validateOwnerOauthToken = (value: unknown): string | null => {
+    const token = String(value || '').trim();
+    if (!OWNER_OAUTH_TOKEN_PATTERN.test(token)) return null;
+    return token;
+  };
+
+  app.post(
+    '/api/admin/restauracion-credenciales/analisis',
+    requireAuth,
+    requireAdmin,
+    requireDataProtection,
+    rejectIfImpersonating,
+    adminCredentialLimiter,
+    async (req: AuthenticatedRequest, res: Response) => {
+      setNoStoreSensitiveHeaders(res);
+      try {
+        const body = (req.body || {}) as Record<string, unknown>;
+        const ownerOauthToken = validateOwnerOauthToken(body.ownerOauthToken);
+        if (!ownerOauthToken) {
+          return res.status(400).json({
+            success: false,
+            code: 'INVALID_OWNER_TOKEN',
+            error: 'Token OAuth2 del propietario no válido o ausente. Obtén uno de corta duración en Google OAuth 2.0 Playground (scope https://www.googleapis.com/auth/identitytoolkit).',
+          });
+        }
+        const includeRenamed = body.includeRenamed === true;
+        const cfg = buildRestauracionCfg();
+
+        let inventoryParts: Awaited<ReturnType<typeof fetchRestauracionInventory>>;
+        try {
+          inventoryParts = await fetchRestauracionInventory(cfg, ownerOauthToken);
+        } catch (err: any) {
+          const msg = String(err?.message || 'error').split(ownerOauthToken).join('[redactado]');
+          console.error('[Restauracion Credenciales] Lectura con token del propietario fallida:', msg);
+          recordSecurityAudit(
+            req,
+            {
+              event: 'ADMIN_RESTAURACION_CREDENCIALES_ANALISIS',
+              actorUid: req.authUser!.uid,
+              actorRol: req.authUser!.rol,
+              outcome: 'ERROR',
+              detail: 'Análisis de restauración abortado: Google rechazó el token del propietario o la lectura. Ningún dato ha sido modificado.',
+            },
+            persistAudit
+          );
+          return res.status(401).json({
+            success: false,
+            code: 'OWNER_TOKEN_REJECTED',
+            error: 'Google rechazó el token OAuth2 del propietario (caducado, sin scope o sin permisos). Ninguna cuenta ha sido leída ni modificada.',
+          });
+        }
+
+        const { inventory, cuentas, personas } = inventoryParts;
+        const { entries, summary } = buildRestorationPlan({
+          cuentas,
+          personas,
+          authUsers: inventory.authUsers,
+          includeRenamed,
+        });
+
+        // Conservar tokenValidAfter y vínculos para monotonía/creación de auth_links al aplicar
+        const tokenByUid = new Map(
+          inventory.cuentas.map((d) => [String(d.data.uid || d.id), d.data.tokenValidAfter])
+        );
+        for (const e of entries) e.tokenValidAfter = tokenByUid.get(e.uid);
+        const linksByFirebaseUid = new Set(
+          inventory.authLinks.map((d) => String(d.data.firebaseUid || d.id))
+        );
+        for (const e of entries) {
+          if (e.kind === 'RESTORE_CREATE_IDENTITY') {
+            e.linkMustBeCreated = !linksByFirebaseUid.has(e.uid);
+          }
+        }
+
+        const generatedAt = new Date().toISOString();
+        const plan = {
+          version: RESTAURACION_PLAN_VERSION,
+          generatedAt,
+          baseCommit: String(process.env.VERCEL_GIT_COMMIT_SHA || 'desconocido'),
+          includeRenamed,
+          entries,
+          summary,
+          planSha256: computePlanSha256(entries, includeRenamed),
+        };
+
+        recordSecurityAudit(
+          req,
+          {
+            event: 'ADMIN_RESTAURACION_CREDENCIALES_ANALISIS',
+            actorUid: req.authUser!.uid,
+            actorRol: req.authUser!.rol,
+            outcome: 'SUCCESS',
+            detail: `Análisis de restauración (SOLO LECTURA): evaluadas=${summary.total}, restaurables=${summary.restoreReady + summary.restoreCreate}, renombradas=${summary.renamed}, ambiguas=${summary.ambiguous}, excluidas=${summary.inactive + summary.emailTakenOtherUid + summary.noPersona + summary.noDerivation}, admins=${summary.adminDecision}. Sin escrituras.`,
+          },
+          persistAudit
+        );
+
+        return res.json({
+          success: true,
+          ...plan,
+          backup: {
+            fileName: `respaldo_restauracion_${generatedAt.replace(/[:.]/g, '-')}.json`,
+            generatedAt,
+            cuentas: inventory.cuentas,
+            personas: inventory.personas,
+            authLinks: inventory.authLinks,
+            authUsers: inventory.authUsers,
+          },
+          message: 'Análisis completado sin escrituras. Revisa el plan cuenta por cuenta, descarga el respaldo y confirma la aplicación.',
+        });
+      } catch (err: any) {
+        const token = String((req.body as any)?.ownerOauthToken || '');
+        console.error('[Restauracion Credenciales] Error en analisis:', String(err?.message || err).split(token).join('[redactado]'));
+        return res.status(500).json({
+          success: false,
+          error: 'No se pudo completar el análisis. Ninguna cuenta ha sido modificada.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/restauracion-credenciales/aplicar',
+    requireAuth,
+    requireAdmin,
+    requireDataProtection,
+    rejectIfImpersonating,
+    adminCredentialLimiter,
+    async (req: AuthenticatedRequest, res: Response) => {
+      setNoStoreSensitiveHeaders(res);
+      try {
+        const body = (req.body || {}) as Record<string, unknown>;
+        const ownerOauthToken = validateOwnerOauthToken(body.ownerOauthToken);
+        if (!ownerOauthToken) {
+          return res.status(400).json({
+            success: false,
+            code: 'INVALID_OWNER_TOKEN',
+            error: 'Token OAuth2 del propietario no válido o ausente.',
+          });
+        }
+        const confirmPhrase = String(body.confirmPhrase || '').trim();
+        if (confirmPhrase !== RESTAURACION_CONFIRM_PHRASE) {
+          return res.status(400).json({
+            success: false,
+            code: 'CONFIRMATION_PHRASE_MISMATCH',
+            error: `Frase de confirmación incorrecta. Debes escribir exactamente: «${RESTAURACION_CONFIRM_PHRASE}».`,
+          });
+        }
+        if (body.backupDownloaded !== true) {
+          return res.status(400).json({
+            success: false,
+            code: 'BACKUP_NOT_DOWNLOADED',
+            error: 'Debes confirmar que has descargado y guardado el respaldo privado antes de aplicar la restauración.',
+          });
+        }
+        const adminModeRaw = String(body.adminMode || 'ninguno').trim().toLowerCase();
+        const adminMode: AdminRestoreMode =
+          adminModeRaw === 'identifier' || adminModeRaw === 'csprng' ? adminModeRaw : 'ninguno';
+
+        const plan = (body.plan || {}) as Record<string, unknown>;
+        const entries = Array.isArray(plan.entries) ? (plan.entries as RestorationPlanEntry[]) : null;
+        const planSha256 = String(plan.planSha256 || '').trim().toLowerCase();
+        const includeRenamed = plan.includeRenamed === true;
+        if (
+          !entries ||
+          plan.version !== RESTAURACION_PLAN_VERSION ||
+          !/^[a-f0-9]{64}$/.test(planSha256)
+        ) {
+          return res.status(400).json({
+            success: false,
+            code: 'PLAN_INVALID',
+            error: 'Plan de restauración inválido o de versión incompatible. Repite el análisis.',
+          });
+        }
+        // Saneado estructural mínimo de entradas (defno más allá no hace falta: la huella las sella)
+        for (const e of entries) {
+          if (!e || typeof e.uid !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(e.uid)) {
+            return res.status(400).json({
+              success: false,
+              code: 'PLAN_INVALID',
+              error: 'El plan contiene una entrada ilegítima. Repite el análisis.',
+            });
+          }
+        }
+        const recomputed = computePlanSha256(entries, plan.includeRenamed === true);
+        if (recomputed !== planSha256) {
+          return res.status(400).json({
+            success: false,
+            code: 'PLAN_FINGERPRINT_MISMATCH',
+            error: 'El plan fue alterado tras el análisis (huella SHA-256 no coincide). Operación detenida sin red: repite el análisis y revisa de nuevo.',
+          });
+        }
+
+        // Preflight Fail-fast: si Google rechaza el token del propietario ahora, detenemos SIN tocar nada.
+        const cfg = buildRestauracionCfg();
+        try {
+          await fetchAllFirebaseAuthUsers(cfg, ownerOauthToken);
+        } catch (err: any) {
+          const msg = String(err?.message || 'error').split(ownerOauthToken).join('[redactado]');
+          console.error('[Restauracion Credenciales] Preflight del token del propietario rechazado:', msg);
+          recordSecurityAudit(
+            req,
+            {
+              event: 'ADMIN_RESTAURACION_CREDENCIALES_APLICADA',
+              actorUid: req.authUser!.uid,
+              actorRol: req.authUser!.rol,
+              outcome: 'ERROR',
+              detail: 'Aplicación abortada en preflight: Google rechazó el token del propietario. Cero escrituras realizadas.',
+            },
+            persistAudit
+          );
+          return res.status(401).json({
+            success: false,
+            code: 'OWNER_TOKEN_REJECTED',
+            error: 'Google rechazó el token OAuth2 del propietario (caducado, sin scope o sin permisos). Ninguna cuenta ha sido modificada.',
+          });
+        }
+        const result = await applyRestorationPlan({
+          cfg,
+          accessToken: ownerOauthToken,
+          entries,
+          includeRenamed,
+          adminMode,
+          now: Date.now(),
+        });
+
+        recordSecurityAudit(
+          req,
+          {
+            event: 'ADMIN_RESTAURACION_CREDENCIALES_APLICADA',
+            actorUid: req.authUser!.uid,
+            actorRol: req.authUser!.rol,
+            outcome: result.failed.length === 0 ? 'SUCCESS' : 'ERROR',
+            detail: `Restauración global aplicada: restauradas=${result.restored}, creadas=${result.created}, renombradas=${result.rebased}, admins=${result.adminsRestored}, omitidas=${result.skipped}, fallidas=${result.failed.length}. Contraseñas iniciales (apellido+rol) nunca registradas. Cambio obligatorio en el próximo acceso + sesiones previas invalidadas.`,
+          },
+          persistAudit
+        );
+
+        return res.json({
+          success: true,
+          restored: result.restored,
+          created: result.created,
+          rebased: result.rebased,
+          adminsRestored: result.adminsRestored,
+          skipped: result.skipped,
+          failed: result.failed,
+          ...(result.adminTemporaryPasswords?.length
+            ? { adminTemporaryPasswords: result.adminTemporaryPasswords }
+            : {}),
+          message:
+            'Restauración aplicada. Todas las cuentas procesadas quedan con cambio de contraseña obligatorio en su próximo acceso; las anteriores contraseñas han quedado invalidadas. Las cuentas excluidas (ambigüedad/renombradas no autorizadas/inactivas/…) no se han modificado.',
+        });
+      } catch (err: any) {
+        const token = String((req.body as any)?.ownerOauthToken || '');
+        console.error('[Restauracion Credenciales] Error en aplicar:', String(err?.message || err).split(token).join('[redactado]'));
+        return res.status(500).json({
+          success: false,
+          error: 'La restauración se detuvo por un error interno. Las cuentas no procesadas no han sido modificadas.',
         });
       }
     }

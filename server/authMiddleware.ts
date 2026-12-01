@@ -167,6 +167,7 @@ export interface AuthMiddlewareDeps {
     activo: boolean;
     tokenValidAfter?: number;
     requiereCambioCredenciales?: boolean;
+    accesoSuspendido?: boolean;
   } | null>;
   verifyFirebaseIdToken?: (token: string) => Promise<AuthSessionPayload | null>;
   isSessionJtiRevoked?: (jti: string) => Promise<boolean>;
@@ -176,6 +177,7 @@ export interface AuthMiddlewareDeps {
     activo: boolean;
     tokenValidAfter?: number;
     requiereCambioCredenciales?: boolean;
+    accesoSuspendido?: boolean;
   } | null>;
   persistAudit?: (entry: SecurityAuditEntry) => Promise<void>;
 }
@@ -279,6 +281,28 @@ export function createRequireAuthMiddleware(deps: AuthMiddlewareDeps = {}) {
               success: false,
               code: 'ACCOUNT_DISABLED',
               error: 'Tu cuenta se encuentra desactivada. Contacta con los administradores.',
+            });
+          }
+
+          if (account.accesoSuspendido === true) {
+            recordSecurityAudit(
+              req,
+              {
+                event: 'SUSPENDED_ACCOUNT_BLOCKED',
+                actorUid: account.uid,
+                actorRol: account.rol,
+                outcome: 'DENIED',
+                detail:
+                  'Sesión Zero-IAM rechazada: acceso suspendido administrativamente (estado de acceso independiente de activo).',
+              },
+              deps.persistAudit
+            );
+            return res.status(403).json({
+              success: false,
+              code: 'ACCOUNT_SUSPENDED',
+              accesoSuspendido: true,
+              error:
+                'Tu acceso se encuentra suspendido por decisión administrativa. Contacta con los administradores.',
             });
           }
 
@@ -474,7 +498,29 @@ export function createRequireAuthMiddleware(deps: AuthMiddlewareDeps = {}) {
         );
         return res.status(403).json({
           success: false,
+          code: 'ACCOUNT_DISABLED',
           error: 'Tu cuenta se encuentra desactivada. Contacta con los administradores.',
+        });
+      }
+      if (accountState && accountState.accesoSuspendido === true) {
+        recordSecurityAudit(
+          req,
+          {
+            event: 'SUSPENDED_ACCOUNT_BLOCKED',
+            actorUid: payload.uid,
+            actorRol: payload.rol,
+            outcome: 'DENIED',
+            detail:
+              'Sesión rechazada: acceso suspendido administrativamente (estado de acceso independiente de activo).',
+          },
+          deps.persistAudit
+        );
+        return res.status(403).json({
+          success: false,
+          code: 'ACCOUNT_SUSPENDED',
+          accesoSuspendido: true,
+          error:
+            'Tu acceso se encuentra suspendido por decisión administrativa. Contacta con los administradores.',
         });
       }
       if (

@@ -1436,6 +1436,103 @@ async function main() {
       })
     );
 
+    // =========================================================================
+    // SECCIÓN NUEVA (2026-12-01, orden de cierre): SUSPENSIÓN INDIVIDUAL DEL ACCESO
+    // Cuentas SUSPENDIDAS = activo:true + accesoSuspendido:true -> ACCESO DENEGADO
+    // aunque el token sea válido, las credenciales correctas o los claims digan activo.
+    // =========================================================================
+    section('Suspensión individual — bloqueo total en acceso directo a Firestore');
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      // Cuenta U.G. suspendida (DP aceptado; el ÚNICO motivo de bloqueo es la suspensión)
+      await db.doc('cuentas/ug-susp-1').set({
+        uid: 'ug-susp-1',
+        personaId: 'pers-ug-susp-1',
+        rol: 'USUARIO',
+        tipoServicio: 'GUARDIA',
+        activo: true,
+        accesoSuspendido: true,
+        accesoSuspensionMotivo: 'Prueba de emulador (sintético)',
+        accesoSuspensionFecha: '2026-12-01T00:00:00.000Z',
+      });
+      await db.doc('personas/pers-ug-susp-1').set({
+        id: 'pers-ug-susp-1',
+        alias: 'SuspUG',
+        grupo: 'U.G.',
+        tipoServicio: 'GUARDIA',
+        activo: true,
+      });
+      // Admin suspendido (sus credenciales siguen siendo válidas a ojos de Auth)
+      await db.doc('cuentas/admin-susp-1').set({
+        uid: 'admin-susp-1',
+        rol: 'ADMIN',
+        tipoServicio: 'GUARDIA',
+        activo: true,
+        accesoSuspendido: true,
+        accesoSuspensionMotivo: 'Prueba de emulador (sintético)',
+        accesoSuspensionFecha: '2026-12-01T00:00:00.000Z',
+      });
+      for (const uid of ['ug-susp-1', 'admin-susp-1']) {
+        await db.doc(`aceptaciones_proteccion_datos/${uid}`).set({
+          uid,
+          version: CURRENT_DP_VERSION,
+          estado: 'ACEPTADO',
+          fechaHoraAceptacion: '2026-12-01T00:00:00.000Z',
+        });
+      }
+    });
+
+    const ugSuspDb = testEnv.authenticatedContext('ug-susp-1', { rol: 'USUARIO', activo: true, pdVersion: CURRENT_DP_VERSION }).firestore();
+    const adminSuspDb = testEnv.authenticatedContext('admin-susp-1', { rol: 'ADMIN', activo: true, pdVersion: CURRENT_DP_VERSION }).firestore();
+
+    // --- Usuario suspendido: LECTURAS operativas denegadas ---
+    await assertFails(ugSuspDb.doc('cuadrantes/cuad-ug').get());
+    await assertFails(ugSuspDb.collection('cuadrantes').get());
+    await assertFails(ugSuspDb.doc('personas/pers-ug-susp-1').get());
+    await assertFails(ugSuspDb.doc('notificaciones/notif-ug-all').get());
+    await assertFails(ugSuspDb.doc('patrullas/pat-1').get());
+
+    // --- Usuario suspendido: ESCRITURAS denegadas (auto-servicio y Zero-IAM) ---
+    await assertFails(ugSuspDb.doc('cuentas/ug-susp-1/rate_limits/login').set({
+      bucket: 'login', bucketKey: 'login', count: 1, resetAtMs: Date.now() + 60000,
+    }));
+    await assertFails(ugSuspDb.doc('cuentas/ug-susp-1/sesiones_revocadas/hash1').set({
+      tokenHash: 'hash1', exp: Math.floor(Date.now() / 1000) + 3600,
+    }));
+    await assertFails(ugSuspDb.doc('cuentas/ug-susp-1/fcmTokens/t1').set({ uid: 'ug-susp-1', token: 'x' }));
+    await assertFails(ugSuspDb.doc('fcmTokens/root-susp-1').set({ uid: 'ug-susp-1', token: 'x' }));
+    await assertFails(ugSuspDb.doc('propuestas_alias/prop-susp-1').set({
+      uid: 'ug-susp-1',
+      estado: 'PENDIENTE_REVISION',
+      aliasPropuesto: 'SuspAli',
+      fechaSolicitud: '2026-12-01T00:00:00.000Z',
+    }));
+    await assertFails(ugSuspDb.doc('decisiones_alias/ug-susp-1').set({
+      uid: 'ug-susp-1',
+      decision: 'MANTENER',
+      fechaHora: '2026-12-01T00:00:00.000Z',
+    }));
+    await assertFails(ugSuspDb.doc('aceptaciones_proteccion_datos/ug-susp-1').update({ estado: 'ACEPTADO' }));
+
+    // --- Lo único permitido: leer su PROPIA cuenta (para que la app pueda INFORMAR de la suspensión) ---
+    await assertSucceeds(ugSuspDb.doc('cuentas/ug-susp-1').get());
+
+    // --- Admin suspendido: NADA de operaciones ADMIN (claims no bastan) ---
+    await assertFails(adminSuspDb.doc('directorio_operativo/pers-susp-boot-1').set({
+      id: 'pers-susp-boot-1', tipoServicio: 'GUARDIA', activo: true,
+    }));
+    await assertFails(adminSuspDb.doc('respaldos_sistema/bkp-susp-01').set({
+      id: 'bkp-susp-01', tipoServicio: 'GUARDIA', tipo: 'MANUAL', fechaCreacion: '2026-12-01T00:00:00.000Z',
+    }));
+    await assertFails(adminSuspDb.doc('matriculas_autorizadas/mat-susp-01').set({ id: 'mat-susp-01', matricula: '9999ZZZ' }));
+
+    // --- Reactivación: acceso restaurado sin recrear nada ---
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await ctx.firestore().doc('cuentas/ug-susp-1').update({ accesoSuspendido: false });
+    });
+    await assertSucceeds(ugSuspDb.doc('cuadrantes/cuad-ug').get());
+    await assertSucceeds(ugSuspDb.doc('personas/pers-ug-susp-1').get());
+
     console.log(`[PASS] Suite oficial Firebase Firestore Rules Emulator completada sin errores (${checkIndex} aserciones verificadas).`);
   } finally {
     await testEnv.cleanup();

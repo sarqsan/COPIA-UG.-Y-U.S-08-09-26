@@ -15,7 +15,8 @@ import {
   CheckCircle2,
   Clock,
   AlertTriangle,
-  HelpCircle,
+  ShieldCheck,
+  Ban,
 } from 'lucide-react';
 
 interface CuentaTableProps {
@@ -27,8 +28,9 @@ interface CuentaTableProps {
   onToggleActive: (cuenta: Cuenta) => void;
   onEditCuenta: (cuenta: Cuenta) => void;
   onDeleteCuenta: (cuenta: Cuenta) => void;
-  onActivateAccess?: (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => void;
-  onOpenRecoveryHelp?: (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => void;
+  onResetPassword?: (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => void;
+  onInitialActivation?: (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => void;
+  onToggleSuspension?: (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => void;
 }
 
 export const CuentaTable: React.FC<CuentaTableProps> = ({
@@ -40,8 +42,9 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
   onToggleActive,
   onEditCuenta,
   onDeleteCuenta,
-  onActivateAccess,
-  onOpenRecoveryHelp,
+  onResetPassword,
+  onInitialActivation,
+  onToggleSuspension,
 }) => {
   const getPersonaNombre = (personaId: string | null) => {
     if (!personaId) return null;
@@ -49,25 +52,49 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
     return p ? `${getApellidoUG(p)} (${getRolUG(p.empleo)})` : 'Persona no encontrada';
   };
 
+  const renderSuspensionBadge = (cuenta: Cuenta) =>
+    cuenta.accesoSuspendido === true ? (
+      <span
+        id={`badge-acceso-suspendido-${cuenta.uid}`}
+        title={
+          cuenta.accesoSuspensionMotivo
+            ? `Acceso suspendido desde ${cuenta.accesoSuspensionFecha || '—'}. Motivo: ${cuenta.accesoSuspensionMotivo}`
+            : 'Acceso suspendido administrativamente. La cuenta se conserva íntegra; el titular no puede iniciar sesión.'
+        }
+        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 ring-1 ring-rose-300 dark:bg-rose-950/60 dark:text-rose-300 dark:ring-rose-800"
+      >
+        <Ban className="w-3 h-3" />
+        Acceso suspendido
+      </span>
+    ) : null;
+
   const renderAuthStatusBadges = (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => {
+    const suspensionBadge = renderSuspensionBadge(cuenta);
     if (!cuenta.activo) {
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-          Cuenta desactivada
-        </span>
+        <div className="flex flex-wrap items-center gap-1">
+          {suspensionBadge}
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+            Cuenta desactivada
+          </span>
+        </div>
       );
     }
 
     if (!authStatus) {
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-          Consultando estado...
-        </span>
+        <div className="flex flex-wrap items-center gap-1">
+          {suspensionBadge}
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+            Consultando estado...
+          </span>
+        </div>
       );
     }
 
     return (
       <div className="flex flex-wrap items-center gap-1">
+        {suspensionBadge}
         {authStatus.passwordAuthStatus === 'ACTIVE' && (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
             <CheckCircle2 className="w-3 h-3" />
@@ -229,31 +256,56 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
                   {/* Acciones */}
                   <td className="px-4 py-3.5 text-right">
                     <div className="flex items-center justify-end gap-1.5 flex-wrap">
-                      {onActivateAccess && needsActivation && (
+                      {onInitialActivation && needsActivation && (
                         <button
-                          id={`btn-activar-acceso-${cuenta.uid}`}
+                          id={`btn-activacion-inicial-${cuenta.uid}`}
                           type="button"
-                          onClick={() => onActivateAccess(cuenta, authStatus)}
-                          title="Activar acceso ordinario por usuario y contraseña conservando la cuenta histórica"
+                          onClick={() => onInitialActivation(cuenta, authStatus)}
+                          title="Primer acceso: identificador y contraseña iniciales (apellido + rol). Solo para cuentas nunca activadas."
                           className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-emerald-700 transition cursor-pointer shadow-2xs"
                         >
                           <KeyRound className="h-3.5 w-3.5" />
-                          <span>Activar acceso</span>
+                          <span>Activación inicial</span>
                         </button>
                       )}
 
-                      {onOpenRecoveryHelp && cuenta.activo && !needsActivation && (
+                      {onResetPassword && cuenta.activo && (!authStatus || authStatus.passwordAuthStatus === 'ACTIVE' || (authStatus.linksCount ?? 0) > 0) && (
                         <button
-                          id={`btn-recuperar-acceso-${cuenta.uid}`}
+                          id={`btn-restablecer-password-${cuenta.uid}`}
                           type="button"
-                          onClick={() => onOpenRecoveryHelp(cuenta, authStatus)}
-                          title="Guía de recuperación en caso de contraseña olvidada"
+                          onClick={() => onResetPassword(cuenta, authStatus)}
+                          title="Restablecer contraseña sobre la identidad EXISTENTE (usuario, UID y vínculos preservados)"
                           className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900 dark:bg-indigo-950/40 dark:text-indigo-300 transition cursor-pointer"
                         >
-                          <HelpCircle className="h-3.5 w-3.5" />
-                          <span>Recuperar</span>
+                          <ShieldCheck className="h-3.5 w-3.5" />
+                          <span>Restablecer contraseña</span>
                         </button>
                       )}
+
+                      {onToggleSuspension &&
+                        (cuenta.accesoSuspendido === true ? (
+                          <button
+                            id={`btn-reactivar-acceso-${cuenta.uid}`}
+                            type="button"
+                            onClick={() => onToggleSuspension(cuenta, authStatus)}
+                            title="Reactivar el acceso sin recrear la cuenta: conserva UID, rol, unidad, personaId, relaciones e históricos"
+                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50/80 px-2 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300 transition cursor-pointer"
+                          >
+                            <Power className="h-3.5 w-3.5" />
+                            <span>Reactivar acceso</span>
+                          </button>
+                        ) : (
+                          <button
+                            id={`btn-suspender-acceso-${cuenta.uid}`}
+                            type="button"
+                            onClick={() => onToggleSuspension(cuenta, authStatus)}
+                            title="Suspender el acceso conservando la cuenta íntegra (UID, rol, unidad, personaId, relaciones, cuadrantes, servicios e históricos). No se puede iniciar sesión hasta la reactivación."
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50/80 px-2 py-1 text-xs font-semibold text-rose-800 hover:bg-rose-100 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300 transition cursor-pointer"
+                          >
+                            <Ban className="h-3.5 w-3.5" />
+                            <span>Suspender acceso</span>
+                          </button>
+                        ))}
 
                       <button
                         id={`btn-edit-cuenta-${cuenta.uid}`}
@@ -343,18 +395,55 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <Badge tipo="estado" valor={cuenta.activo} size="sm" />
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {onActivateAccess && needsActivation && (
+                  <Badge tipo="estado" valor={cuenta.activo} size="sm" />
+                  {renderSuspensionBadge(cuenta)}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {onInitialActivation && needsActivation && (
                     <button
                       type="button"
-                      onClick={() => onActivateAccess(cuenta, authStatus)}
+                      onClick={() => onInitialActivation(cuenta, authStatus)}
                       className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-bold text-white flex items-center gap-1"
                     >
                       <KeyRound className="w-3.5 h-3.5" />
-                      <span>Activar acceso</span>
+                      <span>Activación inicial</span>
                     </button>
                   )}
+
+                  {onResetPassword && cuenta.activo && (!authStatus || authStatus.passwordAuthStatus === 'ACTIVE' || (authStatus.linksCount ?? 0) > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => onResetPassword(cuenta, authStatus)}
+                      className="rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-xs font-bold text-indigo-700 flex items-center gap-1 dark:border-indigo-900 dark:bg-indigo-950 dark:text-indigo-300"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>Restablecer contraseña</span>
+                    </button>
+                  )}
+
+                  {onToggleSuspension &&
+                    (cuenta.accesoSuspendido === true ? (
+                      <button
+                        id={`btn-reactivar-acceso-mobile-${cuenta.uid}`}
+                        type="button"
+                        onClick={() => onToggleSuspension(cuenta, authStatus)}
+                        className="rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-1.5 text-xs font-bold text-emerald-800 flex items-center gap-1 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-300"
+                      >
+                        <Power className="w-3.5 h-3.5" />
+                        <span>Reactivar acceso</span>
+                      </button>
+                    ) : (
+                      <button
+                        id={`btn-suspender-acceso-mobile-${cuenta.uid}`}
+                        type="button"
+                        onClick={() => onToggleSuspension(cuenta, authStatus)}
+                        className="rounded-lg border border-rose-300 bg-rose-50 px-2 py-1.5 text-xs font-bold text-rose-800 flex items-center gap-1 dark:border-rose-900 dark:bg-rose-950 dark:text-rose-300"
+                      >
+                        <Ban className="w-3.5 h-3.5" />
+                        <span>Suspender acceso</span>
+                      </button>
+                    ))}
 
                   <button
                     onClick={() => onEditCuenta(cuenta)}
