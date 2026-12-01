@@ -37,6 +37,10 @@
  * Uso (Google Cloud Shell, desde la raíz del repo, con `gcloud auth login` hecho):
  *   node diagnosticoA9UsSoloLectura.mjs                  # sondeo A9 (como antes)
  *   node diagnosticoA9UsSoloLectura.mjs --precheck-b     # PRECHECK Opción B (¿destino libre?), GET-only
+ *   node diagnosticoA9UsSoloLectura.mjs --modo-operador --confirmo-operador
+ *      # localiza US-A9-1 e imprime LOS VALORES (uid, correos, username) ÚNICAMENTE
+ *      # en el terminal del administrador ejecutor. NUNCA pegar la salida en
+ *      # chats, tickets, informes ni Git. Uso único: ejecutar Opción B autorizada.
  * Validación offline SIN producción (fixture sintética embebida):
  *   node diagnosticoA9UsSoloLectura.mjs --selftest
  */
@@ -537,6 +541,44 @@ function precheckB({ cuentas, personas, authLinks, fbUsers }) {
 }
 
 // --------------------------------------------------------------------------
+// MODO OPERADOR — SOLO para el administrador ejecutor de la Opción B autorizada.
+// Imprime los valores (localId, correo actual, correo destino, username) ÚNICAMENTE
+// en el terminal donde se ejecuta. Nunca en chats, tickets, informes ni Git.
+// Requiere DOBLE flag: --modo-operador --confirmo-operador. Solo lectura.
+// --------------------------------------------------------------------------
+function operadorFlow({ cuentas, personas, authLinks, fbUsers }) {
+  const usRows = buildUsRows(cuentas, personas, authLinks, fbUsers);
+  const a9 = [];
+  for (const row of usRows) {
+    if (!row.authUser || !row.authUser.email) { a9.push({ row, unresolved: true }); continue; }
+    const canonical = buildCanonicalTechnicalEmailForAccount(row.cuenta).toLowerCase();
+    if (String(row.authUser.email).trim().toLowerCase() !== canonical) a9.push({ row, unresolved: false });
+  }
+  const lines = [];
+  lines.push('*** MODO OPERADOR — SALIDA CONFIDENCIAL PARA EL ADMINISTRADOR EJECUTOR ***');
+  lines.push('*** NO pegar esta salida en chats, tickets, informes ni Git. Borrarla al terminar. ***');
+  lines.push(`candidatasA9: ${a9.length}`);
+  if (a9.length !== 1 || a9[0].unresolved) {
+    lines.push('*** OPERACIÓN DETENIDA: no hay exactamente una candidata A9. No continuar. ***');
+    return { text: lines.join('\n'), exitCode: 4 };
+  }
+  const { cuenta, authUser } = a9[0].row;
+  const cuentaUid = String(cuenta?.uid || cuenta?.id || '').trim();
+  const cuentaDocId = String(cuenta?.id || cuentaUid).trim();
+  const canonical = buildCanonicalTechnicalEmailForAccount(cuenta);
+  const authEmail = String(authUser.email).trim().toLowerCase();
+  lines.push(`cuenta_documentId_firestore: ${cuentaDocId}`);
+  lines.push(`localId_identidad_auth: ${String(authUser.localId || '').trim()}`);
+  lines.push(`correo_auth_actual: ${authEmail}`);
+  lines.push(`correo_destino_objetivo: ${canonical}`);
+  lines.push(`correo_destino_almacenado_en_cuentas: ${String(cuenta?.email || '').trim()}`);
+  lines.push(`username_almacenado_en_cuentas: ${String(cuenta?.username || '').trim()}`);
+  lines.push(`emails_destino_coinciden_canonico: ${canonical.toLowerCase() === String(cuenta?.email || '').trim().toLowerCase()}`);
+  lines.push('*** Fin de la salida confidencial. No distribuir. ***');
+  return { text: lines.join('\n'), exitCode: 0 };
+}
+
+// --------------------------------------------------------------------------
 // Selftest offline (fixture sintética; NO toca red ni producción)
 // --------------------------------------------------------------------------
 function selftest() {
@@ -592,8 +634,17 @@ function selftest() {
   expect(preBlocked.text.includes('bloqueo: DESTINO_OCUPADO_POR_OTRA_IDENTIDAD'), 'precheck bloqueo por destino ocupado');
   expect(preBlocked.text.includes('resumen: BLOQUEADO'), 'precheck resumen BLOQUEADO');
 
+  // MODO OPERADOR — fixture sintética (verifica selección y marcadores; sin red)
+  const op = operadorFlow({ cuentas, personas, authLinks, fbUsers });
+  expect(op.exitCode === 0, 'operador exitCode 0 con 1 candidata');
+  expect(op.text.includes('candidatasA9: 1'), 'operador detecta 1 candidata');
+  expect(op.text.includes('correo_auth_actual: synthetic.rol2@portal.local'), 'operador imprime dato sintético esperado');
+  expect(op.text.includes('MODO OPERADOR'), 'operador muestra banner de confidencialidad');
+  const opZero = operadorFlow({ cuentas: cuentas.slice(0, 1), personas, authLinks, fbUsers: fbUsers.filter((u) => u.localId === 'uid-syn-01') });
+  expect(opZero.exitCode === 4, 'operador aborta sin candidata A9');
+
   console.log(text);
-  console.log('SELFTEST OK (fixture sintética, sin red; incluye PRECHECK en ambos escenarios)');
+  console.log('SELFTEST OK (fixture sintética, sin red; incluye PRECHECK y MODO OPERADOR)');
 }
 
 // --------------------------------------------------------------------------
@@ -603,6 +654,10 @@ async function main() {
   if (process.argv.includes('--selftest')) return selftest();
 
   const precheckMode = process.argv.includes('--precheck-b');
+  const operadorMode = process.argv.includes('--modo-operador');
+  if (operadorMode && !process.argv.includes('--confirmo-operador')) {
+    throw new Error('--modo-operador requiere también --confirmo-operador. Su salida es CONFIDENCIAL: solo en el terminal del administrador ejecutor; nunca en chats, tickets, informes ni Git.');
+  }
   const cfgPath = path.resolve(process.cwd(), PROJECT_CONFIG_FILE);
   if (!fs.existsSync(cfgPath)) {
     throw new Error(`No encuentro ${PROJECT_CONFIG_FILE} en el directorio actual. Ejecuta desde la raíz del repo en Cloud Shell.`);
@@ -630,6 +685,15 @@ async function main() {
     fetchCollection(cfg, 'auth_links', accessToken, readOnlyFetch),
     fetchAllAuthUsers(cfg, accessToken, readOnlyFetch),
   ]);
+
+  if (operadorMode) {
+    // MODO OPERADOR: imprime valores CONFIDENCIALES en el terminal del ejecutor.
+    // Sin puerta de anonimización (es el punto del modo) pero con banner y doble flag.
+    const result = operadorFlow({ cuentas, personas, authLinks, fbUsers });
+    console.log(result.text);
+    process.exitCode = result.exitCode;
+    return;
+  }
 
   const { text, sensible } = precheckMode
     ? precheckB({ cuentas, personas, authLinks, fbUsers })
