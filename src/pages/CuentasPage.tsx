@@ -38,6 +38,8 @@ import {
 } from '../services/authClientService';
 import { validateStrongPassword, MIN_PASSWORD_LENGTH } from '../utils/passwordPolicy';
 
+import { RestauracionCredencialesPanel } from '../components/cuentas/RestauracionCredencialesPanel';
+
 interface CuentasPageProps {
   cuentas: Cuenta[];
   personas: Persona[];
@@ -670,6 +672,9 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Operación global sellada: restaurar acceso original (apellido + rol) */}
+      <RestauracionCredencialesPanel />
 
       {/* Banner especial ADMIN conectado por Google sin contraseña ordinaria activada */}
       {showSelfAdminGoogleBanner && currentCuenta && (

@@ -97,6 +97,17 @@ import {
   deriveInitialCredentialsFromPersona,
   type PrivilegedPasswordResetService,
 } from './server/adminPasswordResetService.js';
+import {
+  applyRestorationPlan,
+  buildRestorationPlan,
+  computePlanSha256,
+  fetchAllFirebaseAuthUsers,
+  fetchRestauracionInventory,
+  RESTAURACION_PLAN_VERSION,
+  type AdminRestoreMode,
+  type RestorationPlanEntry,
+} from './server/restauracionCredencialesService.js';
+import { readConfiguredFirestoreDatabaseId } from './server/firestoreRestClient.js';
 import { validateStrongPassword } from './src/utils/passwordPolicy.js';
 import {
   findDisallowedProfileFields,
@@ -161,6 +172,8 @@ export interface CreateServerAppOptions {
   authRestFetchImpl?: typeof fetch;
   /** Inyectable para pruebas: servicio privilegiado de restablecimiento admin (por defecto: Admin SDK si hay credenciales; si no, fail-closed) */
   privilegedPasswordService?: PrivilegedPasswordResetService;
+  /** Exclusivo para pruebas aisladas: inyecta fetch para las llamadas de la restauración global con token OAuth del propietario */
+  restauracionFetchImpl?: typeof fetch;
 }
 
 function projectOwnPersonaSummary(
@@ -4660,6 +4673,300 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         return res.status(500).json({
           success: false,
           error: 'No se pudo completar la activación inicial. No se ha modificado ninguna credencial existente.',
+        });
+      }
+    }
+  );
+
+  /**
+   * R) Restauración de credenciales iniciales (apellido + rol1/rol2) — operación GLOBAL de primer acceso
+   * --------------------------------------------------------------------------------------------------
+   * Devuelve a TODAS las cuentas Rol 1/Rol 2 (y, por decisión expresa, a las de administración)
+   * el acceso con el identificador original (apellido normalizado + rol1/rol2) y la contraseña inicial
+   * (la misma combinación), preservando UID, vínculos, rol, unidad, personaId e históricos.
+   *
+   * Mecanismo: el PROPIETARIO pega, solo en el panel, un token OAuth2 de corta duración
+   * obtenido en su navegador (Google OAuth 2.0 Playground, scope `https://www.googleapis.com/auth/identitytoolkit`).
+   * El token vive exclusivamente en memoria durante la petición; NUNCA se persiste, loguea ni audita.
+   * Sin Service Account, sin claves IAM, sin dependencias nuevas de Vercel/Firebase.
+   *
+   * Paso 1 (`analisis`): SOLO LECTURA. Devuelve resumen + plan revisable cuenta por cuenta + respaldo JSON descargable.
+   * Paso 2 (`aplicar`): exige frase de confirmación + constancia de respaldo descargado + huella SHA-256 del plan intacta.
+   *   Sobrescribe SOLO la contraseña (allowOverwrite=true sobre el mismo localId → UID conservado), invalida sesiones
+   *   previas y fuerza cambio de contraseña en el próximo acceso (requiereCambioCredenciales=true).
+   *
+   * Fail-closed: ambigüedad (mismo identificador derivado), inactivas, email destino ocupado por otra identidad,
+   * cuentas sin persona, empleos no ROL 1/2, renombradas (salvo includeRenamed=true) y administradores
+   * (salvo adminMode='identifier'|'csprng') se EXCLUYEN y se reportan; jamás se inventan identificadores.
+   * No toca cuadrantes, servicios, solicitudes ni históricos. No borra ni recrea identidades.
+   */
+  const restauracionFetch = options.restauracionFetchImpl ?? fetch;
+  const buildRestauracionCfg = () => ({
+    projectId: getConfiguredFirebaseProjectId(),
+    databaseId: readConfiguredFirestoreDatabaseId(),
+    fetchImpl: restauracionFetch,
+  });
+  const OWNER_OAUTH_TOKEN_PATTERN = /^[A-Za-z0-9._\-+/=]{20,4096}$/;
+  const RESTAURACION_CONFIRM_PHRASE = 'RESTAURAR ACCESO ORIGINAL';
+
+  const validateOwnerOauthToken = (value: unknown): string | null => {
+    const token = String(value || '').trim();
+    if (!OWNER_OAUTH_TOKEN_PATTERN.test(token)) return null;
+    return token;
+  };
+
+  app.post(
+    '/api/admin/restauracion-credenciales/analisis',
+    requireAuth,
+    requireAdmin,
+    requireDataProtection,
+    rejectIfImpersonating,
+    adminCredentialLimiter,
+    async (req: AuthenticatedRequest, res: Response) => {
+      setNoStoreSensitiveHeaders(res);
+      try {
+        const body = (req.body || {}) as Record<string, unknown>;
+        const ownerOauthToken = validateOwnerOauthToken(body.ownerOauthToken);
+        if (!ownerOauthToken) {
+          return res.status(400).json({
+            success: false,
+            code: 'INVALID_OWNER_TOKEN',
+            error: 'Token OAuth2 del propietario no válido o ausente. Obtén uno de corta duración en Google OAuth 2.0 Playground (scope https://www.googleapis.com/auth/identitytoolkit).',
+          });
+        }
+        const includeRenamed = body.includeRenamed === true;
+        const cfg = buildRestauracionCfg();
+
+        let inventoryParts: Awaited<ReturnType<typeof fetchRestauracionInventory>>;
+        try {
+          inventoryParts = await fetchRestauracionInventory(cfg, ownerOauthToken);
+        } catch (err: any) {
+          const msg = String(err?.message || 'error').split(ownerOauthToken).join('[redactado]');
+          console.error('[Restauracion Credenciales] Lectura con token del propietario fallida:', msg);
+          recordSecurityAudit(
+            req,
+            {
+              event: 'ADMIN_RESTAURACION_CREDENCIALES_ANALISIS',
+              actorUid: req.authUser!.uid,
+              actorRol: req.authUser!.rol,
+              outcome: 'ERROR',
+              detail: 'Análisis de restauración abortado: Google rechazó el token del propietario o la lectura. Ningún dato ha sido modificado.',
+            },
+            persistAudit
+          );
+          return res.status(401).json({
+            success: false,
+            code: 'OWNER_TOKEN_REJECTED',
+            error: 'Google rechazó el token OAuth2 del propietario (caducado, sin scope o sin permisos). Ninguna cuenta ha sido leída ni modificada.',
+          });
+        }
+
+        const { inventory, cuentas, personas } = inventoryParts;
+        const { entries, summary } = buildRestorationPlan({
+          cuentas,
+          personas,
+          authUsers: inventory.authUsers,
+          includeRenamed,
+        });
+
+        // Conservar tokenValidAfter y vínculos para monotonía/creación de auth_links al aplicar
+        const tokenByUid = new Map(
+          inventory.cuentas.map((d) => [String(d.data.uid || d.id), d.data.tokenValidAfter])
+        );
+        for (const e of entries) e.tokenValidAfter = tokenByUid.get(e.uid);
+        const linksByFirebaseUid = new Set(
+          inventory.authLinks.map((d) => String(d.data.firebaseUid || d.id))
+        );
+        for (const e of entries) {
+          if (e.kind === 'RESTORE_CREATE_IDENTITY') {
+            e.linkMustBeCreated = !linksByFirebaseUid.has(e.uid);
+          }
+        }
+
+        const generatedAt = new Date().toISOString();
+        const plan = {
+          version: RESTAURACION_PLAN_VERSION,
+          generatedAt,
+          baseCommit: String(process.env.VERCEL_GIT_COMMIT_SHA || 'desconocido'),
+          includeRenamed,
+          entries,
+          summary,
+          planSha256: computePlanSha256(entries),
+        };
+
+        recordSecurityAudit(
+          req,
+          {
+            event: 'ADMIN_RESTAURACION_CREDENCIALES_ANALISIS',
+            actorUid: req.authUser!.uid,
+            actorRol: req.authUser!.rol,
+            outcome: 'SUCCESS',
+            detail: `Análisis de restauración (SOLO LECTURA): evaluadas=${summary.total}, restaurables=${summary.restoreReady + summary.restoreCreate}, renombradas=${summary.renamed}, ambiguas=${summary.ambiguous}, excluidas=${summary.inactive + summary.emailTakenOtherUid + summary.noPersona + summary.noDerivation}, admins=${summary.adminDecision}. Sin escrituras.`,
+          },
+          persistAudit
+        );
+
+        return res.json({
+          success: true,
+          ...plan,
+          backup: {
+            fileName: `respaldo_restauracion_${generatedAt.replace(/[:.]/g, '-')}.json`,
+            generatedAt,
+            cuentas: inventory.cuentas,
+            personas: inventory.personas,
+            authLinks: inventory.authLinks,
+            authUsers: inventory.authUsers,
+          },
+          message: 'Análisis completado sin escrituras. Revisa el plan cuenta por cuenta, descarga el respaldo y confirma la aplicación.',
+        });
+      } catch (err: any) {
+        const token = String((req.body as any)?.ownerOauthToken || '');
+        console.error('[Restauracion Credenciales] Error en analisis:', String(err?.message || err).split(token).join('[redactado]'));
+        return res.status(500).json({
+          success: false,
+          error: 'No se pudo completar el análisis. Ninguna cuenta ha sido modificada.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/restauracion-credenciales/aplicar',
+    requireAuth,
+    requireAdmin,
+    requireDataProtection,
+    rejectIfImpersonating,
+    adminCredentialLimiter,
+    async (req: AuthenticatedRequest, res: Response) => {
+      setNoStoreSensitiveHeaders(res);
+      try {
+        const body = (req.body || {}) as Record<string, unknown>;
+        const ownerOauthToken = validateOwnerOauthToken(body.ownerOauthToken);
+        if (!ownerOauthToken) {
+          return res.status(400).json({
+            success: false,
+            code: 'INVALID_OWNER_TOKEN',
+            error: 'Token OAuth2 del propietario no válido o ausente.',
+          });
+        }
+        const confirmPhrase = String(body.confirmPhrase || '').trim();
+        if (confirmPhrase !== RESTAURACION_CONFIRM_PHRASE) {
+          return res.status(400).json({
+            success: false,
+            code: 'CONFIRMATION_PHRASE_MISMATCH',
+            error: `Frase de confirmación incorrecta. Debes escribir exactamente: «${RESTAURACION_CONFIRM_PHRASE}».`,
+          });
+        }
+        if (body.backupDownloaded !== true) {
+          return res.status(400).json({
+            success: false,
+            code: 'BACKUP_NOT_DOWNLOADED',
+            error: 'Debes confirmar que has descargado y guardado el respaldo privado antes de aplicar la restauración.',
+          });
+        }
+        const adminModeRaw = String(body.adminMode || 'ninguno').trim().toLowerCase();
+        const adminMode: AdminRestoreMode =
+          adminModeRaw === 'identifier' || adminModeRaw === 'csprng' ? adminModeRaw : 'ninguno';
+
+        const plan = (body.plan || {}) as Record<string, unknown>;
+        const entries = Array.isArray(plan.entries) ? (plan.entries as RestorationPlanEntry[]) : null;
+        const planSha256 = String(plan.planSha256 || '').trim().toLowerCase();
+        const includeRenamed = plan.includeRenamed === true;
+        if (
+          !entries ||
+          plan.version !== RESTAURACION_PLAN_VERSION ||
+          !/^[a-f0-9]{64}$/.test(planSha256)
+        ) {
+          return res.status(400).json({
+            success: false,
+            code: 'PLAN_INVALID',
+            error: 'Plan de restauración inválido o de versión incompatible. Repite el análisis.',
+          });
+        }
+        // Saneado estructural mínimo de entradas (defno más allá no hace falta: la huella las sella)
+        for (const e of entries) {
+          if (!e || typeof e.uid !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(e.uid)) {
+            return res.status(400).json({
+              success: false,
+              code: 'PLAN_INVALID',
+              error: 'El plan contiene una entrada ilegítima. Repite el análisis.',
+            });
+          }
+        }
+        const recomputed = computePlanSha256(entries);
+        if (recomputed !== planSha256) {
+          return res.status(400).json({
+            success: false,
+            code: 'PLAN_FINGERPRINT_MISMATCH',
+            error: 'El plan fue alterado tras el análisis (huella SHA-256 no coincide). Operación detenida sin red: repite el análisis y revisa de nuevo.',
+          });
+        }
+
+        // Preflight Fail-fast: si Google rechaza el token del propietario ahora, detenemos SIN tocar nada.
+        const cfg = buildRestauracionCfg();
+        try {
+          await fetchAllFirebaseAuthUsers(cfg, ownerOauthToken);
+        } catch (err: any) {
+          const msg = String(err?.message || 'error').split(ownerOauthToken).join('[redactado]');
+          console.error('[Restauracion Credenciales] Preflight del token del propietario rechazado:', msg);
+          recordSecurityAudit(
+            req,
+            {
+              event: 'ADMIN_RESTAURACION_CREDENCIALES_APLICADA',
+              actorUid: req.authUser!.uid,
+              actorRol: req.authUser!.rol,
+              outcome: 'ERROR',
+              detail: 'Aplicación abortada en preflight: Google rechazó el token del propietario. Cero escrituras realizadas.',
+            },
+            persistAudit
+          );
+          return res.status(401).json({
+            success: false,
+            code: 'OWNER_TOKEN_REJECTED',
+            error: 'Google rechazó el token OAuth2 del propietario (caducado, sin scope o sin permisos). Ninguna cuenta ha sido modificada.',
+          });
+        }
+        const result = await applyRestorationPlan({
+          cfg,
+          accessToken: ownerOauthToken,
+          entries,
+          includeRenamed,
+          adminMode,
+          now: Date.now(),
+        });
+
+        recordSecurityAudit(
+          req,
+          {
+            event: 'ADMIN_RESTAURACION_CREDENCIALES_APLICADA',
+            actorUid: req.authUser!.uid,
+            actorRol: req.authUser!.rol,
+            outcome: result.failed.length === 0 ? 'SUCCESS' : 'ERROR',
+            detail: `Restauración global aplicada: restauradas=${result.restored}, creadas=${result.created}, renombradas=${result.rebased}, admins=${result.adminsRestored}, omitidas=${result.skipped}, fallidas=${result.failed.length}. Contraseñas iniciales (apellido+rol) nunca registradas. Cambio obligatorio en el próximo acceso + sesiones previas invalidadas.`,
+          },
+          persistAudit
+        );
+
+        return res.json({
+          success: true,
+          restored: result.restored,
+          created: result.created,
+          rebased: result.rebased,
+          adminsRestored: result.adminsRestored,
+          skipped: result.skipped,
+          failed: result.failed,
+          ...(result.adminTemporaryPasswords?.length
+            ? { adminTemporaryPasswords: result.adminTemporaryPasswords }
+            : {}),
+          message:
+            'Restauración aplicada. Todas las cuentas procesadas quedan con cambio de contraseña obligatorio en su próximo acceso; las anteriores contraseñas han quedado invalidadas. Las cuentas excluidas (ambigüedad/renombradas no autorizadas/inactivas/…) no se han modificado.',
+        });
+      } catch (err: any) {
+        const token = String((req.body as any)?.ownerOauthToken || '');
+        console.error('[Restauracion Credenciales] Error en aplicar:', String(err?.message || err).split(token).join('[redactado]'));
+        return res.status(500).json({
+          success: false,
+          error: 'La restauración se detuvo por un error interno. Las cuentas no procesadas no han sido modificadas.',
         });
       }
     }

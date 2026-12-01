@@ -1997,3 +1997,149 @@ export async function provisionarAdminZeroIam(params: {
 
 
 
+
+// ============================================================================
+// R) Restauración global de credenciales iniciales (apellido + rol1/rol2)
+// ----------------------------------------------------------------------------
+// El token OAuth2 del PROPIETARIO se recibe como parámetro, se envía en el body
+// y NUNCA se persiste en storage/headers/logs. Solo vive en la llamada.
+// ============================================================================
+
+export type RestauracionPlanEntryKind =
+  | 'RESTORE_READY'
+  | 'RESTORE_CREATE_IDENTITY'
+  | 'RENAMED_IDENTIFIER'
+  | 'AMBIGUOUS_CANDIDATE'
+  | 'EMAIL_TAKEN_OTHER_UID'
+  | 'INACTIVE_ACCOUNT'
+  | 'NO_PERSONA'
+  | 'NO_DERIVATION'
+  | 'ADMIN_DECISION';
+
+export interface RestauracionPlanEntryDTO {
+  kind: RestauracionPlanEntryKind;
+  uid: string;
+  rol?: string | null;
+  empleo?: string | null;
+  personaId?: string | null;
+  derivedIdentifier?: string;
+  targetEmail?: string;
+  currentAuthEmail?: string | null;
+  currentAuthDisabled?: boolean;
+  displayName?: string;
+  cuentaUsername?: string | null;
+  tokenValidAfter?: number;
+  reason?: string;
+  linkMustBeCreated?: boolean;
+  rebaseTechnicalEmail?: boolean;
+}
+
+export interface RestauracionPlanSummaryDTO {
+  total: number;
+  restoreReady: number;
+  restoreCreate: number;
+  renamed: number;
+  ambiguous: number;
+  emailTakenOtherUid: number;
+  inactive: number;
+  noPersona: number;
+  noDerivation: number;
+  adminDecision: number;
+}
+
+export interface RestauracionBackupDTO {
+  fileName: string;
+  generatedAt: string;
+  cuentas: Array<{ id: string; data: Record<string, any> }>;
+  personas: Array<{ id: string; nombre?: string | null; empleo?: string | null; grupo?: string | null }>;
+  authLinks: Array<{ id: string; data: Record<string, any> }>;
+  authUsers: Array<{ localId: string; email?: string | null; displayName?: string | null; disabled?: boolean }>;
+}
+
+export interface RestauracionAnalisisResult {
+  success: boolean;
+  code?: string;
+  error?: string;
+  generatedAt?: string;
+  baseCommit?: string;
+  includeRenamed?: boolean;
+  entries?: RestauracionPlanEntryDTO[];
+  summary?: RestauracionPlanSummaryDTO;
+  planSha256?: string;
+  backup?: RestauracionBackupDTO;
+  message?: string;
+}
+
+export async function restauracionCredencialesAnalisis(params: {
+  ownerOauthToken: string;
+  includeRenamed: boolean;
+}): Promise<RestauracionAnalisisResult> {
+  if (!getAuthSessionToken()) {
+    return { success: false, error: 'Sesión no autenticada.' };
+  }
+  try {
+    const res = await fetch('/api/admin/restauracion-credenciales/analisis', {
+      method: 'POST',
+      headers: buildAuthenticatedHeaders(),
+      cache: 'no-store',
+      body: JSON.stringify(params),
+    });
+    const data = await res.json().catch(() => ({}));
+    return {
+      ...(data as RestauracionAnalisisResult),
+      success: Boolean(res.ok && data?.success),
+      error: res.ok && data?.success ? undefined : data?.error || 'No se pudo completar el análisis.',
+    };
+  } catch {
+    return { success: false, error: 'Error de conexión al analizar la restauración.' };
+  }
+}
+
+export interface RestauracionAplicarResult {
+  success: boolean;
+  code?: string;
+  error?: string;
+  restored?: number;
+  created?: number;
+  rebased?: number;
+  adminsRestored?: number;
+  skipped?: number;
+  failed?: Array<{ uid: string; reason: string }>;
+  adminTemporaryPasswords?: Array<{ uid: string; username: string; password: string }>;
+  message?: string;
+}
+
+export async function restauracionCredencialesAplicar(params: {
+  ownerOauthToken: string;
+  plan: {
+    version: number;
+    generatedAt?: string;
+    baseCommit?: string;
+    includeRenamed: boolean;
+    entries: RestauracionPlanEntryDTO[];
+    planSha256: string;
+  };
+  confirmPhrase: string;
+  backupDownloaded: true;
+  adminMode: 'identifier' | 'csprng' | 'ninguno';
+}): Promise<RestauracionAplicarResult> {
+  if (!getAuthSessionToken()) {
+    return { success: false, error: 'Sesión no autenticada.' };
+  }
+  try {
+    const res = await fetch('/api/admin/restauracion-credenciales/aplicar', {
+      method: 'POST',
+      headers: buildAuthenticatedHeaders(),
+      cache: 'no-store',
+      body: JSON.stringify(params),
+    });
+    const data = await res.json().catch(() => ({}));
+    return {
+      ...(data as RestauracionAplicarResult),
+      success: Boolean(res.ok && data?.success),
+      error: res.ok && data?.success ? undefined : data?.error || 'No se pudo aplicar la restauración.',
+    };
+  } catch {
+    return { success: false, error: 'Error de conexión al aplicar la restauración.' };
+  }
+}
