@@ -16,6 +16,7 @@ import {
   Clock,
   AlertTriangle,
   ShieldCheck,
+  Ban,
 } from 'lucide-react';
 
 interface CuentaTableProps {
@@ -29,6 +30,7 @@ interface CuentaTableProps {
   onDeleteCuenta: (cuenta: Cuenta) => void;
   onResetPassword?: (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => void;
   onInitialActivation?: (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => void;
+  onToggleSuspension?: (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => void;
 }
 
 export const CuentaTable: React.FC<CuentaTableProps> = ({
@@ -42,6 +44,7 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
   onDeleteCuenta,
   onResetPassword,
   onInitialActivation,
+  onToggleSuspension,
 }) => {
   const getPersonaNombre = (personaId: string | null) => {
     if (!personaId) return null;
@@ -49,25 +52,49 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
     return p ? `${getApellidoUG(p)} (${getRolUG(p.empleo)})` : 'Persona no encontrada';
   };
 
+  const renderSuspensionBadge = (cuenta: Cuenta) =>
+    cuenta.accesoSuspendido === true ? (
+      <span
+        id={`badge-acceso-suspendido-${cuenta.uid}`}
+        title={
+          cuenta.accesoSuspensionMotivo
+            ? `Acceso suspendido desde ${cuenta.accesoSuspensionFecha || '—'}. Motivo: ${cuenta.accesoSuspensionMotivo}`
+            : 'Acceso suspendido administrativamente. La cuenta se conserva íntegra; el titular no puede iniciar sesión.'
+        }
+        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 ring-1 ring-rose-300 dark:bg-rose-950/60 dark:text-rose-300 dark:ring-rose-800"
+      >
+        <Ban className="w-3 h-3" />
+        Acceso suspendido
+      </span>
+    ) : null;
+
   const renderAuthStatusBadges = (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => {
+    const suspensionBadge = renderSuspensionBadge(cuenta);
     if (!cuenta.activo) {
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-          Cuenta desactivada
-        </span>
+        <div className="flex flex-wrap items-center gap-1">
+          {suspensionBadge}
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+            Cuenta desactivada
+          </span>
+        </div>
       );
     }
 
     if (!authStatus) {
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-          Consultando estado...
-        </span>
+        <div className="flex flex-wrap items-center gap-1">
+          {suspensionBadge}
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+            Consultando estado...
+          </span>
+        </div>
       );
     }
 
     return (
       <div className="flex flex-wrap items-center gap-1">
+        {suspensionBadge}
         {authStatus.passwordAuthStatus === 'ACTIVE' && (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
             <CheckCircle2 className="w-3 h-3" />
@@ -255,6 +282,31 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
                         </button>
                       )}
 
+                      {onToggleSuspension &&
+                        (cuenta.accesoSuspendido === true ? (
+                          <button
+                            id={`btn-reactivar-acceso-${cuenta.uid}`}
+                            type="button"
+                            onClick={() => onToggleSuspension(cuenta, authStatus)}
+                            title="Reactivar el acceso sin recrear la cuenta: conserva UID, rol, unidad, personaId, relaciones e históricos"
+                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50/80 px-2 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300 transition cursor-pointer"
+                          >
+                            <Power className="h-3.5 w-3.5" />
+                            <span>Reactivar acceso</span>
+                          </button>
+                        ) : (
+                          <button
+                            id={`btn-suspender-acceso-${cuenta.uid}`}
+                            type="button"
+                            onClick={() => onToggleSuspension(cuenta, authStatus)}
+                            title="Suspender el acceso conservando la cuenta íntegra (UID, rol, unidad, personaId, relaciones, cuadrantes, servicios e históricos). No se puede iniciar sesión hasta la reactivación."
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50/80 px-2 py-1 text-xs font-semibold text-rose-800 hover:bg-rose-100 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300 transition cursor-pointer"
+                          >
+                            <Ban className="h-3.5 w-3.5" />
+                            <span>Suspender acceso</span>
+                          </button>
+                        ))}
+
                       <button
                         id={`btn-edit-cuenta-${cuenta.uid}`}
                         onClick={() => onEditCuenta(cuenta)}
@@ -343,7 +395,10 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <Badge tipo="estado" valor={cuenta.activo} size="sm" />
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge tipo="estado" valor={cuenta.activo} size="sm" />
+                  {renderSuspensionBadge(cuenta)}
+                </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   {onInitialActivation && needsActivation && (
                     <button
@@ -366,6 +421,29 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
                       <span>Restablecer contraseña</span>
                     </button>
                   )}
+
+                  {onToggleSuspension &&
+                    (cuenta.accesoSuspendido === true ? (
+                      <button
+                        id={`btn-reactivar-acceso-mobile-${cuenta.uid}`}
+                        type="button"
+                        onClick={() => onToggleSuspension(cuenta, authStatus)}
+                        className="rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-1.5 text-xs font-bold text-emerald-800 flex items-center gap-1 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-300"
+                      >
+                        <Power className="w-3.5 h-3.5" />
+                        <span>Reactivar acceso</span>
+                      </button>
+                    ) : (
+                      <button
+                        id={`btn-suspender-acceso-mobile-${cuenta.uid}`}
+                        type="button"
+                        onClick={() => onToggleSuspension(cuenta, authStatus)}
+                        className="rounded-lg border border-rose-300 bg-rose-50 px-2 py-1.5 text-xs font-bold text-rose-800 flex items-center gap-1 dark:border-rose-900 dark:bg-rose-950 dark:text-rose-300"
+                      >
+                        <Ban className="w-3.5 h-3.5" />
+                        <span>Suspender acceso</span>
+                      </button>
+                    ))}
 
                   <button
                     onClick={() => onEditCuenta(cuenta)}

@@ -139,7 +139,7 @@ const redact = (text: string, secrets: string[]): string => {
 // Plan determinista (función pura)
 // ---------------------------------------------------------------------------
 
-function canonicalizeEntries(entries: RestorationPlanEntry[]): string {
+function canonicalizeEntries(entries: RestorationPlanEntry[], includeRenamed?: boolean): string {
   const stable = entries.map((e) => ({
     kind: e.kind,
     uid: e.uid,
@@ -156,11 +156,14 @@ function canonicalizeEntries(entries: RestorationPlanEntry[]): string {
     linkMustBeCreated: e.linkMustBeCreated === true,
     rebaseTechnicalEmail: e.rebaseTechnicalEmail === true,
   }));
-  return JSON.stringify(stable);
+  // includeRenamed forma parte de la huella cuando se proporciona: un plan no puede
+  // convertirse silenciosamente en «con renombradas» (o viceversa) tras el análisis.
+  const head = includeRenamed === undefined ? {} : { includeRenamed: includeRenamed === true };
+  return JSON.stringify({ ...head, entries: stable });
 }
 
-export function computePlanSha256(entries: RestorationPlanEntry[]): string {
-  return crypto.createHash('sha256').update(canonicalizeEntries(entries), 'utf8').digest('hex');
+export function computePlanSha256(entries: RestorationPlanEntry[], includeRenamed?: boolean): string {
+  return crypto.createHash('sha256').update(canonicalizeEntries(entries, includeRenamed), 'utf8').digest('hex');
 }
 
 export function buildRestorationPlan(input: {
@@ -443,11 +446,18 @@ export function buildInitialPasswordImportRecord(params: {
   password: string;
   displayName?: string;
   disabled?: boolean;
+  /**
+   * false cuando el plan dice que la identidad NO existe (RESTORE_CREATE_IDENTITY):
+   * si alguien la creó entre el análisis y la aplicación, Firebase rechaza la importación
+   * (EMAIL_EXISTS/OVERWRITE_REQUIRED) y la cuenta queda intacta en failed[], jamás
+   * sobrescritas en silencio. Por defecto true (restauraciones sobre identidades existentes).
+   */
+  allowOverwrite?: boolean;
 }) {
   const salt = crypto.randomBytes(SALT_BYTES);
   const dk = crypto.pbkdf2Sync(params.password, salt, PBKDF2_ROUNDS, HASH_BYTES, 'sha256');
   return {
-    allowOverwrite: true as const,
+    allowOverwrite: (params.allowOverwrite ?? true) as boolean,
     hashAlgorithm: 'PBKDF2_SHA256' as const,
     rounds: PBKDF2_ROUNDS,
     users: [
@@ -464,7 +474,7 @@ export function buildInitialPasswordImportRecord(params: {
   };
 }
 
-async function identityToolkitBatchCreate(
+export async function identityToolkitBatchCreate(
   cfg: FirestoreConfig,
   payload: Record<string, any>,
   accessToken: string
@@ -579,12 +589,15 @@ export async function applyRestorationPlan(params: {
 
   const applyOne = async (entry: RestorationPlanEntry, password: string) => {
     const uid = entry.uid;
+    const pureCreation = entry.kind === 'RESTORE_CREATE_IDENTITY' && entry.currentAuthDisabled === undefined && !entry.currentAuthEmail;
     const record = buildInitialPasswordImportRecord({
       localId: uid,
       email: entry.targetEmail!,
       password,
       displayName: entry.displayName,
       disabled: entry.currentAuthDisabled,
+      // Creación pura: el análisis decía «no existe»; si apareció en la ventana, no sobrescribir.
+      allowOverwrite: pureCreation ? false : true,
     });
     const { errors } = await identityToolkitBatchCreate(cfg, record, accessToken);
     if (errors.length > 0) {
@@ -700,4 +713,121 @@ function generateStrongTemporaryPassword(length = 18): string {
 
 export function redactOwnerSecret(text: string, secrets: string[]): string {
   return redact(text, secrets);
+}
+
+// ---------------------------------------------------------------------------
+// RESTABLECIMIENTO INDIVIDUAL SOBRE IDENTIDAD EXISTENTE — ruta con token OAuth del
+// PROPIETARIO (alternativa a Admin SDK cuando el servidor no tiene credenciales
+// privilegiadas configuradas). Mismo modelo de protección que la restauración:
+// escribe SOLO la contraseña de una identidad YA existente y verificada.
+// ---------------------------------------------------------------------------
+
+export interface OwnerTokenIndividualResetResult {
+  /** UID de Firebase Auth de la identidad actualizada (sin cambios). */
+  uid: string;
+  /** Correo técnico de la identidad encontrada (interno, nunca sensible). */
+  email: string;
+  preservedCorrespondence: boolean;
+}
+
+/**
+ * Sobrescribe la contraseña de la PRIMERA identidad existente entre `candidateEmails`
+ * verificando correspondencia inequívoca (auth uid === cuentaUid, o auth uid ===
+ * vínculo verificado en /auth_links). NUNCA crea identidades: si ninguna identidad
+ * existe, se detiene con AUTH_IDENTITY_NOT_FOUND (usa «Activación inicial»).
+ *
+ * El token OAuth2 del propietario se usa únicamente como parámetro en memoria;
+ * jamás se persiste, se registra ni se devuelve.
+ */
+export async function resetPasswordForExistingIdentityWithOwnerToken(params: {
+  cfg: FirestoreConfig;
+  accessToken: string;
+  cuentaUid: string;
+  candidateEmails: string[];
+  newPassword: string;
+  authLinkFirebaseUid?: string | null;
+}): Promise<OwnerTokenIndividualResetResult> {
+  const { cfg, accessToken, cuentaUid, candidateEmails, newPassword, authLinkFirebaseUid } = params;
+  const { AdminPasswordResetError } = await import('./adminPasswordResetService.js');
+
+  // Lectura íntegra (1 sola llamada) de identidades; fail-closed ante rechazo de Google.
+  let authUsers: AuthUserLookup[];
+  try {
+    authUsers = await fetchAllFirebaseAuthUsers(cfg, accessToken);
+  } catch (err: any) {
+    const raw = String(err?.message || 'error');
+    const safe = raw.split(accessToken).join('[redactado]');
+    // token rechazado → 401 tipificado (el endpoint lo mapea sin tocar nada)
+    if (/\bHTTP 40[13]\b/.test(safe)) {
+      throw new OwnerOauthTokenRejectedError(
+        'Google rechazó el token OAuth2 del propietario (caducado, fuera de alcance o sin permisos de administrador). Ninguna cuenta ha sido modificada.'
+      );
+    }
+    throw new AdminPasswordResetError(
+      'AUTH_OPERATION_FAILED',
+      `No se pudo consultar Firebase Authentication con el token del propietario: ${safe}`
+    );
+  }
+
+  const byEmail = new Map<string, AuthUserLookup>();
+  for (const u of authUsers) {
+    const em = normalizeAccountUsername(u?.email || '');
+    if (em && u?.localId) byEmail.set(em.toLowerCase(), u);
+  }
+
+  let record: AuthUserLookup | null = null;
+  let matchedEmail = '';
+  for (const candidate of candidateEmails) {
+    const em = String(candidate || '').trim().toLowerCase();
+    if (!em) continue;
+    const found = byEmail.get(em);
+    if (found) {
+      record = found;
+      matchedEmail = em;
+      break;
+    }
+  }
+  if (!record) {
+    throw new AdminPasswordResetError(
+      'AUTH_IDENTITY_NOT_FOUND',
+      'No existe una identidad en Firebase Authentication para este usuario histórico. Utiliza «Activación inicial» para el primer acceso.'
+    );
+  }
+
+  // Correspondencia inequívoca (fail-closed): jamás sobrescribir una identidad ajena.
+  const matchesOwnUid = record.localId === cuentaUid;
+  const matchesVerifiedLink =
+    typeof authLinkFirebaseUid === 'string' &&
+    authLinkFirebaseUid.trim().length > 0 &&
+    record.localId === authLinkFirebaseUid.trim();
+  if (!matchesOwnUid && !matchesVerifiedLink) {
+    throw new AdminPasswordResetError(
+      'IDENTITY_ACCOUNT_MISMATCH',
+      'La identidad de Firebase Authentication no corresponde a esta cuenta histórica (ni por UID ni por vínculo verificado). Operación detenida sin modificar nada.'
+    );
+  }
+
+  const importRecord = buildInitialPasswordImportRecord({
+    localId: record.localId,
+    email: record.email || matchedEmail,
+    password: newPassword,
+    displayName: record.displayName,
+    disabled: record.disabled,
+  });
+  const { errors } = await identityToolkitBatchCreate(cfg, importRecord, accessToken);
+  if (errors.length > 0) {
+    throw new AdminPasswordResetError(
+      'AUTH_OPERATION_FAILED',
+      `Firebase Authentication rechazó el restablecimiento: ${errors.map((e) => e.message || 'error').join('; ')}`
+    );
+  }
+  return { uid: record.localId, email: record.email || matchedEmail, preservedCorrespondence: true };
+}
+
+/** Error tipificado: Google rechazó el token del propietario (mapeado a 401 por los endpoints; cero escrituras). */
+export class OwnerOauthTokenRejectedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'OwnerOauthTokenRejectedError';
+  }
 }

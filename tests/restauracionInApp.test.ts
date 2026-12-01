@@ -231,8 +231,14 @@ class MockIdentityToolkitAdmin {
         }
         if (method === 'POST' && url.includes('accounts:batchCreate')) {
           this.batchCreateCalls += 1;
+          // Semántica real de accounts:batchCreate: allowOverwrite=false solo prohíbe
+          // SOBRESCRIBIR identidades existentes; crear una nueva con allowOverwrite=false es válido.
           if (body?.allowOverwrite !== true) {
-            return okJson({ error: { code: 400, message: 'OVERWRITE_REQUIRED' } }, 400);
+            for (const u of body?.users || []) {
+              if (this.users.has(String(u.localId))) {
+                return okJson({ error: { code: 400, message: 'OVERWRITE_REQUIRED' } }, 400);
+              }
+            }
           }
           const rounds = Number(body?.rounds) || 0;
           for (const u of body?.users || []) {
@@ -461,6 +467,17 @@ async function run() {
       assert.equal(r.json.code, 'PLAN_FINGERPRINT_MISMATCH');
       assert.equal(mockAuth.batchCreateCalls, 0);
       assert.equal(mockFs.patchCalls, 0);
+    });
+
+    await test('RA-07bis: incluir renombradas de forma fraudulenta en el plan → 400 PLAN_FINGERPRINT_MISMATCH (includeRenamed está sellado por la huella)', async () => {
+      const tampered = JSON.parse(JSON.stringify(analysis));
+      tampered.includeRenamed = tampered.includeRenamed === true ? false : true;
+      const r = await postJson('/api/admin/restauracion-credenciales/aplicar', adminToken, {
+        ownerOauthToken: OWNER_TOKEN, plan: tampered, confirmPhrase: 'RESTAURAR ACCESO ORIGINAL', backupDownloaded: true, adminMode: 'identifier',
+      });
+      assert.equal(r.status, 400);
+      assert.equal(r.json.code, 'PLAN_FINGERPRINT_MISMATCH');
+      assert.equal(mockAuth.batchCreateCalls, 0);
     });
 
     await test('RA-08: token inválido en preflight de aplicación → 401 OWNER_TOKEN_REJECTED; cero escrituras', async () => {

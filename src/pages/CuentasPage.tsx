@@ -32,6 +32,8 @@ import {
   obtenerEstadoAuthCuentasAdmin,
   restablecerPasswordCuentaAdmin,
   activacionInicialCuentaAdmin,
+  suspenderAccesoCuentaAdmin,
+  reactivarAccesoCuentaAdmin,
   type AccountAuthGroup,
   type CuentaAuthStatusItem,
   type EstadoAuthCuentasResponse,
@@ -120,6 +122,18 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
   const [resettingSingle, setResettingSingle] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
   const [resetNotFound, setResetNotFound] = useState(false);
+  const [resetOwnerToken, setResetOwnerToken] = useState('');
+  const [showResetOwnerToken, setShowResetOwnerToken] = useState(false);
+
+  // Modal C) Suspensión / reactivación individual del ACCESO (estado independiente de activo)
+  const [suspensionTarget, setSuspensionTarget] = useState<{
+    cuenta: Cuenta;
+    authStatus?: CuentaAuthStatusItem;
+  } | null>(null);
+  const [suspensionMotivo, setSuspensionMotivo] = useState('');
+  const [suspensionAcknowledged, setSuspensionAcknowledged] = useState(false);
+  const [suspending, setSuspending] = useState(false);
+  const [suspensionError, setSuspensionError] = useState<string | null>(null);
 
   // Modal B) Activación inicial de primer acceso (apellido + rol) para cuentas nunca activadas
   const [initialTarget, setInitialTarget] = useState<{
@@ -393,6 +407,61 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
     setResetAcknowledged(false);
     setResetError(null);
     setResetNotFound(false);
+    setResetOwnerToken('');
+    setShowResetOwnerToken(false);
+  };
+
+  const handleOpenSuspensionModal = (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => {
+    setSuspensionTarget({ cuenta, authStatus });
+    setSuspensionMotivo('');
+    setSuspensionAcknowledged(false);
+    setSuspensionError(null);
+  };
+
+  const handleSubmitSuspension = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!suspensionTarget || !suspensionAcknowledged) return;
+
+    const { cuenta } = suspensionTarget;
+    const isSuspended = cuenta.accesoSuspendido === true;
+    const motivo = suspensionMotivo.trim().replace(/\s+/g, ' ');
+
+    if (motivo.length < 10) {
+      setSuspensionError('El motivo es obligatorio (mínimo 10 caracteres) y describe la causa objetiva del cambio.');
+      return;
+    }
+
+    setSuspending(true);
+    setSuspensionError(null);
+    try {
+      const res = isSuspended
+        ? await reactivarAccesoCuentaAdmin({ cuentaUid: cuenta.uid, motivo, confirm: true })
+        : await suspenderAccesoCuentaAdmin({ cuentaUid: cuenta.uid, motivo, confirm: true });
+
+      if (!res.success) {
+        setSuspensionError(res.error || (isSuspended ? 'No se pudo reactivar el acceso.' : 'No se pudo suspender el acceso.'));
+        return;
+      }
+
+      if (onRefreshCuentas) {
+        await onRefreshCuentas().catch(() => {});
+      }
+      await loadAuthStatus();
+
+      const targetUsername = suspensionTarget.authStatus?.username || cuenta.username || cuenta.uid;
+      setSuspensionTarget(null);
+      setSuspensionMotivo('');
+      setSuspensionAcknowledged(false);
+      setSyncFeedback(
+        isSuspended
+          ? `Acceso reactivado para "${targetUsername}". La cuenta y sus datos se han conservado íntegros (sin recreación). Las sesiones previas a la suspensión permanecen invalidadas.`
+          : `Acceso suspendido para "${targetUsername}". La cuenta sigue activa y conserva UID, rol, unidad, personaId, relaciones e históricos. El titular no podrá iniciar sesión y las sesiones anteriores quedan invalidadas.`
+      );
+    } catch (err: any) {
+      setSuspensionError(err?.message || 'Error inesperado.');
+    } finally {
+      setSuspending(false);
+    }
   };
 
   const handleSubmitResetPassword = async (e: React.FormEvent) => {
@@ -421,16 +490,23 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
     setResetError(null);
     setResetNotFound(false);
     try {
+      const ownerToken = resetOwnerToken.trim();
       const res = await restablecerPasswordCuentaAdmin({
         cuentaUid: cuenta.uid,
         mode: resetMode,
         temporaryPassword: resetMode === 'MANUAL' ? resetManualPassword : undefined,
         confirm: true,
+        ...(ownerToken ? { ownerOauthToken: ownerToken } : {}),
       });
+      // El token se usa una sola vez: se borra de inmediato de la memoria del formulario.
+      setResetOwnerToken('');
 
       if (!res.success) {
         if (res.code === 'AUTH_IDENTITY_NOT_FOUND') {
           setResetNotFound(true);
+        }
+        if (res.code === 'ADMIN_SDK_NOT_CONFIGURED') {
+          setShowResetOwnerToken(true);
         }
         setResetError(res.error || 'No se pudo restablecer la contraseña.');
         return;
@@ -447,6 +523,8 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
       setResetConfirmPassword('');
       setResetAcknowledged(false);
       setResetNotFound(false);
+      setResetOwnerToken('');
+      setShowResetOwnerToken(false);
 
       if (res.temporaryPassword) {
         setEphemeralCredentials([
@@ -882,6 +960,7 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
         onDeleteCuenta={(cuenta) => setCuentaToDelete(cuenta)}
         onResetPassword={handleOpenResetPasswordModal}
         onInitialActivation={handleOpenInitialActivationModal}
+        onToggleSuspension={handleOpenSuspensionModal}
       />
 
       {/* Modal Crear / Modificar Cuenta */}
@@ -1154,7 +1233,11 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
         <Modal
           id="modal-restablecer-password-cuenta"
           isOpen={Boolean(resetTarget)}
-          onClose={() => setResetTarget(null)}
+          onClose={() => {
+            setResetTarget(null);
+            setResetOwnerToken('');
+            setShowResetOwnerToken(false);
+          }}
           title={`Restablecer contraseña: ${resetTarget.authStatus?.username || resetTarget.cuenta.username || resetTarget.cuenta.uid}`}
           subtitle="Actúa sobre la identidad EXISTENTE en Firebase Authentication. UID, vínculos, unidad y rol se preservan."
         >
@@ -1286,6 +1369,48 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
               </div>
             )}
 
+            {/* Vía alternativa sin configuración del servidor (token OAuth2 del propietario) */}
+            <div className="rounded-xl border border-indigo-200 dark:border-indigo-900 overflow-hidden">
+              <button
+                type="button"
+                id="btn-toggle-owner-token-restablecer"
+                onClick={() => setShowResetOwnerToken((v) => !v)}
+                className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left text-[11px] font-bold text-indigo-800 dark:text-indigo-300 bg-indigo-50/60 dark:bg-indigo-950/30 hover:bg-indigo-100/60 transition cursor-pointer"
+              >
+                <span>¿El servidor no tiene credenciales configuradas? Vía alternativa: token OAuth2 del propietario</span>
+                <span aria-hidden="true">{showResetOwnerToken ? '▲' : '▼'}</span>
+              </button>
+              {showResetOwnerToken && (
+                <div className="p-3 space-y-2 bg-white dark:bg-slate-900">
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                    Sin configuración alguna en Google Cloud, el restablecimiento puede aplicarlo exclusivamente
+                    el <strong>propietario</strong> pegando su token OAuth2 de propietario (se obtiene en
+                    <span className="font-mono"> https://developers.google.com/oauthplayground</span> con el alcance
+                    <span className="font-mono"> https://www.googleapis.com/auth/cloud-platform</span>, con su propia
+                    cuenta de Google registrada en el proyecto). El token:
+                  </p>
+                  <ul className="list-disc pl-5 text-[11px] text-slate-600 dark:text-slate-300 space-y-0.5">
+                    <li>viaja únicamente en esta petición (nunca en cabecera, almacenamiento ni registros);</li>
+                    <li>se usa una sola vez, en memoria, y se borra al terminar;</li>
+                    <li>el servidor lo valida contra Google y detiene todo si lo rechaza (cero escrituras).</li>
+                  </ul>
+                  <input
+                    id="input-owner-token-restablecer"
+                    type="password"
+                    autoComplete="off"
+                    value={resetOwnerToken}
+                    onChange={(e) => setResetOwnerToken(e.target.value)}
+                    placeholder="Token OAuth2 de propietario (access_token, ~1 hora de validez)"
+                    className="w-full rounded-xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50/40 dark:bg-slate-800 px-3 py-2 text-xs font-mono text-slate-900 dark:text-white"
+                  />
+                  <p className="text-[10px] text-slate-500">
+                    Si está vacío, se intentará el restablecimiento con las credenciales configuradas en el servidor
+                    (Admin SDK). Nunca se guarda el token.
+                  </p>
+                </div>
+              )}
+            </div>
+
             <label className="flex items-start gap-2 p-3 rounded-xl border border-amber-200 bg-amber-50/60 dark:border-amber-900 dark:bg-amber-950/30 text-[11px] text-amber-900 dark:text-amber-200 cursor-pointer">
               <input
                 type="checkbox"
@@ -1316,6 +1441,161 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
                 className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm disabled:opacity-50 cursor-pointer"
               >
                 {resettingSingle ? 'Restableciendo…' : 'Confirmar restablecimiento'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* Modal C) Suspensión / reactivación individual del acceso (estado independiente de activo) */}
+      {suspensionTarget && (
+        <Modal
+          id="modal-suspension-acceso"
+          isOpen={Boolean(suspensionTarget)}
+          onClose={() => setSuspensionTarget(null)}
+          title={
+            suspensionTarget.cuenta.accesoSuspendido === true
+              ? `Reactivar acceso: ${suspensionTarget.authStatus?.username || suspensionTarget.cuenta.username || suspensionTarget.cuenta.uid}`
+              : `Suspender acceso: ${suspensionTarget.authStatus?.username || suspensionTarget.cuenta.username || suspensionTarget.cuenta.uid}`
+          }
+          subtitle="Estado de ACCESO independiente de la cuenta. La cuenta NO se elimina, desactiva ni recrea."
+        >
+          <form onSubmit={handleSubmitSuspension} className="space-y-4">
+            {suspensionError && (
+              <div className="p-3 rounded-xl border border-rose-200 bg-rose-50 dark:border-rose-900 dark:bg-rose-950/40 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{suspensionError}</span>
+              </div>
+            )}
+
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs space-y-1">
+              <p>
+                <strong>Titular:</strong> {suspensionTarget.cuenta.nombre} (
+                {suspensionTarget.cuenta.rol === 'ADMIN' ? 'ADMIN' : suspensionTarget.authStatus?.empleo || 'USUARIO'})
+              </p>
+              <p>
+                <strong>Identificador:</strong>{' '}
+                <code className="font-mono font-bold text-indigo-700 dark:text-indigo-300">
+                  {suspensionTarget.authStatus?.username || suspensionTarget.cuenta.username}
+                </code>
+              </p>
+              <p>
+                <strong>Unidad:</strong>{' '}
+                {suspensionTarget.authStatus?.tipoServicio === 'US' || suspensionTarget.cuenta.tipoServicio === 'US' ? 'U.S.' : 'U.G.'}
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Cuenta histórica: <code className="font-mono">{suspensionTarget.cuenta.uid}</code>
+                {' · '}La cuenta seguirá figurando como <strong>activa</strong> y conservará íntegramente su perfil,
+                UID, identificador, rol, unidad, personaId, relaciones, cuadrantes, servicios e históricos.
+              </p>
+            </div>
+
+            {suspensionTarget.cuenta.accesoSuspendido === true ? (
+              <div className="p-3 rounded-xl border border-emerald-300 bg-emerald-50/70 dark:border-emerald-900 dark:bg-emerald-950/30 text-[11px] text-emerald-900 dark:text-emerald-200 space-y-1">
+                <p className="font-bold">Reactivación</p>
+                <ul className="list-disc pl-5 space-y-0.5">
+                  <li>No se recrea ni se recupera nada: simplemente se restaura el estado de acceso.</li>
+                  <li>Las sesiones anteriores a la suspensión permanecen invalidadas; el titular iniciará sesión de nuevo.</li>
+                  {suspensionTarget.cuenta.accesoSuspensionFecha && (
+                    <li>
+                      Suspendida desde {suspensionTarget.cuenta.accesoSuspensionFecha}
+                      {suspensionTarget.cuenta.accesoSuspensionAdminUid
+                        ? ` por ${suspensionTarget.cuenta.accesoSuspensionAdminUid}`
+                        : ''}
+                      {suspensionTarget.cuenta.accesoSuspensionMotivo
+                        ? ` · Motivo: ${suspensionTarget.cuenta.accesoSuspensionMotivo}`
+                        : ''}
+                      .
+                    </li>
+                  )}
+                </ul>
+              </div>
+            ) : (
+              <div className="p-3 rounded-xl border border-rose-300 bg-rose-50/70 dark:border-rose-900 dark:bg-rose-950/30 text-[11px] text-rose-900 dark:text-rose-200 space-y-1">
+                <p className="font-bold">Efectos de la suspensión (inmediatos)</p>
+                <ul className="list-disc pl-5 space-y-0.5">
+                  <li>El titular NO podrá iniciar sesión aunque introduzca correctamente sus credenciales.</li>
+                  <li>Las sesiones ya abiertas quedan invalidadas (tokenValidAfter).</li>
+                  <li>El bloqueo se aplica en el servidor; no es un simple ocultamiento en la interfaz.</li>
+                  <li>La cuenta sigue activa y totalmente intacta; reversible en cualquier momento con «Reactivar acceso».</li>
+                </ul>
+              </div>
+            )}
+
+            <div className="p-3 rounded-xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800/50 text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
+              <p className="font-bold text-slate-800 dark:text-slate-100">Criterio uniforme y objetivo</p>
+              <p>
+                Este mecanismo se aplica por igual a todas las cuentas y solo por causas objetivas de control de acceso
+                (p. ej. incidente de acceso, credenciales comprometidas, mantenimiento del control de acceso o
+                solicitud del propio titular/cumplimiento). Nunca se utiliza como represalia por reclamaciones,
+                denuncias o ejercicio legítimo de derechos, ni por afinidad, posición o afinidades personales.
+                El motivo queda registrado en la auditoría append-only con fecha y administrador responsable.
+              </p>
+            </div>
+
+            <div>
+              <label htmlFor="suspension-motivo" className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Motivo (obligatorio, mínimo 10 caracteres):
+              </label>
+              <textarea
+                id="suspension-motivo"
+                rows={3}
+                required
+                value={suspensionMotivo}
+                onChange={(e) => setSuspensionMotivo(e.target.value)}
+                placeholder={
+                  suspensionTarget.cuenta.accesoSuspendido === true
+                    ? 'p. ej. Fin del incidente INC-2026-014: credenciales rotadas y verificadas por el titular.'
+                    : 'p. ej. Incidente de acceso INC-2026-014: credenciales comprometidas notificadas por el titular.'
+                }
+                maxLength={500}
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
+              />
+              <p className="text-[10px] text-slate-500 mt-1">
+                Se registra en la auditoría junto con tu UID y la fecha/hora. No incluyas contraseñas ni datos personales innecesarios.
+              </p>
+            </div>
+
+            <label className="flex items-start gap-2 p-3 rounded-xl border border-amber-200 bg-amber-50/60 dark:border-amber-900 dark:bg-amber-950/30 text-[11px] text-amber-900 dark:text-amber-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={suspensionAcknowledged}
+                onChange={(e) => setSuspensionAcknowledged(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                {suspensionTarget.cuenta.accesoSuspendido === true ? (
+                  <>Entiendo que se reactivará el acceso de esta cuenta, sin recrearla ni recuperar datos, y que las sesiones previas a la suspensión permanecen invalidadas.</>
+                ) : (
+                  <>Entiendo que esta cuenta no podrá iniciar sesión (aunque sus credenciales sean correctas) y que sus sesiones abiertas quedarán invalidadas, y que la cuenta se conserva íntegra.</>
+                )}
+              </span>
+            </label>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setSuspensionTarget(null)}
+                disabled={suspending}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                id="btn-confirm-suspension-acceso"
+                type="submit"
+                disabled={suspending || !suspensionAcknowledged || suspensionMotivo.trim().length < 10}
+                className={`px-4 py-2 rounded-xl text-white text-xs font-bold shadow-sm disabled:opacity-50 cursor-pointer ${
+                  suspensionTarget.cuenta.accesoSuspendido === true
+                    ? 'bg-emerald-600 hover:bg-emerald-700'
+                    : 'bg-rose-600 hover:bg-rose-700'
+                }`}
+              >
+                {suspending
+                  ? 'Aplicando…'
+                  : suspensionTarget.cuenta.accesoSuspendido === true
+                    ? 'Confirmar reactivación'
+                    : 'Confirmar suspensión'}
               </button>
             </div>
           </form>

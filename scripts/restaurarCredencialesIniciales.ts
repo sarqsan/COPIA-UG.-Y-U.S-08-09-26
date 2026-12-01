@@ -149,7 +149,7 @@ export async function runFaseDiagnostico(opts: RunDiagnosticsOptions): Promise<R
     includeRenamed: opts.includeRenamed === true,
     entries,
     summary,
-    planSha256: computePlanSha256(entries),
+    planSha256: computePlanSha256(entries, opts.includeRenamed === true),
   };
 
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -192,7 +192,7 @@ export async function runFaseAplicarRestauracion(opts: ApplyRestorationOptions):
   if (!plan || plan.version !== PLAN_VERSION || !Array.isArray(plan.entries)) {
     throw new Error('Aplicación detenida: plan ilegible o de versión incompatible.');
   }
-  const recomputed = computePlanSha256(plan.entries);
+  const recomputed = computePlanSha256(plan.entries, plan.includeRenamed === true);
   if (recomputed !== plan.planSha256) {
     throw new Error('Aplicación detenida: el plan fue alterado (huella SHA-256 no coincide). Genera uno nuevo con --fase=diagnostico.');
   }

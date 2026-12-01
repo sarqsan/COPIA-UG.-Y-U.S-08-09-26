@@ -891,9 +891,12 @@ async function run() {
         .createHash('sha256')
         .update(fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules')))
         .digest('hex');
+      // 2026-12-01: baseline rotada deliberadamente (orden «integración restauración +
+      // control individual de acceso»): firestore.rules ahora bloquea también a cuentas
+      // SUSPENDIDAS (defensa en profundidad; el bloqueo duro es server-side vía ACCOUNT_SUSPENDED).
       assert.equal(
         rulesSha,
-        '36b9b9879acce66d64e908b5d1c005695dcd187763d3c7278923add7bc736b8a',
+        '741d37833de878da010167e080b00bb356b51f9b61ecb925d71d6169c43574eb',
         'firestore.rules no debe haber sido modificado'
       );
 

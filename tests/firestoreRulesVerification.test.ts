@@ -409,6 +409,43 @@ test('FR-16 Zero-IAM: auth_links, proyecciones mínimas, rate_limits monotónico
   assert.ok(revUserBlock.includes('allow update, delete: if false;'));
 });
 
+
+test('FR-19 Suspensión de acceso individual: las rutas operativas y ADMIN quedan cerradas a cuentas suspendidas', () => {
+  // 1. Helper central de cuenta activa (lecturas/escrituras operativas) exige no suspendida
+  const activeFn = extractMatchBlock(rules, 'function cuentaIsActive(cta)');
+  assert.ok(activeFn.includes("accesoSuspendido"), 'cuentaIsActive debe exigir accesoSuspendido != true');
+  // 2. Helper Firestore de cuenta por uid (DP, alias, propuestas, fcm, rate-limits) también
+  const byUidFn = extractMatchBlock(rules, 'function isCuentaActiveByUid(uid)');
+  assert.ok(byUidFn.includes("accesoSuspendido"), 'isCuentaActiveByUid debe exigir accesoSuspendido != true');
+  // 3. ADMIN: exige documento de cuenta en BD y no suspendido (los claims no bastan)
+  const adminFn = extractMatchBlock(rules, 'function isAdmin()');
+  assert.ok(adminFn.includes('exists(p)'), 'isAdmin debe exigir existencia del documento de cuenta en BD');
+  assert.ok(adminFn.includes('cuentaIsActive(get(p).data)'), 'isAdmin debe exigir cuenta no suspendida');
+  assert.ok(!/activo', true\) \|\| isCuentaActiveByUid/.test(adminFn), 'isAdmin no debe permitir bypass por claim activo=true sin comprobar suspensión');
+  // 4. Autoescrituras self Zero-IAM cerradas a suspendidas
+  const rootFcmStart = rules.indexOf('TOKENS FCM EN RAÍZ');
+  assert.ok(rootFcmStart > 0, 'Debe existir el bloque raíz de fcmTokens');
+  let rootFcmBlock = '';
+  {
+    const header = 'match /fcmTokens/{tokenId}';
+    const start = rules.indexOf(header, rootFcmStart);
+    const braceOpen = rules.indexOf('{', start + header.length);
+    let depth = 0, i = braceOpen;
+    for (; i < rules.length; i++) {
+      if (rules[i] === '{') depth++;
+      else if (rules[i] === '}') { depth--; if (depth === 0) break; }
+    }
+    rootFcmBlock = rules.slice(start, i + 1);
+  }
+  assert.ok(rootFcmBlock.includes('isCuentaActiveByUid(request.resource.data.uid)'), 'fcmTokens raíz create/update debe exigir cuenta no suspendida');
+  const subBlock = extractMatchBlock(rules, 'match /sesiones_revocadas/{tokenHash}');
+  assert.ok(subBlock.includes('isCuentaActiveByUid(uid)'), 'sesiones_revocadas create debe exigir cuenta no suspendida');
+  const rlBlock = extractMatchBlock(rules, 'match /rate_limits/{bucketKey}');
+  assert.ok(rlBlock.includes('isCuentaActiveByUid(uid)'), 'rate_limits create/update deben exigir cuenta no suspendida');
+  // 5. cancelación: el estado activo NO se toca — la suspensión es independiente
+  assert.ok(!/allow\s+delete:\s*if\s*true/.test(rules));
+});
+
 console.log('\n====================================================================');
 console.log(` RESULTADO VERIFICACIÓN firestore.rules: ${passed} PASS / ${failed} FAIL`);
 console.log('====================================================================\n');

@@ -204,11 +204,12 @@ const cuenta = (over: Partial<CuentaLookup> & { uid: string }): CuentaLookup => 
       personas: personas([{ id: 'p1', nombre: 'GARCÍA', empleo: 'ROL 1', grupo: 'U.G.', tipoServicio: 'GUARDIA', activo: true }]),
       authUsers: [{ localId: 'uid-huellas', email: 'garciarol1@grupo.local' }],
     });
-    const h1 = computePlanSha256(entries);
-    const h2 = computePlanSha256(entries);
+    const h1 = computePlanSha256(entries, false);
+    const h2 = computePlanSha256(entries, false);
     assert.equal(h1, h2);
+    assert.notEqual(computePlanSha256(entries, true), h1, 'includeRenamed forma parte de la huella');
     const tampered = entries.map((e) => ({ ...e, targetEmail: 'intruso@grupo.local' }));
-    assert.notEqual(computePlanSha256(tampered), h1);
+    assert.notEqual(computePlanSha256(tampered, false), h1);
   });
 
   // ---- Aplicación con fetch simulado (ninguna red real) ----
@@ -224,7 +225,7 @@ const cuenta = (over: Partial<CuentaLookup> & { uid: string }): CuentaLookup => 
       baseCommit: 'test',
       includeRenamed: false,
       ...plan,
-      planSha256: computePlanSha256(plan.entries),
+      planSha256: computePlanSha256(plan.entries, (plan.includeRenamed ?? false) === true),
     };
     fs.writeFileSync(planFile, JSON.stringify(full, null, 2), 'utf8');
   };

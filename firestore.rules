@@ -89,9 +89,14 @@ service cloud.firestore {
         (exists(p) && isDpDocAccepted(get(p).data));
     }
 
+    // Suspensión de acceso individual: parte INDEPENDIENTE del estado de la cuenta.
+    // Una cuenta suspendida conserva activo=true pero NO puede leer ni escribir nada
+    // hasta que un administrador la reactive (comprobación server-side + estas reglas).
     function isCuentaActiveByUid(uid) {
       let p = cuentaPathFor(uid);
-      return exists(p) && get(p).data.get('activo', false) == true;
+      let d = get(p).data;
+      return exists(p) && d.get('activo', false) == true &&
+        d.get('accesoSuspendido', false) != true;
     }
 
     function isActiveAccountByUid(uid) {
@@ -101,8 +106,9 @@ service cloud.firestore {
     }
 
     function cuentaIsActive(cta) {
-      return ('activo' in request.auth.token && request.auth.token.activo == true) ||
-        cta.get('activo', false) == true;
+      return (('activo' in request.auth.token && request.auth.token.activo == true) ||
+        cta.get('activo', false) == true) &&
+        cta.get('accesoSuspendido', false) != true;
     }
 
     function cuentaIsAdmin(cta) {
@@ -156,11 +162,10 @@ service cloud.firestore {
     function isAdmin() {
       let uid = resolvedAccountUid();
       let p = cuentaPathFor(uid);
-      return isSignedIn() && isDpAcceptedForUid(uid) && (
-        ('rol' in request.auth.token && request.auth.token.rol == 'ADMIN' &&
-          (('activo' in request.auth.token && request.auth.token.activo == true) || isCuentaActiveByUid(uid))) ||
-        (exists(p) && isCuentaActiveAdmin(get(p).data))
-      );
+      return isSignedIn() && isDpAcceptedForUid(uid) && exists(p) &&
+        (('rol' in request.auth.token && request.auth.token.rol == 'ADMIN')
+          || cuentaIsAdmin(get(p).data)) &&
+        cuentaIsActive(get(p).data);
     }
 
     function currentPersonaId() {
@@ -933,15 +938,17 @@ service cloud.firestore {
         allow read: if (isSignedIn() && isSelfAccount(uid)) || isAdmin();
         allow create, update: if isSignedIn() &&
           isSelfAccount(uid) &&
+          isCuentaActiveByUid(uid) &&
           'uid' in request.resource.data &&
           request.resource.data.uid == uid;
-        allow delete: if (isSignedIn() && isSelfAccount(uid)) || isAdmin();
+        allow delete: if (isSignedIn() && isSelfAccount(uid) && isCuentaActiveByUid(uid)) || isAdmin();
       }
 
       // Zero-IAM: revocación persistente e inmutable de Firebase ID Tokens por usuario (append-only)
       match /sesiones_revocadas/{tokenHash} {
         allow read: if (isSignedIn() && isSelfAccount(uid)) || isAdmin();
         allow create: if isSignedIn() && isSelfAccount(uid) &&
+          isCuentaActiveByUid(uid) &&
           'tokenHash' in request.resource.data &&
           request.resource.data.tokenHash == tokenHash &&
           'exp' in request.resource.data &&
@@ -952,8 +959,8 @@ service cloud.firestore {
       // Zero-IAM: contadores distribuidos de rate-limit monotónicos por cuenta
       match /rate_limits/{bucketKey} {
         allow read: if (isSignedIn() && isSelfAccount(uid)) || isAdmin();
-        allow create: if isSignedIn() && isSelfAccount(uid) && hasValidInitialRateLimit(bucketKey);
-        allow update: if isSignedIn() && isSelfAccount(uid) && hasValidRateLimitAdvance(bucketKey);
+        allow create: if isSignedIn() && isSelfAccount(uid) && isCuentaActiveByUid(uid) && hasValidInitialRateLimit(bucketKey);
+        allow update: if isSignedIn() && isSelfAccount(uid) && isCuentaActiveByUid(uid) && hasValidRateLimitAdvance(bucketKey);
         allow delete: if false;
       }
     }
@@ -1098,8 +1105,10 @@ service cloud.firestore {
     // ------------------------------------------------------------------------
     match /fcmTokens/{tokenId} {
       allow read: if isAdmin() || (isSignedIn() && 'uid' in resource.data && isSelfAccount(resource.data.uid));
-      allow create, update: if isSignedIn() && 'uid' in request.resource.data && isSelfAccount(request.resource.data.uid);
-      allow delete: if isAdmin() || (isSignedIn() && 'uid' in resource.data && isSelfAccount(resource.data.uid));
+      allow create, update: if isSignedIn() && 'uid' in request.resource.data &&
+        isSelfAccount(request.resource.data.uid) && isCuentaActiveByUid(request.resource.data.uid);
+      allow delete: if isAdmin() || (isSignedIn() && 'uid' in resource.data &&
+        isSelfAccount(resource.data.uid) && isCuentaActiveByUid(resource.data.uid));
     }
 
     // ------------------------------------------------------------------------
