@@ -154,7 +154,9 @@ Si §3/#4 muestran contadores > 0 y §2 de la app real sigue vacía tras republi
 - Rama: `arena/3d42b7d1-copia-ug-y-u-s-08-09-26`
 - Commits de la incidencia:
   1. `939ab99` — `fix(acceso): Opción B — retirar exigencia de constancia Aviso v4 en firestore.rules`
-  2. Segundo commit de la rama — `fix(admin): diagnóstico diferenciado y mensajes ante fallo de lectura de datos` (HEAD; ver `git log --oneline`)
+  2. `9f4e9e0` — `fix(admin): diagnóstico diferenciado y mensajes ante fallo de lectura de datos`
+  3. Addendum de verificación CI (este commit)
+- **CI verde confirmado** en push de la rama — run `46828223898` (GitHub Actions, «Verificación CI y Emulador Oficial Firestore Rules»): lint, build, `npm test` **y la suite oficial del emulador (Rules + distribución + respaldo >1 MiB), con el Java 21 del runner**, todo en verde, incluida la regresión `tests/opcionBAvisoV4.emulator.test.mjs` (FASE A reproduce el bloqueo de producción con las reglas de `main`; FASE B valida la corrección y los controles B1–B17).
 
 ## 9. Resultados de validación
 
@@ -164,7 +166,7 @@ Si §3/#4 muestran contadores > 0 y §2 de la app real sigue vacía tras republi
 | `npm run build` (vite + esbuild) | **PASS** |
 | `npm test` (37 suites restauración/backups/permutas/seguridad/reglas/alias/recuperación/…) | **PASS — 0 FAIL** |
 | `npx tsx tests/firestoreRulesVerification.test.ts` | **PASS 19/19** |
-| Emulador Firestore (`firestore.rules.emulator` + `opcionBAvisoV4.emulator` + distribuido + REST) | **No ejecutable en este sandbox (sin JRE). Se delega en CI** — `.github/workflows/ci-verification.yml` instala Java 21 + `firebase-tools` y ejecuta `npm run test:rules:emulator` en cada push a `arena/**`. **La fusión no debe autorizarse hasta CI verde.** |
+| Emulador Firestore (`firestore.rules.emulator` + `opcionBAvisoV4.emulator` + distribuido + REST) | **PASS en CI** (run `46828223898`, step «Suite oficial del Emulador Firestore (Rules + Distribuido + Respaldo >1 MiB)»). No ejecutable en el sandbox local (sin JRE); CI instala Java 21 + `firebase-tools`. |
 
 Compromisos de la suite nueva: A1–A5 reproducen exactamente el escenario desplegado (denegación con gate v4); B1–B17 demuestran corrección + suspensión + aislamiento + default-deny con la regla nueva.
 
