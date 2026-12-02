@@ -262,8 +262,11 @@ test.describe('E2E sintético (emulador) — incidencia acceso U.G./U.S.', () =>
 
     // ADMIN: lista cuentas (6 sintéticas) — 200
     const adminCuentas = await runQuery(adminToken, 'cuentas', 'activo', true, 'booleanValue');
+    const adminCuentasBody = await adminCuentas.text();
+    fs.writeFileSync(path.join('test-results', 'rest-adminCuentas.json'), adminCuentasBody);
+    console.error('[rest] adminCuentas status', adminCuentas.status(), 'body bytes', adminCuentasBody.length);
     expect(adminCuentas.status()).toBe(200);
-    expect(await countDocs(adminCuentas)).toBe(6);
+    expect((Array.isArray(JSON.parse(adminCuentasBody)) ? JSON.parse(adminCuentasBody) : []).filter((e) => e.document).length).toBe(6);
 
     // USUARIO U.G.: listado de /cuentas denegado por las reglas — 403
     const ugCuentas = await runQuery(ugToken, 'cuentas', 'activo', true, 'booleanValue');
@@ -284,7 +287,9 @@ test.describe('E2E sintético (emulador) — incidencia acceso U.G./U.S.', () =>
     // Directorio operativo: U.G. ve 3 entradas U.G.; U.S. ve 2 entradas U.S.; cruces denegados
     const ugDirUG = await runQuery(ugToken, 'directorio_operativo', 'tipoServicio', 'GUARDIA');
     const ugDirUGBody = await ugDirUG.text();
-    console.error('[rest] ugDirUG status', ugDirUG.status(), 'body', ugDirUGBody.slice(0, 900));
+    fs.writeFileSync(path.join('test-results', 'rest-ugDirUG.json'), ugDirUGBody);
+    console.error('[rest] ugDirUG status', ugDirUG.status());
+    console.error('[rest] ugDirUG body completo (bytes ' + ugDirUGBody.length + '):', ugDirUGBody.slice(0, 3000));
     expect(ugDirUG.status()).toBe(200);
     expect((Array.isArray(JSON.parse(ugDirUGBody)) ? JSON.parse(ugDirUGBody) : []).filter((e) => e.document).length).toBe(3);
 

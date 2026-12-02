@@ -50,9 +50,9 @@ createServerApp({
   store,
   zeroIamVerifyOptions: idTokenVerifyOptions,
   disableRateLimit: true,
-  // No usamos el servicio de estáticos interno: bajo tsx, sus heurísticas de ruta
-  // tomarían la raíz del repositorio por dist/ y la página quedaría en blanco.
   enableFrontendMiddleware: false,
+  // El origen del propio servidor de pruebas (peticiones <script/link crossorigin>):
+  allowedOrigins: ['http://127.0.0.1:3100'],
 })
   .then((created) => {
     const app = created.app;
