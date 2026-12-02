@@ -20,7 +20,7 @@
  *  A-06 guardias de fuente: token actual, sin inferencia desde providerData.
  *  A-07..A-11 login/activación/re-login, Google vinculado, Google genuino, suspendida y preservación.
  *  A-12..A-14 reproduce M2 antes del fix y valida el recorrido dotted después.
- *  A-15 sesión Google genuina continúa vetada.
+ *  A-15 sesión Google genuina continúa vetada; A-16 proveedor no demostrado falla cerrado.
  */
 
 import assert from 'node:assert/strict';
@@ -1076,11 +1076,13 @@ async function run() {
     });
     setAuthSessionToken(googleToken);
     let fetchCalls = 0;
+    let updateCalls = 0;
     const googleAdapter: FirebaseClientPasswordChangeAdapter = {
       getCurrentUserIdentifier: () => 'titular.real@gmail.com',
       getCurrentSignInProvider: async () => 'google.com',
       reauthenticate: async () => {},
       updatePasswordAndRefreshToken: async () => {
+        updateCalls += 1;
         throw new Error('no debe invocarse sobre Google');
       },
       fetchImpl: (async () => {
@@ -1094,7 +1096,32 @@ async function run() {
       clientPasswordAdapter: googleAdapter,
     });
     assert.equal(res.code, 'EXTERNAL_PROVIDER_PASSWORD_MISMATCH');
+    assert.equal(updateCalls, 0);
     assert.equal(fetchCalls, 0);
+  });
+
+  await test('A-16: sin claim de proveedor no se permite tocar la contraseña ni se atribuye falsamente a Google', async () => {
+    let updateCalls = 0;
+    const adapter: FirebaseClientPasswordChangeAdapter = {
+      getCurrentUserIdentifier: () => 'ruiz.rol2@grupo.local',
+      getCurrentSignInProvider: async () => null,
+      updatePasswordAndRefreshToken: async () => {
+        updateCalls += 1;
+        return 'token-sintetico';
+      },
+    };
+    const res = await changePasswordViaServer({
+      newPassword: 'Clave#2026!',
+      expectedUsername: 'ruizrol2',
+      clientPasswordAdapter: adapter,
+    });
+    assert.equal(res.success, false);
+    assert.equal(res.code, 'EXTERNAL_PROVIDER_PASSWORD_MISMATCH');
+    assert.notEqual(
+      res.error,
+      'Tu sesión actual corresponde a un acceso de recuperación externo (Google) y no a tu identidad ordinaria de usuario y contraseña. Para establecer tu contraseña ordinaria sin modificar tu cuenta de Google, utiliza la activación de acceso ordinario.'
+    );
+    assert.equal(updateCalls, 0);
   });
 
       setAuthSessionToken(null as any);
