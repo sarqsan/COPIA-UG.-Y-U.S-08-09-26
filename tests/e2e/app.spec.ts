@@ -1,0 +1,325 @@
+/**
+ * E2E sintético contra el Emulador Oficial de Firestore (+ servidor de pruebas local).
+ *
+ * SIEMPRE sobre emulador/stubs locales: ninguna petición sale de 127.0.0.1.
+ * Todos los datos son sintéticos y desechables (prefijos «ZZ E2E» / «e2e-*»).
+ *
+ * IMPORTANTE: estas pruebas NO acreditan el estado de producción (ni datos, ni reglas
+ * publicadas, ni cuentas reales). Acreditan que el build definitivo, conectado a un
+ * emulador con las reglas del repositorio, se comporta como se indica.
+ */
+import { test, expect } from '@playwright/test';
+import fs from 'fs';
+import path from 'path';
+
+const artifactDir = process.env.E2E_ARTIFACT_DIR;
+if (!artifactDir || !fs.existsSync(path.join(artifactDir, 'manifest.json'))) {
+  throw new Error('[e2e] Falta E2E_ARTIFACT_DIR/manifest.json. Ejecuta vía npm run test:e2e.');
+}
+const manifest: any = JSON.parse(fs.readFileSync(path.join(artifactDir, 'manifest.json'), 'utf8'));
+const TOKENS: Record<string, any> = manifest.tokens;
+const PROJECT_ID = manifest.projectId;
+const EMULATOR_REST = `http://127.0.0.1:8080/v1/projects/${PROJECT_ID}/databases/${manifest.database}/documents`;
+
+const FAKE_MOCK_NAMES = ['Administrador 1', 'Administrador 2', 'admin1', 'admin2'];
+
+/**
+ * Redirección del proveedor de identidad (stub local): ninguna llamada llega a Google.
+ * El catch-all se registra PRIMERO (las rutas específicas, registradas después, ganan).
+ */
+async function stubIdentityProvider(page) {
+  await page.route('**/*.googleapis.com/**', (route) => route.abort());
+
+  await page.route('**/v1/accounts:signInWithPassword**', async (route) => {
+    const body = route.request().postDataJSON() || {};
+    const acc = Object.values(TOKENS).find((a) => a.email === String(body.email || '').trim().toLowerCase());
+    if (acc && body.password === acc.password) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          kind: 'identitytoolkit#VerifyPasswordResponse',
+          localId: acc.uid,
+          email: acc.email,
+          displayName: acc.nombre,
+          idToken: acc.idToken,
+          refreshToken: acc.refreshToken,
+          expiresIn: '28800',
+          registered: true,
+        }),
+      });
+    }
+    return route.fulfill({
+      status: 400,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        error: {
+          code: 400,
+          message: 'INVALID_LOGIN_CREDENTIALS',
+          errors: [{ reason: 'INVALID_PASSWORD', domain: 'global', message: 'INVALID_LOGIN_CREDENTIALS' }],
+        },
+      }),
+    });
+  });
+
+  await page.route('**/v1/token**', async (route) => {
+    const raw = route.request().postData() || '';
+    const params = new URLSearchParams(raw);
+    const rt = params.get('refresh_token');
+    const acc = Object.values(TOKENS).find((a) => a.refreshToken === rt);
+    if (acc && params.get('grant_type') === 'refresh_token') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          access_token: acc.idToken,
+          expires_in: '28800',
+          token_type: 'Bearer',
+          refresh_token: rt,
+          id_token: acc.idToken,
+          user_id: acc.uid,
+          project_id: PROJECT_ID,
+        }),
+      });
+    }
+    return route.fulfill({ status: 400, contentType: 'application/json', body: '{"error":"invalid_grant"}' });
+  });
+}
+
+async function login(page, username, password) {
+  await stubIdentityProvider(page);
+  await page.goto('/');
+  await page.getByPlaceholder('Introduce tu usuario').fill(username);
+  await page.getByPlaceholder('Introduce tu contraseña').fill(password);
+  await page.getByRole('button', { name: /Iniciar Sesión/i }).click();
+}
+
+async function expectMockNamesAbsent(page) {
+  for (const fake of FAKE_MOCK_NAMES) {
+    await expect(page.getByText(fake, { exact: false })).toHaveCount(0);
+  }
+}
+
+test.describe('E2E sintético (emulador) — incidencia acceso U.G./U.S.', () => {
+  test('ADMIN inicia sesión, ve cuentas sintéticas de U.G. y U.S. (aisladas por pestaña) y nunca ficticias', async ({ page }) => {
+    await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
+
+    await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
+    await expect(page.getByPlaceholder('Introduce tu usuario')).toHaveCount(0);
+
+    await page.getByRole('button', { name: /Cuentas de Acceso/i }).click();
+
+    // Grupo por defecto: Guardia (U.G.)
+    await page.locator('#btn-switch-guardia').click();
+    await expect(page.getByText('ZZ E2E Guardia Uno').first()).toBeVisible();
+    await expect(page.getByText('ZZ E2E Guardia Dos').first()).toBeVisible();
+    await expect(page.getByText('ZZ E2E Uso Uno')).toHaveCount(0);
+
+    // Grupo U.S.: deben verse las sintéticas de U.S. y NO las de U.G.
+    await page.locator('#btn-switch-us').click();
+    await expect(page.getByText('ZZ E2E Uso Uno').first()).toBeVisible();
+    await expect(page.getByText('ZZ E2E Uso Dos').first()).toBeVisible();
+    await expect(page.getByText('ZZ E2E Guardia Uno')).toHaveCount(0);
+
+    // Volver a U.G.
+    await page.locator('#btn-switch-guardia').click();
+    await expect(page.getByText('ZZ E2E Guardia Uno').first()).toBeVisible();
+
+    await expectMockNamesAbsent(page);
+  });
+
+  test('USUARIO U.G. (Rol 1) entra al portal sin consola de administración ni datos de U.S.', async ({ page }) => {
+    await login(page, 'e2euguno', TOKENS['e2euguno'].password);
+
+    // No vuelve a la pantalla de acceso y no ve la consola admin
+    await expect(page.getByPlaceholder('Introduce tu usuario')).toHaveCount(0);
+    await expect(page.getByText('Cuentas de Acceso')).toHaveCount(0);
+    await expect(page.getByText('Panel Principal')).toHaveCount(0);
+
+    // Portal de usuario: marcador estructural estable
+    await expect(page.getByRole('button', { name: /Salir/i })).toBeVisible({ timeout: 30000 });
+
+    // Aislamiento bilateral: ningún dato de U.S. en pantalla
+    await expect(page.getByText('ZZ E2E Uso Uno')).toHaveCount(0);
+    await expect(page.getByText('ZZ E2E Uso Dos')).toHaveCount(0);
+
+    await expectMockNamesAbsent(page);
+  });
+
+  test('USUARIO U.G. (Rol 2) también entra al portal (Rol 1 y Rol 2 cubiertos)', async ({ page }) => {
+    await login(page, 'e2eugdos', TOKENS['e2eugdos'].password);
+    await expect(page.getByPlaceholder('Introduce tu usuario')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Salir/i })).toBeVisible({ timeout: 30000 });
+    await expect(page.getByText('ZZ E2E Uso Uno')).toHaveCount(0);
+    await expect(page.getByText('ZZ E2E Uso Dos')).toHaveCount(0);
+    await expectMockNamesAbsent(page);
+  });
+
+  test('USUARIO U.S. (Rol 1) entra al portal sin consola de administración ni datos de U.G.', async ({ page }) => {
+    await login(page, 'e2euspe1', TOKENS['e2euspe1'].password);
+
+    await expect(page.getByPlaceholder('Introduce tu usuario')).toHaveCount(0);
+    await expect(page.getByText('Cuentas de Acceso')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Salir/i })).toBeVisible({ timeout: 30000 });
+
+    await expect(page.getByText('ZZ E2E Guardia Uno')).toHaveCount(0);
+    await expect(page.getByText('ZZ E2E Guardia Dos')).toHaveCount(0);
+    await expect(page.getByText('ZZ E2E Suspendido Uno')).toHaveCount(0);
+
+    await expectMockNamesAbsent(page);
+  });
+
+  test('USUARIO U.S. (Rol 2) también entra al portal (Rol 1 y Rol 2 cubiertos)', async ({ page }) => {
+    await login(page, 'e2euspe2', TOKENS['e2euspe2'].password);
+    await expect(page.getByPlaceholder('Introduce tu usuario')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Salir/i })).toBeVisible({ timeout: 30000 });
+    await expect(page.getByText('ZZ E2E Guardia Uno')).toHaveCount(0);
+    await expectMockNamesAbsent(page);
+  });
+
+  test('cuenta SUSPENDIDA es bloqueada por el servidor con mensaje claro y no accede al portal', async ({ page }) => {
+    await login(page, 'e2esus1', TOKENS['e2esus1'].password);
+
+    await expect(
+      page.getByText(/Tu acceso se encuentra suspendido por decisión administrativa/i)
+    ).toBeVisible({ timeout: 30000 });
+
+    // No se renderiza la consola ni el portal
+    await expect(page.getByText('Panel Principal')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Salir/i })).toHaveCount(0);
+    await expect(page.getByText('Cuentas de Acceso')).toHaveCount(0);
+  });
+
+  test('restauración de sesión tras recarga SIN constancia v4 (portón v4 desactivado en build)', async ({ page }) => {
+    await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
+    await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
+
+    await page.reload();
+
+    // La sesión persiste (IndexedDB) y no aparece ningún portón bloqueante de Aviso v4
+    await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
+    await expect(page.getByText(/Lectura obligatoria del Aviso de Privacidad/i)).toHaveCount(0);
+    await expect(page.getByPlaceholder('Introduce tu usuario')).toHaveCount(0);
+  });
+
+  test('reglas (REST con tokens de usuario): aislamiento bilateral, admin permitido, suspendido denegado', async ({ request }) => {
+    const runQuery = (token, collectionId, field, value, valueType = 'stringValue') =>
+      request.post(`${EMULATOR_REST}:runQuery`, {
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        data: {
+          structuredQuery: {
+            from: [{ collectionId }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: field },
+                op: 'EQUAL',
+                value: { [valueType]: value },
+              },
+            },
+          },
+        },
+      });
+
+    const adminToken = TOKENS['e2eadmin'].idToken;
+    const ugToken = TOKENS['e2euguno'].idToken;
+    const ug2Token = TOKENS['e2eugdos'].idToken;
+    const usToken = TOKENS['e2euspe1'].idToken;
+    const susToken = TOKENS['e2esus1'].idToken;
+
+    const countDocs = async (res) => {
+      const body = await res.json();
+      return Array.isArray(body) ? body.filter((e) => e.document).length : -1;
+    };
+
+    // ADMIN: lista cuentas (6 sintéticas) — 200
+    const adminCuentas = await runQuery(adminToken, 'cuentas', 'activo', true, 'booleanValue');
+    expect(adminCuentas.status()).toBe(200);
+    expect(await countDocs(adminCuentas)).toBe(6);
+
+    // USUARIO U.G.: listado de /cuentas denegado por las reglas — 403
+    const ugCuentas = await runQuery(ugToken, 'cuentas', 'activo', true, 'booleanValue');
+    expect(ugCuentas.status()).toBe(403);
+
+    // USUARIO U.G. Rol 2: listado de /cuentas denegado igualmente — 403
+    const ug2Cuentas = await runQuery(ug2Token, 'cuentas', 'activo', true, 'booleanValue');
+    expect(ug2Cuentas.status()).toBe(403);
+
+    // USUARIO U.S.: listado de /cuentas denegado igualmente — 403
+    const usCuentas = await runQuery(usToken, 'cuentas', 'activo', true, 'booleanValue');
+    expect(usCuentas.status()).toBe(403);
+
+    // USUARIO U.G.: no puede listar fichas completas de personas — 403
+    const ugPersonas = await runQuery(ugToken, 'personas', 'activo', true, 'booleanValue');
+    expect(ugPersonas.status()).toBe(403);
+
+    // Directorio operativo: U.G. ve 3 entradas U.G.; U.S. ve 2 entradas U.S.; cruces denegados
+    const ugDirUG = await runQuery(ugToken, 'directorio_operativo', 'tipoServicio', 'GUARDIA');
+    expect(ugDirUG.status()).toBe(200);
+    expect(await countDocs(ugDirUG)).toBe(3);
+
+    const ugDirUS = await runQuery(ugToken, 'directorio_operativo', 'tipoServicio', 'US');
+    expect(ugDirUS.status()).toBe(403);
+
+    const usDirUS = await runQuery(usToken, 'directorio_operativo', 'tipoServicio', 'US');
+    expect(usDirUS.status()).toBe(200);
+    expect(await countDocs(usDirUS)).toBe(2);
+
+    const usDirUG = await runQuery(usToken, 'directorio_operativo', 'tipoServicio', 'GUARDIA');
+    expect(usDirUG.status()).toBe(403);
+
+    // ADMIN sobre el directorio: permitido en ambas unidades
+    const adminDirUS = await runQuery(adminToken, 'directorio_operativo', 'tipoServicio', 'US');
+    expect(adminDirUS.status()).toBe(200);
+    expect(await countDocs(adminDirUS)).toBe(2);
+
+    // Cuadrantes: consulta U.G. permitida (vacía), cruce U.S. denegado
+    const ugQuadUG = await runQuery(ugToken, 'cuadrantes', 'tipoServicio', 'GUARDIA');
+    expect(ugQuadUG.status()).toBe(200);
+    const ugQuadUS = await runQuery(ugToken, 'cuadrantes', 'tipoServicio', 'US');
+    expect(ugQuadUS.status()).toBe(403);
+
+    // Cuenta SUSPENDIDA: cualquier consulta operativa denegada (reglas isActiveUser())
+    const susDir = await runQuery(susToken, 'directorio_operativo', 'tipoServicio', 'GUARDIA');
+    expect(susDir.status()).toBe(403);
+    // Lectura de la PROPIA cuenta: permitida por diseño (el cliente necesita conocer su estado);
+    // no expone datos de terceros ni habilita nada operativo.
+    const susOwnCuenta = await request.get(`${EMULATOR_REST}/cuentas/e2e-uid-sus`, {
+      headers: { Authorization: `Bearer ${susToken}` },
+    });
+    expect([200, 403]).toContain(susOwnCuenta.status());
+    if (susOwnCuenta.status() === 200) {
+      const selfDoc = await susOwnCuenta.json();
+      expect(selfDoc.fields?.uid?.stringValue).toBe('e2e-uid-sus');
+    }
+  });
+
+  test('/api/auth/login responde 403 ACCOUNT_SUSPENDED para la cuenta suspendida (contrato de API)', async ({ request }) => {
+    const res = await request.post('http://127.0.0.1:3100/api/auth/login', {
+      headers: {
+        Authorization: `Bearer ${TOKENS['e2esus1'].idToken}`,
+        'Content-Type': 'application/json',
+      },
+      data: { firebaseIdToken: TOKENS['e2esus1'].idToken },
+    });
+    expect(res.status()).toBe(403);
+    const body = await res.json();
+    expect(body.code).toBe('ACCOUNT_SUSPENDED');
+    expect(String(body.error || '')).toContain('suspendido');
+
+    const okRes = await request.post('http://127.0.0.1:3100/api/auth/login', {
+      headers: {
+        Authorization: `Bearer ${TOKENS['e2eadmin'].idToken}`,
+        'Content-Type': 'application/json',
+      },
+      data: { firebaseIdToken: TOKENS['e2eadmin'].idToken },
+    });
+    expect(okRes.status()).toBe(200);
+    const okBody = await okRes.json();
+    expect(okBody.success).toBe(true);
+    expect(okBody.cuenta?.uid).toBe('e2e-uid-admin');
+    expect(okBody.cuenta?.rol).toBe('ADMIN');
+    // Sin rastro de contraseñas ni hashes en la respuesta al cliente
+    expect(okBody.cuenta?.passwordHash).toBeUndefined();
+    expect(okBody.cuenta?.password).toBeUndefined();
+  });
+});
