@@ -33,12 +33,16 @@ test.beforeEach(async ({ page }) => {
   page.on('requestfailed', (req) =>
     console.error('[requestfailed]', req.url(), String(req.failure()?.errorText || ''))
   );
-  page.on('response', (res) => {
+  page.on('response', async (res) => {
     const url = res.url();
     const status = res.status();
     const isFirestore = url.includes('127.0.0.1:8080') || url.includes('google.firestore');
-    if (status >= 400 || isFirestore) {
-      console.error('[http]', status, res.request().method(), url.slice(0, 220));
+    if (status >= 400) {
+      let body = '';
+      try { body = (await res.text()).slice(0, 300); } catch { body = '(sin body)'; }
+      console.error('[http]', status, res.request().method(), url.slice(0, 160), '::', body);
+    } else if (isFirestore) {
+      console.error('[http]', status, res.request().method(), url.slice(0, 160));
     }
   });
 });

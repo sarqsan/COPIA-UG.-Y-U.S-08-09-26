@@ -116,6 +116,38 @@ if (!up) {
   console.error('[e2e] Log del servidor:\n' + serverLog.split('\n').slice(-40).join('\n'));
   shutdown(3);
 }
+// Diagnóstico previo (node, mismo emulador): estado de la resolución Zero-IAM con RS256.
+try {
+  const base = `http://127.0.0.1:8080/v1/projects/${E2E_PROJECT_ID}/databases/(default)/documents`;
+  const adminToken = manifest.tokens['e2eadmin'].idToken;
+  for (const path of ['cuentas/e2e-uid-admin', 'auth_links/e2e-uid-admin']) {
+    const r = await fetch(`${base}/${path}`, { headers: { Authorization: `Bearer ${adminToken}` } });
+    const t = await r.text();
+    console.error(`[probe] GET ${path} -> ${r.status} :: ${t.slice(0, 300)}`);
+  }
+  const rq = await fetch(`${base}:runQuery`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ structuredQuery: { from: [{ collectionId: 'cuentas' }], limit: 3 } }),
+  });
+  const rqBody = await rq.text();
+  console.error(`[probe] runQuery cuentas (limit 3) -> ${rq.status} :: bytes=${rqBody.length} :: ${rqBody.slice(0, 200)}`);
+  const loginProbe = await fetch(`${BASE_URL}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+    body: JSON.stringify({ firebaseIdToken: adminToken }),
+  });
+  const loginBody = await loginProbe.text();
+  let summarized = loginBody.slice(0, 500);
+  try {
+    const j = JSON.parse(loginBody);
+    summarized = JSON.stringify({ success: j.success, code: j.code, error: j.error, cuentaUid: j?.cuenta?.uid, rol: j?.cuenta?.rol });
+  } catch { /* conservar recorte */ }
+  console.error(`[probe] POST /api/auth/login (admin) -> ${loginProbe.status} :: ${summarized}`);
+} catch (probeErr) {
+  console.error('[probe] error:', probeErr?.message || probeErr);
+}
+
 console.log('[e2e] Servidor listo. Ejecutando Playwright…');
 
 const exitCode = await run('npx', ['playwright', 'test', '--config', 'playwright.config.ts'], {
