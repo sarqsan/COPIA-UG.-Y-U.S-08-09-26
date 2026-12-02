@@ -57,15 +57,26 @@ test.afterEach(async ({ page }, testInfo) => {
  * Redirección del proveedor de identidad (stub local): ninguna llamada llega a Google.
  * El catch-all se registra PRIMERO (las rutas específicas, registradas después, ganan).
  */
+const STUB_CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  'Access-Control-Max-Age': '3600',
+};
+
 async function stubIdentityProvider(page) {
   await page.route('**/*.googleapis.com/**', (route) => route.abort());
 
   await page.route('**/v1/accounts:signInWithPassword**', async (route) => {
+    if (route.request().method() === 'OPTIONS') {
+      return route.fulfill({ status: 204, headers: STUB_CORS_HEADERS, body: '' });
+    }
     const body = route.request().postDataJSON() || {};
     const acc = Object.values(TOKENS).find((a) => a.email === String(body.email || '').trim().toLowerCase());
     if (acc && body.password === acc.password) {
       return route.fulfill({
         status: 200,
+        headers: STUB_CORS_HEADERS,
         contentType: 'application/json',
         body: JSON.stringify({
           kind: 'identitytoolkit#VerifyPasswordResponse',
@@ -81,6 +92,7 @@ async function stubIdentityProvider(page) {
     }
     return route.fulfill({
       status: 400,
+      headers: STUB_CORS_HEADERS,
       contentType: 'application/json',
       body: JSON.stringify({
         error: {
@@ -93,6 +105,9 @@ async function stubIdentityProvider(page) {
   });
 
   await page.route('**/v1/token**', async (route) => {
+    if (route.request().method() === 'OPTIONS') {
+      return route.fulfill({ status: 204, headers: STUB_CORS_HEADERS, body: '' });
+    }
     const raw = route.request().postData() || '';
     const params = new URLSearchParams(raw);
     const rt = params.get('refresh_token');
@@ -100,6 +115,7 @@ async function stubIdentityProvider(page) {
     if (acc && params.get('grant_type') === 'refresh_token') {
       return route.fulfill({
         status: 200,
+        headers: STUB_CORS_HEADERS,
         contentType: 'application/json',
         body: JSON.stringify({
           access_token: acc.idToken,
@@ -112,7 +128,7 @@ async function stubIdentityProvider(page) {
         }),
       });
     }
-    return route.fulfill({ status: 400, contentType: 'application/json', body: '{"error":"invalid_grant"}' });
+    return route.fulfill({ status: 400, headers: STUB_CORS_HEADERS, contentType: 'application/json', body: '{"error":"invalid_grant"}' });
   });
 }
 
@@ -287,14 +303,14 @@ test.describe('E2E sintético (emulador) — incidencia acceso U.G./U.S.', () =>
     const ugPersonas = await runQuery(ugToken, 'personas', 'activo', true, 'booleanValue');
     expect(ugPersonas.status()).toBe(403);
 
-    // Directorio operativo: U.G. ve 3 entradas U.G.; U.S. ve 2 entradas U.S.; cruces denegados
+    // Directorio operativo: U.G. ve 4 entradas U.G. (admin, Guardia Uno/Dos y Suspendido Uno); U.S. ve 2; cruces denegados
     const ugDirUG = await runQuery(ugToken, 'directorio_operativo', 'tipoServicio', 'GUARDIA');
     const ugDirUGBody = await ugDirUG.text();
     fs.writeFileSync(path.join('test-results', 'rest-ugDirUG.json'), ugDirUGBody);
     console.error('[rest] ugDirUG status', ugDirUG.status());
     console.error('[rest] ugDirUG body completo (bytes ' + ugDirUGBody.length + '):', ugDirUGBody.slice(0, 3000));
     expect(ugDirUG.status()).toBe(200);
-    expect((Array.isArray(JSON.parse(ugDirUGBody)) ? JSON.parse(ugDirUGBody) : []).filter((e) => e.document).length).toBe(3);
+    expect((Array.isArray(JSON.parse(ugDirUGBody)) ? JSON.parse(ugDirUGBody) : []).filter((e) => e.document).length).toBe(4);
 
     const ugDirUS = await runQuery(ugToken, 'directorio_operativo', 'tipoServicio', 'US');
     expect(ugDirUS.status()).toBe(403);
