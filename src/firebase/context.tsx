@@ -45,6 +45,10 @@ import {
 import { desconectarGmailOAuth } from '../services/gmailAuthService';
 import { resolveApprovedAlias } from '../utils/aliasHelper';
 import {
+  isInternalTechnicalAuthEmail,
+  resolvePendingActivationIsGoogleRecovery,
+} from '../utils/authIdentifierHelper';
+import {
   PROTECCION_DATOS_AVISO_VERSION,
   PROTECCION_DATOS_TEXTO_ID,
   type AliasDecisionOrigin,
@@ -741,10 +745,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const isAdmin = rol === 'ADMIN' && !impersonationState.active;
   const isUsuario = rol === 'USUARIO' || impersonationState.active;
   const currentAlias = resolveApprovedAlias(currentCuenta, currentPersona);
-  const isGoogleRecoverySession = Boolean(
-    authSessionInfo?.isGoogleRecoverySession ||
-      (firebaseUser?.email && !firebaseUser.email.toLowerCase().endsWith('@grupo.local'))
-  );
+  // Veredicto del servidor (sign_in_provider demostrado) > respaldo de dominio consciente de
+  // heredados. Nunca se marca recuperación Google solo por un dominio interno no canónico.
+  const isGoogleRecoverySession = resolvePendingActivationIsGoogleRecovery({
+    serverIsGoogleRecoverySession: authSessionInfo?.isGoogleRecoverySession ?? null,
+    fallbackIsGoogleRecoverySession: firebaseUser?.email
+      ? !isInternalTechnicalAuthEmail(firebaseUser.email)
+      : false,
+  });
 
   return (
     <AuthContext.Provider
