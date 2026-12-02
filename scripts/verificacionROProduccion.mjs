@@ -4,9 +4,16 @@
  *
  * Qué hace (y SOLO esto):
  *   1. Comprueba que existe la base de datos nombrada de producción (metadatos).
- *   2. Ejecuta agregaciones COUNT (runAggregationQuery) por colección/collection group.
+ *   2. Ejecuta agregaciones COUNT (documents:runAggregationQuery) por colección/collection group.
  *   3. Ejecuta agregaciones COUNT con filtros (activo==true, rol==..., versión v4, personaId no nulo).
  *   4. Imprime un resumen JSON agregado. NUNCA imprime documentos, campos personales ni UID.
+ *
+ * Garantías de seguridad del informe:
+ *   - Toda respuesta HTTP != 2xx, incompleta o con aggregateFields ausente/ inválido
+ *     se registra como ERROR (nunca como verificación superada).
+ *   - El éxito exige enteros >= 0 por contador; cuentas/personas/cuadrantes == 0 => PARADA (exit 4);
+ *     cualquier error o respuesta incompleta => exit 3; solo valores válidos y coherentes => exit 0.
+ *   - La base nombrada debe confirmarse por metadatos; si falla, la verificación NO es satisfactoria.
  *
  * Qué NO hace:
  *   - Ninguna escritura (solo POST :runAggregationQuery y GET de metadatos).
@@ -81,19 +88,32 @@ const isNotNull = (path) => ({
   unaryFilter: { op: 'IS_NOT_NULL', field: { fieldPath: path } },
 });
 
+const incompleteResponse = (detail) => {
+  const err = new Error(`RESPUESTA_INCOMPLETA: ${detail}`);
+  err.code = 'RESPUESTA_INCOMPLETA';
+  return err;
+};
+
 const readCount = (json) => {
   const first = Array.isArray(json) ? json[0] : json;
   const raw = first?.result?.aggregateFields?.n?.integerValue;
-  return raw === undefined || raw === null ? null : Number(raw);
+  if (typeof raw !== 'string' && typeof raw !== 'number') {
+    throw incompleteResponse('aggregateFields.n.integerValue ausente o mal tipada en la respuesta.');
+  }
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0) {
+    throw incompleteResponse(`aggregateFields.n.integerValue no es un entero >= 0 (valor: ${JSON.stringify(raw)}).`);
+  }
+  return n;
 };
 
 const runCount = async (label, from, where) => {
-  const url = `${FIRESTORE_V1}/projects/${PROJECT_ID}/databases/${DATABASE_ID}:runAggregationQuery`;
+  const url = `${FIRESTORE_V1}/projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents:runAggregationQuery`;
   try {
     const json = await request(url, { method: 'POST', body: countQuery(from, where) });
     return { [label]: readCount(json) };
   } catch (err) {
-    return { [label]: { error: err?.status || 'request_failed', detail: err?.message } };
+    return { [label]: { error: err?.code || err?.status || 'request_failed', detail: err?.message } };
   }
 };
 
@@ -110,6 +130,8 @@ const main = async () => {
     summary.databaseState = dbMeta?.state || 'desconocido';
   } catch (err) {
     summary.databaseExists = false;
+    summary.databaseType = 'desconocido';
+    summary.databaseState = 'desconocido';
     summary.databaseError = { status: err?.status || 'request_failed', detail: err?.message };
   }
 
@@ -161,12 +183,25 @@ const main = async () => {
 
   console.log(JSON.stringify(summary, null, 2));
 
+  // Puerta de éxito estricta: solo enteros >= 0 verificados cuentan como leídos.
+  const isValidCount = (v) => typeof v === 'number' && Number.isInteger(v) && v >= 0;
   const principal = ['cuentas', 'personas', 'cuadrantes'];
-  const vacios = principal.filter((k) => summary.checks[k] === 0);
-  const errores = principal.filter((k) => summary.checks[k] && typeof summary.checks[k] === 'object');
+  const errores = principal.filter((k) => !isValidCount(summary.checks[k]));
+  const vacios = principal.filter((k) => isValidCount(summary.checks[k]) && summary.checks[k] === 0);
+
+  // La base nombrada debe existir y estar accesible; si no, la verificación NO es satisfactoria.
+  if (summary.databaseExists !== true) {
+    errores.push('(metadatos de la base nombrada)');
+  }
+  // Ninguna comprobación puede quedar en null/indefinida: cualquier respuesta incompleta es error.
+  const incompletos = Object.entries(summary.checks)
+    .filter(([, v]) => !isValidCount(v) && !(v && typeof v === 'object' && 'error' in v))
+    .map(([k]) => k);
+  for (const k of incompletos) errores.push(k);
 
   if (errores.length) {
-    console.error('\n[ATENCIÓN] Fallos de permiso o lectura en: ' + errores.join(', '));
+    console.error('\n[ATENCIÓN] Fallos de permiso o lectura (o respuestas incompletas) en: ' + errores.join(', '));
+    console.error('[RESULTADO] NO VERIFICADO. No continuar con publicación/fusión/despliegue.');
     process.exit(3);
   }
   if (vacios.length) {
