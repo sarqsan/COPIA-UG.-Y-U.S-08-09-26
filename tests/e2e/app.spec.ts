@@ -104,6 +104,54 @@ async function stubIdentityProvider(page) {
     });
   });
 
+  await page.route('**/v1/accounts:lookup**', async (route) => {
+    if (route.request().method() === 'OPTIONS') {
+      return route.fulfill({ status: 204, headers: STUB_CORS_HEADERS, body: '' });
+    }
+    // El SDK de Auth siempre llama a accounts:lookup tras signInWithPassword
+    // (_reloadWithoutSaving); sin respuesta sintética, el login se aborta con
+    // auth/network-request-failed aunque la contraseña sea correcta.
+    const body = route.request().postDataJSON() || {};
+    const acc = Object.values(TOKENS).find((a) => a.idToken === body.idToken);
+    if (!acc) {
+      return route.fulfill({
+        status: 400,
+        headers: STUB_CORS_HEADERS,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error: { code: 400, message: 'INVALID_ID_TOKEN', errors: [{ reason: 'auth/invalid-id-token', domain: 'global', message: 'INVALID_ID_TOKEN' }] },
+        }),
+      });
+    }
+    const nowMs = String(Date.now());
+    return route.fulfill({
+      status: 200,
+      headers: STUB_CORS_HEADERS,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        kind: 'identitytoolkit#GetAccountInfoResponse',
+        users: [
+          {
+            localId: acc.uid,
+            email: acc.email,
+            emailVerified: true,
+            displayName: acc.nombre,
+            providerUserInfo: [
+              { providerId: 'password', federatedId: acc.email, rawId: acc.email, email: acc.email, displayName: acc.nombre },
+            ],
+            passwordHash: 'e2e-synthetic-password-hash',
+            passwordUpdatedAt: Number(nowMs),
+            createdAt: nowMs,
+            lastLoginAt: nowMs,
+            lastRefreshAt: new Date().toISOString(),
+            validSince: '1700000000',
+            disabled: false,
+          },
+        ],
+      }),
+    });
+  });
+
   await page.route('**/v1/token**', async (route) => {
     if (route.request().method() === 'OPTIONS') {
       return route.fulfill({ status: 204, headers: STUB_CORS_HEADERS, body: '' });
