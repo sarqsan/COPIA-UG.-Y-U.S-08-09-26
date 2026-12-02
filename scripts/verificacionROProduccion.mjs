@@ -10,9 +10,10 @@
  *
  * Garantías de seguridad del informe:
  *   - Toda respuesta HTTP != 2xx, incompleta o con aggregateFields ausente/ inválido
- *     se registra como ERROR (nunca como verificación superada).
- *   - El éxito exige enteros >= 0 por contador; cuentas/personas/cuadrantes == 0 => PARADA (exit 4);
- *     cualquier error o respuesta incompleta => exit 3; solo valores válidos y coherentes => exit 0.
+ *     se registra como ERROR y PENALIZA la puerta de éxito de TODAS las consultas (primarias y secundarias).
+ *   - exit 0 solo cuando las 21 colecciones + 2 collection groups + 11 agregados devuelven entero >= 0
+ *     y los metadatos confirman la base nombrada. cuentas/personas/cuadrantes == 0 => PARADA (exit 4);
+ *     cualquier error o respuesta incompleta en CUALQUIER consulta (o metadatos no confirmados) => exit 3.
  *   - La base nombrada debe confirmarse por metadatos; si falla, la verificación NO es satisfactoria.
  *
  * Qué NO hace:
@@ -183,21 +184,20 @@ const main = async () => {
 
   console.log(JSON.stringify(summary, null, 2));
 
-  // Puerta de éxito estricta: solo enteros >= 0 verificados cuentan como leídos.
+  // Puerta de éxito estricta: TODA consulta prevista (primaria o secundaria) debe devolver
+  // un entero >= 0. Cualquier objeto {error: ...}, valor ausente, null o no entero invalida
+  // la verificación global. Los ceros solo penalizan a las 3 colecciones principales (exit 4).
   const isValidCount = (v) => typeof v === 'number' && Number.isInteger(v) && v >= 0;
   const principal = ['cuentas', 'personas', 'cuadrantes'];
-  const errores = principal.filter((k) => !isValidCount(summary.checks[k]));
+  const errores = Object.entries(summary.checks)
+    .filter(([, v]) => !isValidCount(v)) // cubre {error: ...} y respuestas incompletas/nulas
+    .map(([k]) => k);
   const vacios = principal.filter((k) => isValidCount(summary.checks[k]) && summary.checks[k] === 0);
 
   // La base nombrada debe existir y estar accesible; si no, la verificación NO es satisfactoria.
   if (summary.databaseExists !== true) {
     errores.push('(metadatos de la base nombrada)');
   }
-  // Ninguna comprobación puede quedar en null/indefinida: cualquier respuesta incompleta es error.
-  const incompletos = Object.entries(summary.checks)
-    .filter(([, v]) => !isValidCount(v) && !(v && typeof v === 'object' && 'error' in v))
-    .map(([k]) => k);
-  for (const k of incompletos) errores.push(k);
 
   if (errores.length) {
     console.error('\n[ATENCIÓN] Fallos de permiso o lectura (o respuestas incompletas) en: ' + errores.join(', '));
