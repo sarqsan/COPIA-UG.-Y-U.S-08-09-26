@@ -10,10 +10,8 @@
 import type { Cuenta, DocumentoCambioFirmado, Grupo, Persona } from '../types';
 import {
   CANONICAL_TECHNICAL_AUTH_DOMAIN,
-  buildCanonicalTechnicalEmail,
   buildLoginTechnicalIdentifierCandidates,
   isExternalOrGoogleAuthSession,
-  isInternalTechnicalAuthEmail,
   isInternalTechnicalEmailForAccount,
   normalizeAccountUsername,
 } from '../utils/authIdentifierHelper';
@@ -88,7 +86,7 @@ export interface ServerLoginResult {
 
 export interface FirebaseClientPasswordChangeAdapter {
   getCurrentUserIdentifier: () => string | null;
-  getCurrentSignInProvider?: () => string | null;
+  getCurrentSignInProvider?: () => string | null | Promise<string | null>;
   reauthenticate?: (currentPassword: string) => Promise<void>;
   updatePasswordAndRefreshToken: (newPassword: string) => Promise<string>;
   fetchImpl?: typeof fetch;
@@ -803,6 +801,7 @@ export async function changePasswordViaServer(params: {
           EmailAuthProvider,
           reauthenticateWithCredential,
           signInWithEmailAndPassword,
+          getIdTokenResult,
           updatePassword,
         },
         { auth },
@@ -811,15 +810,24 @@ export async function changePasswordViaServer(params: {
       if (auth.currentUser && auth.currentUser.email) {
         const currentUser = auth.currentUser;
         const technicalId = currentUser.email;
-        const providerIds = (currentUser.providerData || []).map((p) => p?.providerId || '');
-        const hasGoogleProvider = providerIds.includes('google.com');
         adapter = {
           getCurrentUserIdentifier: () => technicalId,
-          // El proveedor de ESTA sesión es decisivo: una identidad técnica interna
-          // (canónica o heredada) vinculada a Google NO convierte una sesión por contraseña
-          // en una recuperación Google. Solo un dominio externo la convierte.
-          getCurrentSignInProvider: () =>
-            hasGoogleProvider && !isInternalTechnicalAuthEmail(technicalId) ? 'google.com' : 'password',
+          // providerData enumera TODOS los proveedores vinculados y no identifica el
+          // proveedor de la sesión actual. Leer el claim de la sesión Firebase vigente;
+          // el servidor vuelve a verificarlo criptográficamente antes de confirmar el cambio.
+          getCurrentSignInProvider: async () => {
+            try {
+              const tokenResult = await getIdTokenResult(currentUser);
+              const firebaseClaims = tokenResult.claims.firebase as
+                | { sign_in_provider?: unknown }
+                | undefined;
+              return typeof firebaseClaims?.sign_in_provider === 'string'
+                ? firebaseClaims.sign_in_provider
+                : null;
+            } catch {
+              return null;
+            }
+          },
           reauthenticate: async (currentPassword: string) => {
             const cred = EmailAuthProvider.credential(technicalId, currentPassword);
             await reauthenticateWithCredential(currentUser, cred);
@@ -840,7 +848,7 @@ export async function changePasswordViaServer(params: {
   // mediante Firebase Client SDK, sin transmitir jamás contraseñas a nuestro servidor.
   if (adapter && adapter.getCurrentUserIdentifier()) {
     const currentIdentifier = String(adapter.getCurrentUserIdentifier() || '').trim().toLowerCase();
-    const currentProvider = adapter.getCurrentSignInProvider?.() ?? null;
+    const currentProvider = (await adapter.getCurrentSignInProvider?.()) ?? null;
     const expectedNorm = normalizeAccountUsername(params.expectedUsername);
     const requestedNewUsername = normalizeAccountUsername(params.newUsername);
 
@@ -872,11 +880,12 @@ export async function changePasswordViaServer(params: {
     }
 
     if (expectedNorm) {
-      const expectedCanonical = buildCanonicalTechnicalEmail(expectedNorm);
+      // Solo se permite actualizar cuando el proveedor efectivo del token es password
+      // Y la identidad técnica está ligada a la cuenta. Un proveedor vinculado (providerData)
+      // o un email canónico por sí solos nunca acreditan el método de sesión.
       const isAllowedInternalIdentity =
-        (expectedCanonical && currentIdentifier === expectedCanonical) ||
-        (currentProvider === 'password' &&
-          isInternalTechnicalEmailForAccount(currentIdentifier, { username: expectedNorm }));
+        currentProvider === 'password' &&
+        isInternalTechnicalEmailForAccount(currentIdentifier, { username: expectedNorm });
       if (!isAllowedInternalIdentity) {
         return {
           success: false,
