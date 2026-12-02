@@ -152,11 +152,9 @@ Si §3/#4 muestran contadores > 0 y §2 de la app real sigue vacía tras republi
 ## 8. Rama y commits
 
 - Rama: `arena/3d42b7d1-copia-ug-y-u-s-08-09-26`
-- Commits de la incidencia (ver `git log`):
-  1. `fix(acceso): Opción B — retirar exigencia de constancia Aviso v4 en firestore.rules`
-  2. `fix(admin): diagnóstico diferenciado y mensajes ante fallo de lectura de datos`
-
-(Los hashes completos constan en el log y en la respuesta al propietario.)
+- Commits de la incidencia:
+  1. `939ab99` — `fix(acceso): Opción B — retirar exigencia de constancia Aviso v4 en firestore.rules`
+  2. Segundo commit de la rama — `fix(admin): diagnóstico diferenciado y mensajes ante fallo de lectura de datos` (HEAD; ver `git log --oneline`)
 
 ## 9. Resultados de validación
 

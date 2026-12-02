@@ -14,9 +14,8 @@ import { registrarAuditLog } from './auditService';
 import {
   ADMIN_1_DATA,
   ADMIN_2_DATA,
-  generateInitialMockPersonas,
-  generateInitialMockCuentas,
 } from './seedService';
+import { reportDataAccessIssue, clearDataAccessIssue } from './dataAccessDiagnostics';
 import { sanitizeForFirestore } from '../utils/firestoreSanitizer';
 import { hashPasswordPbkdf2, generateSalt } from '../utils/cryptoHelper';
 import { validateStrongPassword } from '../utils/passwordPolicy';
@@ -81,11 +80,15 @@ export const getCuentas = async (): Promise<Cuenta[]> => {
           })
         );
       });
+      clearDataAccessIssue('cuentas');
       saveLocalCuentas(list);
       return list;
     }
+    // Consulta correcta pero sin documentos: estado diferenciado de un fallo (no es un error)
+    clearDataAccessIssue('cuentas');
   } catch (error: any) {
     console.warn('Firestore cuentas lectura diferida:', error?.message || error);
+    reportDataAccessIssue('cuentas', error);
   }
 
   if (memoryCuentasCache.length > 0) {
@@ -105,8 +108,10 @@ export const getCuentas = async (): Promise<Cuenta[]> => {
     }
   }
 
-  const initialPersonas = generateInitialMockPersonas();
-  return generateInitialMockCuentas(initialPersonas).map(sanitizeCuentaForClient);
+  // NUNCA sustituir datos reales por cuentas ficticias en silencio:
+  // si la consulta falló o está vacía y no hay caché, se devuelve lista vacía
+  // y el diagnóstico queda visible para el administrador (dataAccessDiagnostics).
+  return [];
 };
 
 export const getCuentaByUid = async (uid: string): Promise<Cuenta | null> => {

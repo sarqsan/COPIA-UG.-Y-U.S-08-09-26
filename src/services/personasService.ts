@@ -21,7 +21,7 @@ import {
   fetchOperationalPersonasDirectoryViaServer,
   sincronizarIndicesZeroIamAdmin,
 } from './authClientService';
-import { generateInitialMockPersonas } from './seedService';
+import { reportDataAccessIssue, clearDataAccessIssue } from './dataAccessDiagnostics';
 import { actualizarNombreCuentaPorPersonaId, eliminarCuentaPorPersonaId, asegurarCuentasParaPersonas } from './cuentasService';
 import { propagarCambioPersonaEnCuadrantes, eliminarPersonaDeCuadrantes } from './cuadranteService';
 
@@ -178,9 +178,12 @@ export const getPersonas = async (options?: {
       const sanitized = (dirRes.personas as Persona[]).map((p) =>
         sanitizePersonaForUser(p, options.requesterPersonaId, false)
       );
+      clearDataAccessIssue('personas');
       guardarPersonasMemoriaYLocal(sanitized);
       return applyFiltersAndSort(sanitized);
     }
+    // El directorio proyectado falló: vislumbrar el motivo (sin datos personales) y servir caché sanitizada
+    reportDataAccessIssue('personas', new Error(String((dirRes as { error?: unknown })?.error || 'directorio-operativo-no-disponible')));
     // Fallback controlado en caché local estrictamente sanitizado (sin datos personales de terceros)
     const fallbackSanitized = getSandboxPersonas().map((p) =>
       sanitizePersonaForUser(p, options.requesterPersonaId, false)
@@ -211,9 +214,12 @@ export const getPersonas = async (options?: {
         personas.push(personaItem);
       });
 
+      clearDataAccessIssue('personas');
       guardarPersonasMemoriaYLocal(personas);
       return applyFiltersAndSort(personas);
     }
+    // Consulta correcta pero sin documentos: no es un fallo, se informa como "sin datos" en el panel
+    clearDataAccessIssue('personas');
   } catch (error: any) {
     // Si Firestore deniega la colección completa (usuario ordinario), recurrir al directorio proyectado
     const dirRes = await fetchOperationalPersonasDirectoryViaServer({
@@ -224,9 +230,11 @@ export const getPersonas = async (options?: {
       const sanitized = (dirRes.personas as Persona[]).map((p) =>
         sanitizePersonaForUser(p, options?.requesterPersonaId, options?.requesterRol === 'ADMIN')
       );
+      clearDataAccessIssue('personas');
       guardarPersonasMemoriaYLocal(sanitized);
       return applyFiltersAndSort(sanitized);
     }
+    reportDataAccessIssue('personas', error);
     console.warn('Lectura Firestore diferida (usando memoria):', error.message || error);
   }
 
