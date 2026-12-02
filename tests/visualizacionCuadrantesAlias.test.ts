@@ -60,7 +60,7 @@ import { ServicioDiaUS } from '../src/types/usTypes';
 import { maskDisplayName } from '../src/utils/nameMask';
 
 const FROZEN_FIRESTORE_RULES_SHA256 =
-  '741d37833de878da010167e080b00bb356b51f9b61ecb925d71d6169c43574eb';
+  '01e48da58e05206664417ab2faf60cdea9f210575f110ec4c6c3ef64fd18e98a';
 const FROZEN_PROTECCION_DATOS_SHA256 =
   '09868a8a1dd5f5d7274f422b2a5862e578119d8c504a7d769ba90ffd432dd666';
 

@@ -31,10 +31,19 @@ const REPO_ROOT = process.cwd();
 // firestore.rules (la suspensión de acceso es estado INDEPENDIENTE de activo; comprobación
 // en servidor y, en defensa en profundidad, también en reglas). Los cambios acotan acceso
 // de cuentas suspendidas/claims sin tocar ningún bloque operativo de matrículas (RG-05 sigue
-// fijando esos bloques). Huella nueva verificada por revisión y por FR-19 de
+// fijando esos bloques). Huella verificada por revisión y por FR-19 de
 // tests/firestoreRulesVerification.test.ts.
+//
+// ACTUALIZACIÓN 2026-12-02 (incidencia «aplicación vacía» — Opción B): la reversión del
+// Aviso v4 (commits de PR #9/#10, desplegada sin republicar reglas) dejó firestore.rules
+// exigiendo una constancia v4 que ya no era registrable desde la UI ⇒ lecturas operativas
+// denegadas para TODAS las cuentas (acceso permitido en Auth pero sin datos). La corrección
+// retira ÚNICAMENTE la exigencia de constancia v4 manteniendo suspensión, aislamiento
+// U.G./U.S., mínimo privilegio e inmutabilidad (ver docs/correccion-reglas-reversion-aviso-v4-2026-12-02.md).
+// RG-05 sigue fijando los bloques de matrículas intactos. Huella nueva verificada por
+// FR-08/FR-19 (tests/firestoreRulesVerification.test.ts) y por la suite de emulador.
 const EXPECTED_FIRESTORE_RULES_SHA256 =
-  '741d37833de878da010167e080b00bb356b51f9b61ecb925d71d6169c43574eb';
+  '01e48da58e05206664417ab2faf60cdea9f210575f110ec4c6c3ef64fd18e98a';
 const EXPECTED_AVISO_FILE_SHA256 =
   '09868a8a1dd5f5d7274f422b2a5862e578119d8c504a7d769ba90ffd432dd666';
 const EXPECTED_AVISO_TEXT_SHA256 =
