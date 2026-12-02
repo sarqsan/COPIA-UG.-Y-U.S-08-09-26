@@ -263,8 +263,13 @@ export function isCanonicalTechnicalEmailForAccount(
 }
 
 /**
- * Comprueba si el email de Firebase Auth pertenece a un dominio técnico interno
- * heredado válido para esa misma cuenta (solo lectura / compatibilidad histórica).
+ * Comprueba si el email de Firebase Auth corresponde a una identidad técnica interna
+ * distinta de la canónica EXACTA pero igualmente ligada a ESTA cuenta (solo lectura /
+ * compatibilidad histórica y de seed): formatos heredados `portal.local`/`portal.es`
+ * y variante dotted del dominio canónico (`<apellido>.<rolN>@grupo.local`, formato del
+ * semillero histórico). Siempre ligada a la propia cuenta: coincidencia por candidatos
+ * derivados de su username histórico o con el email técnico histórico almacenado
+ * (comparación exacta). Nunca reconoce correos ajenos/externos.
  */
 export function isLegacyInternalTechnicalEmailForAccount(
   firebaseEmail: string | null | undefined,
@@ -273,7 +278,7 @@ export function isLegacyInternalTechnicalEmailForAccount(
   const cleanEmail = normalizeAccountUsername(firebaseEmail);
   if (!cleanEmail || !cleanEmail.includes('@')) return false;
   const domain = cleanEmail.split('@')[1] || '';
-  if (!(LEGACY_TECHNICAL_AUTH_DOMAINS as readonly string[]).includes(domain)) {
+  if (!(INTERNAL_TECHNICAL_AUTH_DOMAINS as readonly string[]).includes(domain)) {
     return false;
   }
   const username = resolveHistoricalAccountUsername(account);
@@ -323,16 +328,11 @@ export function isExternalOrGoogleAuthSession(params: {
   );
 
   if (params.account) {
-    if (isCanonicalTechnicalEmailForAccount(email, params.account)) {
-      return false;
-    }
-    if (
-      provider === 'password' &&
-      isLegacyInternalTechnicalEmailForAccount(email, params.account)
-    ) {
-      return false;
-    }
-    return true;
+    // La clasificación de la identidad no depende de providerData ni de inferencias por
+    // dominio. Google efectivo ya se rechazó arriba; si la identidad técnica coincide con
+    // esta cuenta se considera interna, y el llamador exige por separado sign_in_provider=password
+    // antes de permitir cualquier actualización.
+    return !isInternalTechnicalEmailForAccount(email, params.account);
   }
 
   if (isCanonicalDomain) {

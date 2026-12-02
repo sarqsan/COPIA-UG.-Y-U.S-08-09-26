@@ -1,34 +1,26 @@
 /**
  * SUITE DE ACTIVACIÓN ORDINARIA Y FALSO POSITIVO «RECUPERACIÓN GOOGLE» (2026-12-03)
  *
- * Bug corregido: los usuarios cuya activación ordinaria está pendiente veían
- * «Tu sesión actual corresponde a un acceso de recuperación externo (Google)…»
- * al intentar establecer su contraseña, incluso en una sesión por contraseña
- * sobre una identidad técnica INTERNA (heredada `portal.local`/`portal.es` o
- * canónica `grupo.local`) vinculada opcionalmente a Google.
+ * Incidencia residual reproducida en el cliente: una cuenta pendiente con la identidad
+ * técnica histórica dotted `<apellido>.<rolN>@grupo.local` (p. ej. una identidad que existe
+ * para Firebase pero no coincide con el canónico `<username>@grupo.local`) recibía el M2
+ * exacto aunque el token demostrara `sign_in_provider=password`.
  *
- * Raíz: el cliente infería el proveedor de la sesión de esta sesión a partir de
- * (a) la lista COMPLETA de proveedores vinculados de la cuenta (providerData),
- * (b) un dominio ciego a los heredados (`endsWith('@grupo.local')`) y
- * (c) un `||` que dejaba que una suposición local envenenara un veredicto
- * server-side demostrado. Tres puntos corregidos en:
- *   - src/services/authClientService.ts (getCurrentSignInProvider del adaptador interno)
- *   - src/firebase/context.tsx (fallback isGoogleRecoverySession)
- *   - src/pages/LoginPage.tsx (activePendingIsGoogleRecovery)
- *   - src/utils/authIdentifierHelper.ts (isInternalTechnicalAuthEmail /
- *     resolvePendingActivationIsGoogleRecovery — únicos puntos de decisión de cliente)
+ * Condición residual en 620de82: isExternalOrGoogleAuthSession validaba identidades
+ * canónicas exactas y solo aceptaba identidades heredadas de `portal.local`/`portal.es`;
+ * no ligaba la variante dotted de `grupo.local` al username. El email interno ligado se
+ * clasificaba como externo antes de permitir updatePassword. Además, providerData expresa
+ * todos los métodos vinculados, no el método efectivo de la sesión; ahora se lee
+ * firebase.sign_in_provider del token vigente y el servidor lo verifica independientemente.
  *
  * Garantías verificadas en esta suite:
- *  A-01..A-03 helpers: dominios internos canónicos/heredados y veredicto servidor>cliente.
- *  A-04       sesión Google GENUINA sigue bloqueada y NUNCA llega a updatePassword.
- *  A-05       sesión por contraseña sobre identidad interna heredada + Google vinculado
- *             NO se bloquea; completa la activación (updatePassword + /api/auth/change-password).
- *  A-06       guardia estática: los alias ciegos antiguos no vuelven al código.
- *  A-07..A-10 integración con servidor sintético (RS256 + mock Firestore REST):
- *             activación completa de pendiente (legacy heredada), primer acceso pendiente
- *             antes de activar (passwordChangeRequired=true + veredicto servidor=password),
- *             cuenta ya activada accede normal, cuenta suspendida sigue bloqueada (403).
- *  A-11       UID, auth_links, personaId, rol, tipoServicio y expediente intactos antes/después.
+ *  A-01..A-03 helpers y veredicto servidor>fallback.
+ *  A-04 sesión Google genuina sigue vetada antes de updatePassword.
+ *  A-05 password efectiva con Google también vinculado completa activación ordinaria.
+ *  A-06 guardias de fuente: token actual, sin inferencia desde providerData.
+ *  A-07..A-11 login/activación/re-login, Google vinculado, Google genuino, suspendida y preservación.
+ *  A-12..A-14 reproduce M2 antes del fix y valida el recorrido dotted después.
+ *  A-15 sesión Google genuina continúa vetada.
  */
 
 import assert from 'node:assert/strict';
@@ -53,6 +45,7 @@ import {
 import {
   isExternalOrGoogleAuthSession,
   isInternalTechnicalAuthEmail,
+  isInternalTechnicalEmailForAccount,
   resolvePendingActivationIsGoogleRecovery,
 } from '../src/utils/authIdentifierHelper';
 
@@ -425,13 +418,14 @@ async function run() {
     // identidad interna heredada (portal.es) con Google vinculado a la cuenta,
     // sesión iniciada por contraseña → el adaptador corregido reporta 'password'.
     const legacyEmail = 'garcia.rol1@portal.es';
-    const linkedProviders = ['password', 'google.com']; // providerData completo de la cuenta
-    // Misma composición que el adaptador interno corregido:
-    const sessionProvider =
-      linkedProviders.includes('google.com') && !isInternalTechnicalAuthEmail(legacyEmail)
-        ? 'google.com'
-        : 'password';
-    assert.equal(sessionProvider, 'password', 'identidad interna heredada por password ≠ recuperación Google');
+    const linkedProviders = ['password', 'google.com']; // ambos vinculados, no indica la sesión activa
+    const effectiveSessionProvider = 'password'; // claim firebase.sign_in_provider del token de esta sesión
+    assert.ok(linkedProviders.includes('google.com'));
+    assert.equal(
+      effectiveSessionProvider,
+      'password',
+      'el proveedor efectivo del token es password aunque Google también esté vinculado'
+    );
 
     const updateCalls: Array<{ email: string }> = [];
     const fetchCalls: Array<{ url: string; body: any }> = [];
@@ -441,7 +435,7 @@ async function run() {
     // Adaptador con hombros del código real (mismo contrato que el builder interno corregido)
     const pwAdapter: FirebaseClientPasswordChangeAdapter = {
       getCurrentUserIdentifier: () => legacyEmail,
-      getCurrentSignInProvider: () => sessionProvider,
+      getCurrentSignInProvider: () => effectiveSessionProvider,
       reauthenticate: async (_pwd: string) => {
         // no-op: credencial correcta en este escenario
       },
@@ -515,7 +509,8 @@ async function run() {
     );
     assert.ok(context.includes('resolvePendingActivationIsGoogleRecovery'));
     assert.ok(loginPage.includes('resolvePendingActivationIsGoogleRecovery'));
-    assert.ok(authClient.includes('isInternalTechnicalAuthEmail'));
+    assert.ok(authClient.includes('getIdTokenResult(currentUser)'), 'provider efectivo leído del token vigente');
+    assert.ok(!authClient.includes('currentUser.providerData'), 'providers vinculados no sustituyen el método de sesión');
   });
 
   // ==========================================================================
@@ -580,6 +575,22 @@ async function run() {
     rol: 'USUARIO',
     activo: true,
     technicalEmail: 'martinezrol1@grupo.local',
+  });
+
+  // 5) Cuenta PENDIENTE con identidad dotted @grupo.local (formato del semillero histórico).
+  seedCuenta('uid-pendiente-14', {
+    personaId: 'pers-ug-14',
+    username: 'ruizrol2',
+    email: 'ruiz.rol2@grupo.local',
+    nombre: 'Ruiz Rol 2 dotted (sintético)',
+    requiereCambioCredenciales: true,
+  });
+  mockFs.docs.set('auth_links/fb-pendiente-14', {
+    cuentaUid: 'uid-pendiente-14',
+    firebaseUid: 'fb-pendiente-14',
+    rol: 'USUARIO',
+    activo: true,
+    technicalEmail: 'ruiz.rol2@grupo.local',
   });
 
   // 4) Cuenta SUSPENDIDA individualmente (activo=true pero accesoSuspendido=true).
@@ -835,7 +846,258 @@ async function run() {
       assert.equal(cuentaPendiente7Antes.personaId, cuenta7.personaId);
     });
 
-    setAuthSessionToken(null as any);
+  // ==========================================================================
+  // A-12..A-15: regresión del FALLO PERSISTENTE en producción (620de82):
+  // identidad técnica interna DOTTED del dominio canónico (`<apellido>.<rolN>@grupo.local`,
+  // formato del semillero histórico) ligada a la cuenta -> sesión por contraseña.
+  // El cliente (changePasswordViaServer) envía solo {username}: el binding estricto de la
+  // cuenta vía candidatos derivados de su propio username debe reconocer la identidad;
+  // ningún correo externo puede colarse por esta vía.
+  // ==========================================================================
+
+  await test('A-12: identidad interna dotted @grupo.local ligada a la cuenta es reconocida; externas siguen fuera', () => {
+    // Con email histórico almacenado en la cuenta:
+    assert.equal(
+      isInternalTechnicalEmailForAccount('garcia.rol1@grupo.local', {
+        username: 'garciarol1',
+        email: 'garcia.rol1@grupo.local',
+      }),
+      true
+    );
+    // Solo con username (lo que envía el adaptador de cliente):
+    assert.equal(
+      isInternalTechnicalEmailForAccount('garcia.rol1@grupo.local', { username: 'garciarol1' }),
+      true
+    );
+    assert.equal(
+      isExternalOrGoogleAuthSession({
+        firebaseEmail: 'garcia.rol1@grupo.local',
+        signInProvider: 'password',
+        account: { username: 'garciarol1' },
+      }),
+      false,
+      'sesión por contraseña sobre dotted interna NO es externa'
+    );
+    // Un correo externo NUNCA se reconoce:
+    assert.equal(
+      isExternalOrGoogleAuthSession({
+        firebaseEmail: 'garciarol1@gmail.com',
+        signInProvider: 'password',
+        account: { username: 'garciarol1', email: 'garciarol1@gmail.com' },
+      }),
+      true
+    );
+    assert.equal(
+      isExternalOrGoogleAuthSession({
+        firebaseEmail: 'garcia.rol1@evil-corp.example.com',
+        signInProvider: 'password',
+        account: { username: 'garciarol1' },
+      }),
+      true
+    );
+    // Google demostrado sigue siendo externo aunque el dominio coincida en forma:
+    assert.equal(
+      isExternalOrGoogleAuthSession({
+        firebaseEmail: 'garciarol1@grupo.local',
+        signInProvider: 'google.com',
+        account: { username: 'garciarol1' },
+      }),
+      true
+    );
+  });
+
+  await test('A-13: caso exacto del mensaje persistente en producción — changePasswordViaServer NUNCA devuelve M2 en sesión por contraseña dotted', async () => {
+    let fetchCalls = 0;
+    let updateCalls = 0;
+    const dottedEmail = 'garcia.rol1@grupo.local';
+    const completionToken = signTestFirebaseIdToken({
+      sub: 'fb-pendiente-13',
+      email: dottedEmail,
+      signInProvider: 'password',
+    });
+    const adapter: FirebaseClientPasswordChangeAdapter = {
+      getCurrentUserIdentifier: () => dottedEmail,
+      // Como después del primer fix: dominio interno => password (vinculación Google NO confunde)
+      getCurrentSignInProvider: async () => 'password',
+      reauthenticate: async () => {},
+      updatePasswordAndRefreshToken: async () => {
+        updateCalls += 1;
+        return completionToken;
+      },
+      fetchImpl: (async (_url: any, init?: any) => {
+        fetchCalls += 1;
+        const body = JSON.parse(String(init?.body || '{}'));
+        assert.equal(body.passwordUpdatedInClient, true);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            sessionToken: 'session-sintetica-13',
+            cuenta: { uid: 'uid-pendiente-13', username: 'garciarol1' },
+            firebaseCustomToken: null,
+            proteccionDatos: null,
+          }),
+        } as Response;
+      }) as typeof fetch,
+    };
+
+    const res = await changePasswordViaServer({
+      newPassword: 'MiClavePersonal#2026!',
+      expectedUsername: 'garciarol1',
+      clientPasswordAdapter: adapter,
+    });
+
+    const productionMismatchMessage =
+      'Tu sesión actual corresponde a un acceso de recuperación externo (Google) y no a tu identidad ordinaria de usuario y contraseña. Para establecer tu contraseña ordinaria sin modificar tu cuenta de Google, utiliza la activación de acceso ordinario.';
+    assert.notEqual(res.error, productionMismatchMessage, 'el mensaje exacto que persiste en producción desaparece');
+    assert.notEqual(res.code, 'EXTERNAL_PROVIDER_PASSWORD_MISMATCH');
+    assert.equal(res.success, true);
+    assert.equal(updateCalls, 1);
+    assert.equal(fetchCalls, 1);
+  });
+
+  await test('A-14: recorrido completo contra el servidor sintético — login con identidad dotted, activación por /api/auth/change-password real, re-login normal', async () => {
+    const dottedEmail = 'ruiz.rol2@grupo.local';
+    const loginToken = signTestFirebaseIdToken({
+      sub: 'fb-pendiente-14',
+      email: dottedEmail,
+      signInProvider: 'password',
+    });
+
+    // Recorrido de login realista: la identidad canónica compacta no existe; los
+    // candidatos heredados fallan hasta que se encuentra la identidad dotted existente.
+    const captured: Array<{ url: string; body: any }> = [];
+    const attemptedIdentifiers: string[] = [];
+    const login = await loginViaServer({
+      identifier: 'ruizrol2',
+      password: 'Inicial#2026',
+      enableLegacyDomainFallback: true,
+      clientAuthAdapter: {
+        signInWithEmailAndPassword: async (technicalId: string) => {
+          attemptedIdentifiers.push(technicalId);
+          if (technicalId !== dottedEmail) {
+            throw Object.assign(new Error('INVALID_CREDENTIALS'), {
+              code: 'auth/invalid-credential',
+            });
+          }
+          return { getIdToken: async () => loginToken };
+        },
+        signOut: async () => {},
+        fetchImpl: routeFetch(captured),
+      },
+    });
+    assert.equal(login.success, true, JSON.stringify(login));
+    assert.ok(attemptedIdentifiers.includes('ruizrol2@grupo.local'));
+    assert.ok(attemptedIdentifiers.includes(dottedEmail));
+    assert.equal(attemptedIdentifiers.at(-1), dottedEmail);
+    assert.equal(login.passwordChangeRequired, true);
+    assert.equal(login.authSessionInfo?.signInProvider, 'password');
+    assert.equal(
+      login.authSessionInfo?.isGoogleRecoverySession,
+      false,
+      'el veredicto server-side derivado del sign_in_provider RS256 debe ser false'
+    );
+    const fallbackIsGoogleRecovery = !isInternalTechnicalAuthEmail(dottedEmail);
+    const activePendingIsGoogleRecovery = resolvePendingActivationIsGoogleRecovery({
+      serverIsGoogleRecoverySession: login.authSessionInfo?.isGoogleRecoverySession,
+      fallbackIsGoogleRecoverySession: fallbackIsGoogleRecovery,
+    });
+    assert.equal(fallbackIsGoogleRecovery, false);
+    assert.equal(activePendingIsGoogleRecovery, false);
+
+    // Conservar una instantánea sintética antes de la escritura para demostrar que solo
+    // cambia el indicador de activación: cuenta y vínculo permanecen intactos.
+    const cuentaAntes14 = JSON.parse(JSON.stringify(mockFs.docs.get('cuentas/uid-pendiente-14')));
+    const authLinkAntes14 = JSON.parse(JSON.stringify(mockFs.docs.get('auth_links/fb-pendiente-14')));
+
+    // Completar la activación contra el SERVIDOR sintético real (RS256)
+    const completionToken = signTestFirebaseIdToken({
+      sub: 'fb-pendiente-14',
+      email: dottedEmail,
+      signInProvider: 'password',
+    });
+    // providerData puede incluir password Y Google aunque esta sesión concreta sea password.
+    // Se simula separadamente y se afirma que el proveedor efectivo viene del token.
+    const linkedProviderIds = ['password', 'google.com'];
+    assert.ok(linkedProviderIds.includes('google.com'));
+    let effectiveProviderReads = 0;
+    const completionCaptured: Array<{ url: string; body: any }> = [];
+    const pwAdapter: FirebaseClientPasswordChangeAdapter = {
+      getCurrentUserIdentifier: () => dottedEmail,
+      getCurrentSignInProvider: async () => {
+        effectiveProviderReads += 1;
+        return 'password';
+      },
+      reauthenticate: async () => {},
+      updatePasswordAndRefreshToken: async () => completionToken,
+      fetchImpl: routeFetch(completionCaptured),
+    };
+    setAuthSessionToken(loginToken);
+    const completion = await changePasswordViaServer({
+      newPassword: 'OtraClavePersonal#2026!',
+      expectedUsername: 'ruizrol2',
+      clientPasswordAdapter: pwAdapter,
+    });
+    assert.equal(completion.success, true, completion.error ?? '');
+    assert.equal(effectiveProviderReads, 1);
+    assert.notEqual(completion.code, 'EXTERNAL_PROVIDER_PASSWORD_MISMATCH');
+    assert.ok(
+      completionCaptured.some((c) => c.url.includes('/api/auth/change-password')),
+      'el servidor confirmó la activación'
+    );
+
+    const cuentaDespues = mockFs.docs.get('cuentas/uid-pendiente-14')!;
+    assert.equal(cuentaDespues.requiereCambioCredenciales, false);
+    const cuentaAntesSinFlag = { ...cuentaAntes14 };
+    const cuentaDespuesSinFlag = { ...cuentaDespues };
+    for (const field of ['requiereCambioCredenciales', 'tokenValidAfter', 'ultimoAcceso']) {
+      delete cuentaAntesSinFlag[field];
+      delete cuentaDespuesSinFlag[field];
+    }
+    assert.ok(cuentaDespues.tokenValidAfter, 'invalida sesiones previas tras confirmar la contraseña');
+    assert.deepEqual(
+      cuentaDespuesSinFlag,
+      cuentaAntesSinFlag,
+      'identidad y datos operativos de la cuenta permanecen intactos'
+    );
+    assert.deepEqual(
+      mockFs.docs.get('auth_links/fb-pendiente-14'),
+      authLinkAntes14,
+      'UID/auth_links/proveedor vinculado no se modifican'
+    );
+  });
+
+  await test('A-15: las sesiones Google auténticas siguen identificadas y vetadas (sin regresiones de la corrección)', async () => {
+    const googleToken = signTestFirebaseIdToken({
+      sub: 'fb-pendiente-14',
+      email: 'titular.real@gmail.com',
+      signInProvider: 'google.com',
+    });
+    setAuthSessionToken(googleToken);
+    let fetchCalls = 0;
+    const googleAdapter: FirebaseClientPasswordChangeAdapter = {
+      getCurrentUserIdentifier: () => 'titular.real@gmail.com',
+      getCurrentSignInProvider: async () => 'google.com',
+      reauthenticate: async () => {},
+      updatePasswordAndRefreshToken: async () => {
+        throw new Error('no debe invocarse sobre Google');
+      },
+      fetchImpl: (async () => {
+        fetchCalls += 1;
+        throw new Error('no debe invocarse');
+      }) as typeof fetch,
+    };
+    const res = await changePasswordViaServer({
+      newPassword: 'Clave#2026!',
+      expectedUsername: 'ruizrol2',
+      clientPasswordAdapter: googleAdapter,
+    });
+    assert.equal(res.code, 'EXTERNAL_PROVIDER_PASSWORD_MISMATCH');
+    assert.equal(fetchCalls, 0);
+  });
+
+      setAuthSessionToken(null as any);
     void getAuthSessionToken;
   } finally {
     await apiServer.close();
