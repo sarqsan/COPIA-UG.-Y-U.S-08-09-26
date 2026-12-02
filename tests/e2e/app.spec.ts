@@ -39,11 +39,14 @@ test.afterEach(async ({ page }, testInfo) => {
   if (testInfo.status !== 'passed' && testInfo.status !== 'skipped') {
     try {
       const html = await page.content();
+      const bodyText = await page.locator('body').innerText().catch(() => '(sin texto)');
       const dir = path.join('test-results');
       fs.mkdirSync(dir, { recursive: true });
-      const file = path.join(dir, `dump-${testInfo.testId.replace(/[^a-zA-Z0-9_-]/g, '_')}.html`);
-      fs.writeFileSync(file, html);
-      console.error(`[e2e] volcado HTML de la página en ${file} (${html.length} bytes). URL: ${page.url()}`);
+      const base = `dump-${testInfo.testId.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+      fs.writeFileSync(path.join(dir, `${base}.html`), html);
+      fs.writeFileSync(path.join(dir, `${base}.txt`), bodyText);
+      console.error(`[e2e] volcado HTML en ${base}.html (${html.length} bytes). URL: ${page.url()}`);
+      console.error('[e2e] TEXTO VISIBLE DE LA PAGINA (hasta 1500 chars):\n' + String(bodyText).slice(0, 1500));
     } catch (err: any) {
       console.error('[e2e] no se pudo capturar el volcado:', err?.message || err);
     }

@@ -118,10 +118,12 @@ jobs:
           npm run test:e2e 2>&1 | tee /tmp/e2e-test.log
           EC=${PIPESTATUS[0]}
           if [ "$EC" -ne 0 ]; then
-            for f in test-results/dump-*.html test-results/rest-*.json; do
-              if [ -f "$f" ]; then echo "===== $f ====="; head -c 6000 "$f"; echo; fi
+            DUMPS=""
+            for f in test-results/dump-*.txt test-results/dump-*.html test-results/rest-*.json; do
+              if [ -f "$f" ]; then DUMPS="${DUMPS} ===== ${f} ===== $(cat "$f" | tr '\n' '~' | head -c 3500 | sed 's/%/%25/g')"; fi
             done
-            FAIL_LINES=$(grep -E '\[e2e\]|\[browser-console\]|\[pageerror\]|\[requestfailed\]|\[rest\]|Error|expect|✘|failed' /tmp/e2e-test.log | tail -n 40 | tr '\n' ' | ' | sed 's/%/%25/g')
+            if [ -n "$DUMPS" ]; then echo "::error title=E2E Dumps::${DUMPS}"; fi
+            FAIL_LINES=$(grep -E '\[e2e\] TEXTO|\[e2e\] volcado|\[e2e\] FALL|\[browser-console\]|\[pageerror\]|\[requestfailed\]|\[rest\]|Error|expect|✘|failed' /tmp/e2e-test.log | tail -n 45 | tr '\n' ' | ' | sed 's/%/%25/g')
             if [ -z "$FAIL_LINES" ]; then
               FAIL_LINES=$(tail -n 30 /tmp/e2e-test.log | tr '\n' ' | ' | sed 's/%/%25/g')
             fi
