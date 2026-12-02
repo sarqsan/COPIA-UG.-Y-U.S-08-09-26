@@ -33,6 +33,14 @@ test.beforeEach(async ({ page }) => {
   page.on('requestfailed', (req) =>
     console.error('[requestfailed]', req.url(), String(req.failure()?.errorText || ''))
   );
+  page.on('response', (res) => {
+    const url = res.url();
+    const status = res.status();
+    const isFirestore = url.includes('127.0.0.1:8080') || url.includes('google.firestore');
+    if (status >= 400 || isFirestore) {
+      console.error('[http]', status, res.request().method(), url.slice(0, 220));
+    }
+  });
 });
 
 test.afterEach(async ({ page }, testInfo) => {
