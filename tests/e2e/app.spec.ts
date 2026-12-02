@@ -23,6 +23,33 @@ const EMULATOR_REST = `http://127.0.0.1:8080/v1/projects/${PROJECT_ID}/databases
 
 const FAKE_MOCK_NAMES = ['Administrador 1', 'Administrador 2', 'admin1', 'admin2'];
 
+test.beforeEach(async ({ page }) => {
+  page.on('console', (msg) => {
+    if (msg.type() === 'error' || msg.type() === 'warning') {
+      console.error('[browser-console]', msg.type(), String(msg.text()).slice(0, 500));
+    }
+  });
+  page.on('pageerror', (err) => console.error('[pageerror]', String(err?.message || err).slice(0, 500)));
+  page.on('requestfailed', (req) =>
+    console.error('[requestfailed]', req.url(), String(req.failure()?.errorText || ''))
+  );
+});
+
+test.afterEach(async ({ page }, testInfo) => {
+  if (testInfo.status !== 'passed' && testInfo.status !== 'skipped') {
+    try {
+      const html = await page.content();
+      const dir = path.join('test-results');
+      fs.mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, `dump-${testInfo.testId.replace(/[^a-zA-Z0-9_-]/g, '_')}.html`);
+      fs.writeFileSync(file, html);
+      console.error(`[e2e] volcado HTML de la página en ${file} (${html.length} bytes). URL: ${page.url()}`);
+    } catch (err: any) {
+      console.error('[e2e] no se pudo capturar el volcado:', err?.message || err);
+    }
+  }
+});
+
 /**
  * Redirección del proveedor de identidad (stub local): ninguna llamada llega a Google.
  * El catch-all se registra PRIMERO (las rutas específicas, registradas después, ganan).
@@ -227,8 +254,10 @@ test.describe('E2E sintético (emulador) — incidencia acceso U.G./U.S.', () =>
     const susToken = TOKENS['e2esus1'].idToken;
 
     const countDocs = async (res) => {
-      const body = await res.json();
-      return Array.isArray(body) ? body.filter((e) => e.document).length : -1;
+      const body = await res.json().catch((e) => ({ parseError: String(e?.message || e) }));
+      const n = Array.isArray(body) ? body.filter((e) => e.document).length : -1;
+      if (n < 0) console.error('[rest] respuesta inesperada (no array):', JSON.stringify(body)?.slice(0, 600));
+      return n;
     };
 
     // ADMIN: lista cuentas (6 sintéticas) — 200
@@ -254,8 +283,10 @@ test.describe('E2E sintético (emulador) — incidencia acceso U.G./U.S.', () =>
 
     // Directorio operativo: U.G. ve 3 entradas U.G.; U.S. ve 2 entradas U.S.; cruces denegados
     const ugDirUG = await runQuery(ugToken, 'directorio_operativo', 'tipoServicio', 'GUARDIA');
+    const ugDirUGBody = await ugDirUG.text();
+    console.error('[rest] ugDirUG status', ugDirUG.status(), 'body', ugDirUGBody.slice(0, 900));
     expect(ugDirUG.status()).toBe(200);
-    expect(await countDocs(ugDirUG)).toBe(3);
+    expect((Array.isArray(JSON.parse(ugDirUGBody)) ? JSON.parse(ugDirUGBody) : []).filter((e) => e.document).length).toBe(3);
 
     const ugDirUS = await runQuery(ugToken, 'directorio_operativo', 'tipoServicio', 'US');
     expect(ugDirUS.status()).toBe(403);

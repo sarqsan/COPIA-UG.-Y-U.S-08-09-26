@@ -297,6 +297,12 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
   // 1. CABECERAS HTTP DE PROTECCIÓN (HELMET) Y CORS ESTRICTO
   // =========================================================================
   const allowFramePreview = process.env.ALLOW_PREVIEW_IFRAME === 'true';
+  // Orígenes adicionales SOLO para el servidor desechable de pruebas E2E (emulador local).
+  // Producción nunca define esta variable; si se define por error, solo abre 127.0.0.1/localhost.
+  const localEmulatorOrigins = (process.env.E2E_FIREBASE_EMULATORS_CSP || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(s));
   app.use(
     helmet({
       contentSecurityPolicy: IS_PRODUCTION
@@ -313,6 +319,8 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
                 'https://*.firebaseapp.com',
                 'https://identitytoolkit.googleapis.com',
                 'https://securetoken.googleapis.com',
+                ...localEmulatorOrigins,
+                ...(localEmulatorOrigins.length ? ['ws://127.0.0.1:8080', 'ws://localhost:8080'] : []),
               ],
               frameSrc: ["'self'", 'https://*.firebaseapp.com', 'https://accounts.google.com'],
               objectSrc: ["'none'"],

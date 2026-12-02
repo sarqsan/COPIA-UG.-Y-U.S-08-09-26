@@ -83,6 +83,8 @@ const serverEnv = {
   GCLOUD_PROJECT: E2E_PROJECT_ID,
   E2E_PUBLIC_KEY_PATH: publicKeyPath,
   E2E_ARTIFACT_DIR: artifactDir,
+  // Solo el servidor desechable de pruebas abre la CSP a los orígenes del emulador local:
+  E2E_FIREBASE_EMULATORS_CSP: 'http://127.0.0.1:8080,http://127.0.0.1:9099',
   // Sin credenciales de Google en ningún momento:
   GOOGLE_APPLICATION_CREDENTIALS: '',
   FIREBASE_SERVICE_ACCOUNT_JSON: '',

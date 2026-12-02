@@ -12,6 +12,7 @@
  */
 import fs from 'fs';
 import path from 'path';
+import express from 'express';
 import { createServerApp } from '../../server';
 import { createZeroIamServerStore } from '../../server/zeroIamServerStore';
 import { E2E_PROJECT_ID, E2E_FIRESTORE_DATABASE, E2E_KEY_ID } from './accounts.mjs';
@@ -39,20 +40,30 @@ const store = createZeroIamServerStore({
   idTokenVerifyOptions,
 });
 
+const distDir = path.resolve(process.cwd(), 'dist');
+if (!fs.existsSync(path.join(distDir, 'index.html'))) {
+  console.error(`[e2e-server] dist/index.html no existe en ${distDir}. Ejecuta npm run build antes.`);
+  process.exit(2);
+}
+
 createServerApp({
   store,
   zeroIamVerifyOptions: idTokenVerifyOptions,
   disableRateLimit: true,
+  // No usamos el servicio de estáticos interno: bajo tsx, sus heurísticas de ruta
+  // tomarían la raíz del repositorio por dist/ y la página quedaría en blanco.
+  enableFrontendMiddleware: false,
 })
   .then((created) => {
     const app = created.app;
-    const distDir = path.resolve(process.cwd(), 'dist');
-    if (!fs.existsSync(path.join(distDir, 'index.html'))) {
-      console.error(`[e2e-server] dist/index.html no existe en ${distDir}. Ejecuta npm run build antes.`);
-      process.exit(2);
-    }
+    app.use(express.static(distDir, { maxAge: '1h', index: false }));
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/api/')) return next();
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
     app.listen(PORT, '0.0.0.0', () => {
       console.log(`[e2e-server] Escuchando en http://0.0.0.0:${PORT} (emulador Firestore en ${emulatorHost})`);
+      console.log(`[e2e-server] Estáticos servidos desde ${distDir}`);
     });
   })
   .catch((err) => {
