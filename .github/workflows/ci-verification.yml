@@ -123,10 +123,9 @@ jobs:
               if [ -f "$f" ]; then DUMPS="${DUMPS} ===== ${f} ===== $(cat "$f" | tr '\n' '~' | head -c 3500 | sed 's/%/%25/g')"; fi
             done
             if [ -n "$DUMPS" ]; then echo "::error title=E2E Dumps::${DUMPS}"; fi
-            FAIL_LINES=$(grep -E '\[e2e\] TEXTO|\[e2e\] volcado|\[e2e\] FALL|\[browser-console\]|\[pageerror\]|\[requestfailed\]|\[rest\]|Error|expect|✘|failed' /tmp/e2e-test.log | tail -n 45 | tr '\n' ' | ' | sed 's/%/%25/g')
-            if [ -z "$FAIL_LINES" ]; then
-              FAIL_LINES=$(tail -n 30 /tmp/e2e-test.log | tr '\n' ' | ' | sed 's/%/%25/g')
-            fi
+            DIAG=$(grep -E '\[browser-console\]|\[pageerror\]|\[requestfailed\]|\[rest\]|\[e2e\] (TEXTO|volcado|FALL)' /tmp/e2e-test.log | head -n 60 | tr '\n' ' | ' | head -c 7000 | sed 's/%/%25/g')
+            echo "::error title=E2E Diagnostico::${DIAG}"
+            FAIL_LINES=$(grep -E '✘|failed|Error' /tmp/e2e-test.log | tail -n 12 | tr '\n' ' | ' | sed 's/%/%25/g')
             echo "::error title=E2E Emulator Failure::${FAIL_LINES}"
             exit "$EC"
           fi
