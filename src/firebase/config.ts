@@ -462,10 +462,16 @@ const rawFirestoreDb =
 if (USE_FIREBASE_EMULATORS_FOR_E2E) {
   try {
     if (!(rawFirestoreDb as any)._initialized && !(rawFirestoreDb as any)._firestoreClient) {
+      // El SDK compone `${host}:${port}` internamente: el host NO debe llevar puerto embebido
+      // (un "127.0.0.1:8080" produciría "127.0.0.1:8080:8080" y dejaría el cliente sin conexión).
+      const { host, port } = parseEmulatorHostPort(
+        readEnvVar('VITE_FIRESTORE_EMULATOR_HOST') || '127.0.0.1:8080'
+      );
+      const explicitPort = Number((readEnvVar('VITE_FIRESTORE_EMULATOR_PORT') || '').trim());
       connectFirestoreEmulator(
         rawFirestoreDb,
-        readEnvVar('VITE_FIRESTORE_EMULATOR_HOST') || '127.0.0.1:8080',
-        Number((readEnvVar('VITE_FIRESTORE_EMULATOR_PORT') || '8080').trim()) || 8080
+        host,
+        Number.isFinite(explicitPort) && explicitPort > 0 ? explicitPort : port
       );
     }
   } catch {
