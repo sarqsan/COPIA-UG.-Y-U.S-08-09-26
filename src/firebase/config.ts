@@ -1,5 +1,5 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
+import { getAuth, connectAuthEmulator } from 'firebase/auth';
 import {
   getFirestore,
   connectFirestoreEmulator,
@@ -443,10 +443,52 @@ export const IS_PRODUCTION_ENVIRONMENT = FIREBASE_RUNTIME_ENV.isProduction;
 export const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 
+// Camino EXCLUSIVO de pruebas E2E contra el Emulador Oficial de Firestore sobre 127.0.0.1.
+// Solo se activa con VITE_USE_FIREBASE_EMULATORS=true (definido en la compilación de CI para E2E);
+// en cualquier otro build (producción real incluida) este bloque no cambia nada:
+// la app compilada sin esa variable sigue apuntando al proyecto/base nombrada reales.
+// El emulador solo sirve la base (default) del proyecto ficticio de pruebas; nunca
+// existe una ruta comprometida hacia Google desde este modo.
+const USE_FIREBASE_EMULATORS_FOR_E2E =
+  (readEnvVar('VITE_USE_FIREBASE_EMULATORS') || '').toLowerCase() === 'true';
+
 // Use custom firestore databaseId if specified in the config, falling back to PRODUCTION_DATABASE_ID
-const dbId = (firebaseConfigJson as any).firestoreDatabaseId || PRODUCTION_DATABASE_ID;
+const dbId = USE_FIREBASE_EMULATORS_FOR_E2E
+  ? '(default)'
+  : (firebaseConfigJson as any).firestoreDatabaseId || PRODUCTION_DATABASE_ID;
 const rawFirestoreDb =
   dbId && dbId !== '(default)' ? getFirestore(app, dbId) : getFirestore(app);
+
+if (USE_FIREBASE_EMULATORS_FOR_E2E) {
+  try {
+    if (!(rawFirestoreDb as any)._initialized && !(rawFirestoreDb as any)._firestoreClient) {
+      // El SDK compone `${host}:${port}` internamente: el host NO debe llevar puerto embebido
+      // (un "127.0.0.1:8080" produciría "127.0.0.1:8080:8080" y dejaría el cliente sin conexión).
+      const { host, port } = parseEmulatorHostPort(
+        readEnvVar('VITE_FIRESTORE_EMULATOR_HOST') || '127.0.0.1:8080'
+      );
+      const explicitPort = Number((readEnvVar('VITE_FIRESTORE_EMULATOR_PORT') || '').trim());
+      connectFirestoreEmulator(
+        rawFirestoreDb,
+        host,
+        Number.isFinite(explicitPort) && explicitPort > 0 ? explicitPort : port
+      );
+    }
+  } catch {
+    // Si ya estaba inicializado, la conexión al emulador no puede repetirse.
+  }
+  // Auth contra el emulador: cualquier llamada no simulada muere en 127.0.0.1:9099 (cerrada),
+  // nunca alcanza identitytoolkit.googleapis.com ni securetoken.googleapis.com reales.
+  try {
+    connectAuthEmulator(
+      auth,
+      `http://${(readEnvVar('VITE_AUTH_EMULATOR_HOST') || '127.0.0.1:9099').trim()}`,
+      { disableWarnings: true }
+    );
+  } catch {
+    // Si ya estaba inicializado, no puede reconectarse; las rutas de pruebas abortan hosts externos.
+  }
+}
 
 // En Node/tsx exclusivamente (envType === 'NODE_TSX_TEST'), redirigimos al endpoint local aislado
 // antes de que Firestore inicie cualquier conexión con firestore.googleapis.com.
@@ -475,7 +517,9 @@ if (
 }
 
 // Si NO estamos en PRODUCCIÓN VERCEL verificada, activamos el bloqueo estricto de escrituras.
-if (FIREBASE_RUNTIME_ENV.blockWrites) {
+// Excepción explícita y única: el Emulador Oficial de pruebas E2E (USE_FIREBASE_EMULATORS_FOR_E2E),
+// donde las escrituras son sintéticas y nunca llegan a producción.
+if (FIREBASE_RUNTIME_ENV.blockWrites && !USE_FIREBASE_EMULATORS_FOR_E2E) {
   installFirestoreWriteShield(rawFirestoreDb);
 }
 

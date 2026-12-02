@@ -1,7 +1,8 @@
 /**
  * VERIFICACIÓN ESTRUCTURAL Y DE CONTRATO DE firestore.rules (NC-02, NC-03, NC-04 y BLOQUE 4)
  * Valida la gramática, balance de bloques, default-deny, alineación de campos con el cliente
- * y aplicación de hasAcceptedCurrentDataProtection() sobre todas las colecciones operativas.
+ * y control exacto del gate del Aviso de Protección de Datos (retirado de las colecciones operativas
+ * en la corrección de la reversión temporal del 2026-12-02; conservado solo en su colección e historial).
  *
  * NOTA: La validación de ejecución dinámica en emulador Java oficial se encuentra en
  * tests/firestore.rules.emulator.test.mjs (requiere Java + Firebase CLI en entorno externo/CI).
@@ -166,16 +167,20 @@ test('FR-07 NC-04: notificaciones restringe esParaTodos a ADMIN, aísla por unid
   assert.ok(createHelper.includes("reqData.linkTab != 'chat'"));
 });
 
-test('FR-08 Bloque 4: hasAcceptedCurrentDataProtection() + /aceptaciones_proteccion_datos/{uid} + colecciones servidor', () => {
+test('FR-08 Bloque 4 (reversión, 2026-12-02): isActiveUser() SIN exigencia de Aviso v4 + /aceptaciones_proteccion_datos/{uid} intacta', () => {
   assert.ok(rules.includes('function currentDataProtectionVersion()'));
-  assert.ok(rules.includes("return '2026-11-27-v4';"));
-  assert.ok(rules.includes('function hasAcceptedCurrentDataProtection()'));
+  assert.ok(rules.includes("return '2026-11-27-v4';"), 'La versión v4 sigue fijada para validar la propia colección de constancias');
   assert.ok(rules.includes('function isActiveUser()'));
+  // Reversión temporal: el gate de constancia v4 queda RETIRADO de las operaciones operativas.
+  assert.ok(!rules.includes('isDpAcceptedForUid'), 'isDpAcceptedForUid() no debe existir tras la reversión (rompería el acceso)');
+  assert.ok(!rules.includes('hasAcceptedCurrentDataProtection'), 'hasAcceptedCurrentDataProtection() no debe existir tras la reversión');
   const isActiveBlock = extractMatchBlock(rules, 'function isActiveUser()');
-  assert.ok(
-    isActiveBlock.includes('hasAcceptedCurrentDataProtection()'),
-    'isActiveUser() debe exigir hasAcceptedCurrentDataProtection()'
-  );
+  assert.ok(!isActiveBlock.includes('Aviso'), 'isActiveUser() no debe exigir aceptación del Aviso');
+  assert.ok(isActiveBlock.includes('isCuentaActiveByUid(uid)'), 'isActiveUser() debe exigir cuenta activa');
+  assert.ok(isActiveBlock.includes('request.auth') || rules.includes("('activo' in request.auth.token"));
+  const isAdminBlock = extractMatchBlock(rules, 'function isAdmin()');
+  assert.ok(!isAdminBlock.includes('isDpAcceptedForUid'), 'isAdmin() no debe depender de la constancia v4');
+  assert.ok(isAdminBlock.includes('cuentaIsActive(get(p).data)'), 'isAdmin() debe exigir cuenta ADMIN activa');
   const dpBlock = extractMatchBlock(rules, 'match /aceptaciones_proteccion_datos/{uid}');
   assert.ok(
     dpBlock.includes('hasValidDataProtectionAcceptancePayload(uid)'),

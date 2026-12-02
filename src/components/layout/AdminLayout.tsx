@@ -55,6 +55,7 @@ import {
   Tag,
 } from 'lucide-react';
 import { RevisionAliasAdminPanel } from '../admin/RevisionAliasAdminPanel';
+import { DataAccessIssueBanner } from './DataAccessIssueBanner';
 
 // Pages
 import { AdminDashboardPage } from '../../pages/AdminDashboardPage';
@@ -458,6 +459,7 @@ export const AdminLayout: React.FC = () => {
         {/* Dynamic Body Content */}
         <main className="flex-1 overflow-y-auto p-4 pb-24 sm:p-6 lg:p-8 md:pb-8">
           <div className="mx-auto max-w-6xl space-y-4">
+            {!loading && <DataAccessIssueBanner empty={personas.length === 0} />}
             {/* SELECTOR DE GRUPO OPERATIVO (Administración) */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs">
               <div className="flex items-center gap-3">

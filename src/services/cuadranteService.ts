@@ -33,6 +33,7 @@ import {
   ajustarCuadranteUSHorasYPresentes,
 } from './cuadranteUSGeneratorService';
 import { generateInitialMockPersonas } from './seedService';
+import { reportDataAccessIssue, clearDataAccessIssue } from './dataAccessDiagnostics';
 import { getPersonas } from './personasService';
 import { asegurarCuentasParaPersonas } from './cuentasService';
 import { sincronizarIndicesZeroIamAdmin } from './authClientService';
@@ -216,6 +217,9 @@ export const getCuadrantes = async (options?: { tipoServicio?: TipoServicio }): 
       });
     }
 
+    // Consulta ejecutada con éxito (con o sin documentos): el panel puede diferenciar "sin datos" de "fallo"
+    clearDataAccessIssue('cuadrantes');
+
     const todosCuadrantes = Array.from(byId.values());
     
     if (todosCuadrantes.length > 0) {
@@ -263,6 +267,7 @@ export const getCuadrantes = async (options?: { tipoServicio?: TipoServicio }): 
 
     return [];
   } catch (err: any) {
+    reportDataAccessIssue('cuadrantes', err);
     console.warn('Lectura Firestore de cuadrantes diferida (usando memoria):', err.message || err);
   }
 

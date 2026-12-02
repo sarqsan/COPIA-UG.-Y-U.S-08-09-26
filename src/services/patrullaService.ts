@@ -24,6 +24,7 @@ import {
   CandidatoPatrulla,
 } from '../types/patrullaTypes';
 import { crearNotificacion } from './notificacionesService';
+import { reportDataAccessIssue, clearDataAccessIssue } from './dataAccessDiagnostics';
 import { getDiaSemanaUTC, generarRangoFechasPuras } from '../utils/dateUtils';
 import { esDiaEspecial } from './diasEspecialesService';
 import { obtenerPersonalEnServicioOImaginaria } from './cuadranteService';
@@ -494,6 +495,7 @@ export const getPatrullas = async (filtro?: {
         items.push(data);
       }
     });
+    clearDataAccessIssue('patrullas');
     if (
       items.length > 0 ||
       (!snap.metadata.fromCache && FIREBASE_RUNTIME_ENV.envType !== 'NODE_TSX_TEST')
@@ -502,6 +504,7 @@ export const getPatrullas = async (filtro?: {
       saveLocalStorage();
     }
   } catch (err) {
+    reportDataAccessIssue('patrullas', err);
     console.warn('Error al cargar patrullas desde Firestore, usando caché local:', err);
   }
 

@@ -891,12 +891,14 @@ async function run() {
         .createHash('sha256')
         .update(fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules')))
         .digest('hex');
-      // 2026-12-01: baseline rotada deliberadamente (orden «integración restauración +
-      // control individual de acceso»): firestore.rules ahora bloquea también a cuentas
-      // SUSPENDIDAS (defensa en profundidad; el bloqueo duro es server-side vía ACCOUNT_SUSPENDED).
+      // 2026-12-02: baseline rotada deliberadamente (Opción B, incidencia «aplicación vacía»):
+      // la reversión del Aviso v4 dejó firestore.rules exigiendo una constancia que ya no era
+      // registrable; la corrección retira ÚNICAMENTE esa exigencia (suspensión, aislamiento
+      // U.G./U.S., bloqueo de matrículas y demás controles INTACTOS — ver
+      // docs/correccion-reglas-reversion-aviso-v4-2026-12-02.md y RG-05).
       assert.equal(
         rulesSha,
-        '741d37833de878da010167e080b00bb356b51f9b61ecb925d71d6169c43574eb',
+        '01e48da58e05206664417ab2faf60cdea9f210575f110ec4c6c3ef64fd18e98a',
         'firestore.rules no debe haber sido modificado'
       );
 

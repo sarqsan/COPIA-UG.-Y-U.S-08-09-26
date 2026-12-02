@@ -23,6 +23,7 @@ import {
   TipoServicio,
 } from '../types';
 import { registrarAuditLog } from './auditService';
+import { reportDataAccessIssue, clearDataAccessIssue } from './dataAccessDiagnostics';
 import { crearNotificacion } from './notificacionesService';
 import { getServiciosByCuadranteId, aplicarCambioServiciosAutorizado, getCuadrantes } from './cuadranteService';
 import { getPersonas } from './personasService';
@@ -2015,6 +2016,8 @@ export const getSolicitudesCambio = async (
       });
     }
 
+    clearDataAccessIssue('solicitudes_cambio');
+
     const firestoreItems: SolicitudCambio[] = Array.from(byId.values());
     
     const mergedMap = new Map<string, SolicitudCambio>();
@@ -2044,6 +2047,7 @@ export const getSolicitudesCambio = async (
     );
     saveLocalCache(false);
   } catch (err: any) {
+    reportDataAccessIssue('solicitudes_cambio', err);
     console.warn('Lectura de solicitudes de Firestore diferida:', err.message || err);
   }
 

@@ -8,7 +8,8 @@
  * Verifica en tiempo de ejecución real contra el motor oficial de Firestore Rules:
  * - Compilación real de firestore.rules (sin errores de sintaxis como `allow read, create`)
  * - Bloqueo total anónimo (default-deny)
- * - Bloqueo de usuarios autenticados sin constancia vigente en /aceptaciones_proteccion_datos/{uid}
+ * - REVERSIÓN TEMPORAL (2026-12-02): acceso operativo SIN exigir constancia v4 con cuenta activa
+ *   (pasada la reversión, la constancia ya no era registrable y las lecturas directas quedaban denegadas)
  * - Aislamiento U.G. vs U.S. en cuadrantes, notificaciones, matrículas y patrullas
  * - Cierre definitivo de mensajes_chat y subcolecciones (matriz 4 perfiles x 6 operaciones)
  * - Bloqueo de creación cliente de notificaciones heredadas de chat manteniendo operativas activas
@@ -103,7 +104,7 @@ async function main() {
         activo: true,
       });
 
-      // Registrar aceptación vigente para admin-1, ug-1 y us-1 (pero NO para ug-sin-aviso)
+      // Constancia v4 registrada para admin-1, ug-1 y us-1 (pero NO para ug-sin-aviso): debe dejar de ser un requisito de acceso
       for (const uid of ['admin-1', 'ug-1', 'us-1']) {
         await db.doc(`aceptaciones_proteccion_datos/${uid}`).set({
           uid,
@@ -313,9 +314,16 @@ async function main() {
     await assertFails(anonDb.doc('cuadrantes/cuad-ug').get());
     await assertFails(anonDb.doc('cuentas/ug-1').get());
 
-    // 2. Bloque 4: usuario sin aceptación bloqueado en colecciones operativas, pero puede leer su propia constancia
-    section('2. no-dp');
-    await assertFails(ugNoDpDb.doc('cuadrantes/cuad-ug').get());
+    // 2. REVERSIÓN (2026-12-02): usuario SIN constancia v4 pero con cuenta activa PUEDE operar;
+    //    siguen vigentes: aislamiento por unidad, no acceso a cuentas ajenas, constancia propia legible y
+    //    esquema v4 estricto en /aceptaciones_proteccion_datos.
+    section('2. no-dp-reversion');
+    await assertSucceeds(ugNoDpDb.doc('cuadrantes/cuad-ug').get());
+    await assertFails(ugNoDpDb.doc('cuadrantes/cuad-us').get());
+    await assertSucceeds(ugNoDpDb.doc('cuentas/ug-sin-aviso').get());
+    await assertFails(ugNoDpDb.doc('cuentas/ug-1').get());
+    await assertSucceeds(ugNoDpDb.doc('patrullas/pat-1').get());
+    await assertSucceeds(ugNoDpDb.collection('solicitudes_cambio').where('tipoServicio', '==', 'GUARDIA').get());
     await assertSucceeds(ugNoDpDb.doc('aceptaciones_proteccion_datos/ug-sin-aviso').get());
     await assertFails(
       ugNoDpDb.doc('aceptaciones_proteccion_datos/ug-sin-aviso').set({
@@ -331,6 +339,19 @@ async function main() {
     await assertFails(ugDb.doc('cuadrantes/cuad-us').get());
     await assertSucceeds(usDb.doc('cuadrantes/cuad-us').get());
     await assertFails(usDb.doc('cuadrantes/cuad-ug').get());
+    // 3.1 Queries reales de la app: cuadrantes/servicios/patrullas/solicitudes con predicado de unidad
+    await assertSucceeds(ugDb.collection('cuadrantes').where('tipoServicio', '==', 'GUARDIA').get());
+    await assertFails(ugDb.collection('cuadrantes').where('tipoServicio', '==', 'US').get());
+    await assertFails(ugDb.collection('cuadrantes').get()); // sin predicado de unidad -> denegado
+    await assertSucceeds(usDb.collection('cuadrantes').where('tipoServicio', '==', 'US').get());
+    await assertFails(usDb.collection('cuadrantes').where('tipoServicio', '==', 'GUARDIA').get());
+    await assertSucceeds(ugDb.collection('cuadrantes/cuad-ug/servicios').get());
+    await assertFails(ugDb.collection('cuadrantes/cuad-us/servicios').get());
+    await assertSucceeds(ugDb.collection('patrullas').get());
+    await assertFails(usDb.collection('patrullas').get());
+    await assertSucceeds(ugDb.collection('solicitudes_cambio').where('tipoServicio', '==', 'GUARDIA').get());
+    await assertFails(ugDb.collection('solicitudes_cambio').where('tipoServicio', '==', 'US').get());
+    await assertFails(usDb.collection('solicitudes_cambio').where('tipoServicio', '==', 'GUARDIA').get());
 
     // 4. Matrículas lectura/escritura directa solo ADMIN (U.S. y U.G. bloqueados en Firestore; U.S. usa API /api/matriculas/comprobar); Patrullas solo U.G. y ADMIN
     section('4. matriculas-patrullas');
@@ -869,8 +890,8 @@ async function main() {
     const legacyLinkedDb = testEnv.authenticatedContext('fb-uid-legacy-99').firestore();
     await assertSucceeds(legacyLinkedDb.doc('auth_links/fb-uid-legacy-99').get());
     await assertSucceeds(legacyLinkedDb.doc('cuentas/legacy-us-99').get());
-    // Sin aceptar Aviso v4 todavía, cuadrantes sigue bloqueado
-    await assertFails(legacyLinkedDb.doc('cuadrantes/cuad-us').get());
+    // REVERSIÓN (2026-12-02): el usuario heredado ya NO necesita registrar v4 para operar
+    await assertSucceeds(legacyLinkedDb.doc('cuadrantes/cuad-us').get());
 
     // Aceptación Aviso v4 con SHA-256 erróneo -> DENEGADA; con SHA-256 v4 válido -> PERMITIDA; update/delete -> DENEGADA
     await assertFails(
@@ -898,11 +919,16 @@ async function main() {
     );
     await assertFails(legacyLinkedDb.doc('aceptaciones_proteccion_datos/legacy-us-99').delete());
 
-    // Tras aceptar Aviso v4, el usuario heredado vinculado accede a su ficha y cuadrantes U.S., pero NO a U.G. ni terceros
+    // El usuario heredado accede a su ficha y cuadrantes U.S. (con o sin constancia), pero NO a U.G. ni a terceros
+    // (la constancia v4 solo se valida estrictamente al escribirse, no como requisito de acceso)
     await assertSucceeds(legacyLinkedDb.doc('personas/pers-us-legacy-99').get());
     await assertSucceeds(legacyLinkedDb.doc('cuadrantes/cuad-us').get());
     await assertFails(legacyLinkedDb.doc('cuadrantes/cuad-ug').get());
     await assertFails(legacyLinkedDb.doc('personas/pers-us-1').get());
+
+    // 13.2.0 ADMIN lista cuentas de su ámbito; usuario ordinario NO
+    await assertSucceeds(adminDb.collection('cuentas').get());
+    await assertFails(ugDb.collection('cuentas').get());
 
     // 13.2 Anti-escalada en /cuentas/{uid}: nunca auto-asignar ADMIN, personaId o activo; ciclo de vida monotónico
     await assertFails(ugDb.doc('cuentas/ug-1').update({ rol: 'ADMIN' }));
@@ -1014,7 +1040,7 @@ async function main() {
 
     // 13.7 VERIFICACIÓN INTEGRAL AMBAS UNIDADES (U.G. + U.S.) CON CUENTAS HEREDADAS (/auth_links)
     //      Verifica <= 10 llamadas Firestore en TODAS las colecciones operativas de U.G. y U.S.,
-    //      onboarding pre-Aviso v4 (cambio credenciales + decisión/propuesta alias + upgrade v3->v4)
+    //      onboarding (cambio credenciales + decisión/propuesta alias + upgrade opcional v3->v4) con acceso ya restaurado,
     //      y aislamiento estricto bilateral U.G. <-> U.S.
     section('13.7 ug-us-full-legacy-and-onboarding');
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
@@ -1127,10 +1153,10 @@ async function main() {
 
     const legacyUgDb = testEnv.authenticatedContext('fb-uid-legacy-ug-88').firestore();
 
-    // Onboarding pre-Aviso v4 (cuenta heredada U.G. con versión histórica v3):
-    // 1) Bloqueo operativo antes de aceptar v4
-    await assertFails(legacyUgDb.doc('cuadrantes/cuad-ug').get());
-    await assertFails(legacyUgDb.doc('patrullas/pat-ug-88').get());
+    // Onboarding (cuenta heredada U.G. con constancia histórica v3; REVERSIÓN 2026-12-02):
+    // 1) Acceso operativo restaurado SIN exigir v4 (suspensión y aislamiento intactos)
+    await assertSucceeds(legacyUgDb.doc('cuadrantes/cuad-ug').get());
+    await assertSucceeds(legacyUgDb.doc('patrullas/pat-ug-88').get());
     // 2) Cambio obligatorio de contraseña (primer acceso pre-Aviso v4) permitido sin tocar campos personales
     await assertSucceeds(
       legacyUgDb.doc('cuentas/legacy-ug-88').update({
@@ -1139,7 +1165,7 @@ async function main() {
       })
     );
     await assertFails(legacyUgDb.doc('cuentas/legacy-ug-88').update({ rol: 'ADMIN' }));
-    // 3) Decisión y propuesta de alias durante AvisoProteccionDatosModal (antes de aceptar v4)
+    // 3) Decisión y propuesta de alias durante AvisoProteccionDatosModal (constancia v4 aún en v3)
     await assertSucceeds(
       legacyUgDb.doc('propuestas_alias/prop-ug-legacy-88').set({
         id: 'prop-ug-legacy-88',
@@ -1357,8 +1383,8 @@ async function main() {
     const adminLegacyBootDb = testEnv.authenticatedContext('fb-admin-legacy-boot').firestore();
     await assertSucceeds(adminLegacyBootDb.doc('auth_links/fb-admin-legacy-boot').get());
     await assertSucceeds(adminLegacyBootDb.doc('cuentas/admin-legacy-boot').get());
-    // Antes de aceptar Aviso v4, no puede escribir colecciones operativas ni respaldos
-    await assertFails(adminLegacyBootDb.doc('directorio_operativo/pers-boot-1').set({
+    // REVERSIÓN (2026-12-02): el ADMIN heredado puede operar SIN constancia v4
+    await assertSucceeds(adminLegacyBootDb.doc('directorio_operativo/pers-boot-1').set({
       id: 'pers-boot-1',
       tipoServicio: 'US',
       activo: true,
@@ -1386,10 +1412,10 @@ async function main() {
           fechaHoraAceptacion: '2026-11-28T00:00:00.000Z',
         })
     );
-    // Tras Aviso v4, el ADMIN heredado puede normalizar documentos y gestionar respaldos/índices
+    // Tras aceptar (opcionalmente) la constancia v4, el ADMIN heredado sigue pudiendo normalizar documentos e índices
     await assertSucceeds(
-      adminLegacyBootDb.doc('directorio_operativo/pers-boot-1').set({
-        id: 'pers-boot-1',
+      adminLegacyBootDb.doc('directorio_operativo/pers-boot-2').set({
+        id: 'pers-boot-2',
         tipoServicio: 'US',
         activo: true,
       })
@@ -1462,6 +1488,17 @@ async function main() {
         tipoServicio: 'GUARDIA',
         activo: true,
       });
+      // Cuenta U.G. suspendida SIN constancia v4 (la suspensión debe bastar por sí sola)
+      await db.doc('cuentas/ug-susp-sin-aviso').set({
+        uid: 'ug-susp-sin-aviso',
+        personaId: 'pers-ug-susp-2',
+        rol: 'USUARIO',
+        tipoServicio: 'GUARDIA',
+        activo: true,
+        accesoSuspendido: true,
+        accesoSuspensionMotivo: 'Prueba de emulador (sintético)',
+        accesoSuspensionFecha: '2026-12-01T00:00:00.000Z',
+      });
       // Admin suspendido (sus credenciales siguen siendo válidas a ojos de Auth)
       await db.doc('cuentas/admin-susp-1').set({
         uid: 'admin-susp-1',
@@ -1483,7 +1520,13 @@ async function main() {
     });
 
     const ugSuspDb = testEnv.authenticatedContext('ug-susp-1', { rol: 'USUARIO', activo: true, pdVersion: CURRENT_DP_VERSION }).firestore();
+    const ugSuspSinAvisoDb = testEnv.authenticatedContext('ug-susp-sin-aviso', { rol: 'USUARIO', activo: true }).firestore();
     const adminSuspDb = testEnv.authenticatedContext('admin-susp-1', { rol: 'ADMIN', activo: true, pdVersion: CURRENT_DP_VERSION }).firestore();
+
+    // --- Suspendida SIN constancia v4: también bloqueada en lecturas y solo puede leer su propia cuenta ---
+    await assertFails(ugSuspSinAvisoDb.doc('cuadrantes/cuad-ug').get());
+    await assertFails(ugSuspSinAvisoDb.doc('patrullas/pat-1').get());
+    await assertSucceeds(ugSuspSinAvisoDb.doc('cuentas/ug-susp-sin-aviso').get());
 
     // --- Usuario suspendido: LECTURAS operativas denegadas ---
     await assertFails(ugSuspDb.doc('cuadrantes/cuad-ug').get());

@@ -272,6 +272,38 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             </div>
           </div>
 
+          {activePendingIsGoogleRecovery && activePendingAccount.rol !== 'ADMIN' ? (
+            <div className="p-6 space-y-4">
+              <div
+                role="alert"
+                className="p-4 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl text-xs text-rose-800 dark:text-rose-200 space-y-2"
+              >
+                <p className="font-bold flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  No puedes establecer tu contraseña desde esta sesión
+                </p>
+                <p>
+                  Tu sesión actual corresponde a un acceso de recuperación externo (Google) y no a tu
+                  identidad ordinaria de usuario y contraseña. Esta ventana no puede cambiar la
+                  contraseña sin modificar tu cuenta de Google.
+                </p>
+                <p>
+                  Para activar tu acceso ordinario: pide a un administrador que use «Activación de
+                  acceso ordinario» sobre tu cuenta. Después entra con tu nombre de usuario y
+                  contraseña temporal y define tu contraseña personal en el primer acceso.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleCancelInitialChange}
+                disabled={loading}
+                className="w-full py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 font-semibold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Cerrar sesión</span>
+              </button>
+            </div>
+          ) : (
           <form onSubmit={handleCompleteFirstLogin} className="p-6 space-y-4">
             {error && (
               <div
@@ -395,6 +427,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               <span>Cerrar sesión</span>
             </button>
           </form>
+          )}
         </div>
       </div>
     );

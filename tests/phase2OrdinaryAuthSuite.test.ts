@@ -1572,7 +1572,7 @@ async function run() {
         .digest('hex');
       assert.equal(
         rulesSha,
-        '741d37833de878da010167e080b00bb356b51f9b61ecb925d71d6169c43574eb',
+        '01e48da58e05206664417ab2faf60cdea9f210575f110ec4c6c3ef64fd18e98a',
         'firestore.rules NO debe haberse modificado'
       );
 

@@ -246,7 +246,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setDataProtectionStatus(dpStatus);
         setCurrentCuenta(cuenta);
         setAuthError(null);
-        if (dpStatus.aceptadoVigente) {
+        // Misma reversión temporal que el resto de la sesión: con el bloqueo desactivado,
+        // la carga de personas no exige constancia v4 (antes quedaba fuera de la reversión
+        // y dejaba la sesión restaurada con listas vacías).
+        if (sesionPermiteCargarPersonas(dpStatus)) {
           await loadPersonasForSession(cuenta);
           registrarAccesoCuenta(cuenta.uid).catch(() => {});
         }

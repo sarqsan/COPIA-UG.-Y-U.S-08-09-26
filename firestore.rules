@@ -6,7 +6,11 @@ rules_version = '2';
 // Principios:
 //  1. Denegación por defecto (default-deny) en todo el árbol.
 //  2. Autenticación real obligatoria (Firebase Auth Custom Tokens / ID Tokens) con claims RBAC.
-//  3. Verificación obligatoria de aceptación vigente del Aviso de Protección de Datos (2026-11-27-v4).
+//  3. REVERSIÓN TEMPORAL (orden del propietario, 2026-12-02): lecturas y operaciones operativas NO exigen
+//     constancia del Aviso de Protección de Datos v4 (el gate cliente/middleware se retiró el 2026-12-01
+//     y dejó estas reglas exigiendo algo que ya no era registrable ⇒ aplicación vacía). Se conservan
+//     cuenta activa, suspensión individual, aislamiento U.G./U.S., mínimo privilegio e inmutabilidad.
+//     La colección /aceptaciones_proteccion_datos conserva su esquema v4 solo para su propio uso.
 //  4. Aislamiento estricto por unidad operativa (U.G. vs U.S.) y principio de mínimo privilegio.
 //  5. Alineación exacta con el esquema real de los servicios (respaldos, chat, patrullas, incidencias, FCM, notificaciones).
 //  6. Inmutabilidad estricta en documentos firmados (v1 y v2), constancias de protección de datos, propuestas/decisiones de alias y auditorías.
@@ -62,31 +66,12 @@ service cloud.firestore {
       return /databases/$(database)/documents/cuentas/$(uid);
     }
 
-    function aceptacionPdPathFor(uid) {
-      return /databases/$(database)/documents/aceptaciones_proteccion_datos/$(uid);
-    }
-
     function cuentaActualPath() {
       return cuentaPathFor(resolvedAccountUid());
     }
 
-    function aceptacionPdPath() {
-      return aceptacionPdPathFor(resolvedAccountUid());
-    }
-
     function currentDataProtectionTextHash() {
       return 'd8e02236cd0a4c1fc1ddfb7f8ffaccc412976bd618a40a093c5143f8c4859ab6';
-    }
-
-    function isDpDocAccepted(d) {
-      return d.get('version', '') == currentDataProtectionVersion() &&
-        d.get('estado', '') == 'ACEPTADO';
-    }
-
-    function isDpAcceptedForUid(uid) {
-      let p = aceptacionPdPathFor(uid);
-      return ('pdVersion' in request.auth.token && request.auth.token.pdVersion == currentDataProtectionVersion()) ||
-        (exists(p) && isDpDocAccepted(get(p).data));
     }
 
     // Suspensión de acceso individual: parte INDEPENDIENTE del estado de la cuenta.
@@ -101,7 +86,6 @@ service cloud.firestore {
 
     function isActiveAccountByUid(uid) {
       return isSignedIn() &&
-        isDpAcceptedForUid(uid) &&
         (('activo' in request.auth.token && request.auth.token.activo == true) || isCuentaActiveByUid(uid));
     }
 
@@ -142,16 +126,10 @@ service cloud.firestore {
       return isCuentaActiveByUid(uid);
     }
 
-    function hasAcceptedCurrentDataProtection() {
-      let uid = resolvedAccountUid();
-      return isSignedIn() && isDpAcceptedForUid(uid);
-    }
-
-    // Todo acceso operativo requiere sesión autenticada, cuenta activa y aceptación vigente del aviso
+    // Todo acceso operativo requiere sesión autenticada y cuenta activa (sin exigir Aviso v4)
     function isActiveUser() {
       let uid = resolvedAccountUid();
       return isSignedIn() &&
-        hasAcceptedCurrentDataProtection() &&
         (('activo' in request.auth.token && request.auth.token.activo == true) || isCuentaActiveByUid(uid));
     }
 
@@ -162,7 +140,7 @@ service cloud.firestore {
     function isAdmin() {
       let uid = resolvedAccountUid();
       let p = cuentaPathFor(uid);
-      return isSignedIn() && isDpAcceptedForUid(uid) && exists(p) &&
+      return isSignedIn() && exists(p) &&
         (('rol' in request.auth.token && request.auth.token.rol == 'ADMIN')
           || cuentaIsAdmin(get(p).data)) &&
         cuentaIsActive(get(p).data);
@@ -195,7 +173,7 @@ service cloud.firestore {
     function canReadOwnPersonaOrAdmin(personaId) {
       let uid = resolvedAccountUid();
       let p = cuentaPathFor(uid);
-      return isSignedIn() && isDpAcceptedForUid(uid) &&
+      return isSignedIn() &&
         exists(p) && canCuentaReadPersona(get(p).data, personaId);
     }
 
@@ -209,7 +187,7 @@ service cloud.firestore {
     function canAccessAdminOrUnitGet(data) {
       let uid = resolvedAccountUid();
       let p = cuentaPathFor(uid);
-      return isSignedIn() && isDpAcceptedForUid(uid) &&
+      return isSignedIn() &&
         exists(p) && canCuentaAccessUnitGet(get(p).data, data);
     }
 
@@ -223,7 +201,7 @@ service cloud.firestore {
     function canAccessAdminOrUnitList(data) {
       let uid = resolvedAccountUid();
       let p = cuentaPathFor(uid);
-      return isSignedIn() && isDpAcceptedForUid(uid) &&
+      return isSignedIn() &&
         exists(p) && canCuentaAccessUnitList(get(p).data, data);
     }
 
@@ -234,7 +212,7 @@ service cloud.firestore {
     function canAccessAdminOrUS() {
       let uid = resolvedAccountUid();
       let p = cuentaPathFor(uid);
-      return isSignedIn() && isDpAcceptedForUid(uid) &&
+      return isSignedIn() &&
         exists(p) && canCuentaAccessUS(get(p).data);
     }
 
@@ -245,7 +223,7 @@ service cloud.firestore {
     function canAccessAdminOrUG() {
       let uid = resolvedAccountUid();
       let p = cuentaPathFor(uid);
-      return isSignedIn() && isDpAcceptedForUid(uid) &&
+      return isSignedIn() &&
         exists(p) && canCuentaAccessUG(get(p).data);
     }
 
@@ -253,7 +231,7 @@ service cloud.firestore {
       return cuentaIsActive(cta) && (
         (callerUid == targetUid &&
           (hasOnlyAllowedUserSelfProfileChanges() || hasOnlyAllowedUserSessionLifecycleChanges())) ||
-        (cuentaIsAdmin(cta) && isDpAcceptedForUid(callerUid) && !('password' in request.resource.data))
+        (cuentaIsAdmin(cta) && !('password' in request.resource.data))
       );
     }
 
@@ -276,7 +254,7 @@ service cloud.firestore {
     function canGetSolicitudCambio(resData) {
       let uid = resolvedAccountUid();
       let p = cuentaPathFor(uid);
-      return isSignedIn() && isDpAcceptedForUid(uid) &&
+      return isSignedIn() &&
         exists(p) && canCuentaGetSolicitud(get(p).data, resData);
     }
 
@@ -293,7 +271,7 @@ service cloud.firestore {
     function canListSolicitudCambio(resData) {
       let uid = resolvedAccountUid();
       let p = cuentaPathFor(uid);
-      return isSignedIn() && isDpAcceptedForUid(uid) &&
+      return isSignedIn() &&
         exists(p) && canCuentaListSolicitud(get(p).data, resData);
     }
 
@@ -321,7 +299,7 @@ service cloud.firestore {
     function canCreateSolicitudCambio(reqData) {
       let uid = resolvedAccountUid();
       let p = cuentaPathFor(uid);
-      return isSignedIn() && isDpAcceptedForUid(uid) &&
+      return isSignedIn() &&
         exists(p) && canCuentaCreateSolicitud(get(p).data, reqData);
     }
 
@@ -370,7 +348,7 @@ service cloud.firestore {
     function canUpdateSolicitudCambio(resData, reqData) {
       let uid = resolvedAccountUid();
       let p = cuentaPathFor(uid);
-      return isSignedIn() && isDpAcceptedForUid(uid) &&
+      return isSignedIn() &&
         exists(p) && canCuentaUpdateSolicitud(get(p).data, resData, reqData);
     }
 
@@ -389,7 +367,7 @@ service cloud.firestore {
     function canReadSignedDoc(data) {
       let uid = resolvedAccountUid();
       let p = cuentaPathFor(uid);
-      return isSignedIn() && isDpAcceptedForUid(uid) &&
+      return isSignedIn() &&
         exists(p) && canCuentaReadSignedDoc(get(p).data, data);
     }
 
@@ -413,7 +391,7 @@ service cloud.firestore {
     function canCreateIncidenciaUG(reqData) {
       let uid = resolvedAccountUid();
       let p = cuentaPathFor(uid);
-      return isSignedIn() && isDpAcceptedForUid(uid) &&
+      return isSignedIn() &&
         exists(p) && canCuentaCreateIncidenciaUG(get(p).data, reqData);
     }
 
@@ -457,7 +435,7 @@ service cloud.firestore {
     function canUpdateIncidenciaUG(resData, reqData) {
       let uid = resolvedAccountUid();
       let p = cuentaPathFor(uid);
-      return isSignedIn() && isDpAcceptedForUid(uid) &&
+      return isSignedIn() &&
         exists(p) && canCuentaUpdateIncidenciaUG(get(p).data, resData, reqData);
     }
 
@@ -476,7 +454,7 @@ service cloud.firestore {
     function canReadAusenciaUS(resData) {
       let uid = resolvedAccountUid();
       let p = cuentaPathFor(uid);
-      return isSignedIn() && isDpAcceptedForUid(uid) &&
+      return isSignedIn() &&
         exists(p) && canCuentaReadAusenciaUS(get(p).data, resData);
     }
 
@@ -498,7 +476,7 @@ service cloud.firestore {
     function canCreateAusenciaUS(reqData) {
       let uid = resolvedAccountUid();
       let p = cuentaPathFor(uid);
-      return isSignedIn() && isDpAcceptedForUid(uid) &&
+      return isSignedIn() &&
         exists(p) && canCuentaCreateAusenciaUS(get(p).data, reqData);
     }
 
@@ -517,7 +495,7 @@ service cloud.firestore {
     function canGetNotificacion(resData) {
       let uid = resolvedAccountUid();
       let p = cuentaPathFor(uid);
-      return isSignedIn() && isDpAcceptedForUid(uid) &&
+      return isSignedIn() &&
         exists(p) && canCuentaGetNotificacion(uid, get(p).data, resData);
     }
 
@@ -535,7 +513,7 @@ service cloud.firestore {
     function canListNotificacion(resData) {
       let uid = resolvedAccountUid();
       let p = cuentaPathFor(uid);
-      return isSignedIn() && isDpAcceptedForUid(uid) &&
+      return isSignedIn() &&
         exists(p) && canCuentaListNotificacion(uid, get(p).data, resData);
     }
 
@@ -554,7 +532,7 @@ service cloud.firestore {
     function canCreateNotificacion(reqData) {
       let uid = resolvedAccountUid();
       let p = cuentaPathFor(uid);
-      return isSignedIn() && isDpAcceptedForUid(uid) &&
+      return isSignedIn() &&
         exists(p) && canCuentaCreateNotificacion(get(p).data, reqData);
     }
 
@@ -582,7 +560,7 @@ service cloud.firestore {
     function canUpdateNotificacion(resData, reqData) {
       let uid = resolvedAccountUid();
       let p = cuentaPathFor(uid);
-      return isSignedIn() && isDpAcceptedForUid(uid) &&
+      return isSignedIn() &&
         exists(p) && canCuentaUpdateNotificacion(uid, get(p).data, resData, reqData);
     }
 
@@ -598,7 +576,7 @@ service cloud.firestore {
     function canGetPushBuzon(targetUid, resData) {
       let uid = resolvedAccountUid();
       let p = cuentaPathFor(uid);
-      return isSignedIn() && isDpAcceptedForUid(uid) &&
+      return isSignedIn() &&
         exists(p) && canCuentaGetPushBuzon(uid, targetUid, get(p).data, resData);
     }
 
@@ -613,7 +591,7 @@ service cloud.firestore {
     function canListPushBuzon(resData) {
       let uid = resolvedAccountUid();
       let p = cuentaPathFor(uid);
-      return isSignedIn() && isDpAcceptedForUid(uid) &&
+      return isSignedIn() &&
         exists(p) && canCuentaListPushBuzon(get(p).data, resData);
     }
 
@@ -627,14 +605,14 @@ service cloud.firestore {
     function canWritePushBuzon(targetUid) {
       let callerUid = resolvedAccountUid();
       let p = cuentaPathFor(callerUid);
-      return isSignedIn() && isDpAcceptedForUid(callerUid) &&
+      return isSignedIn() &&
         exists(p) && canCuentaWritePushBuzon(callerUid, targetUid, get(p).data);
     }
 
     function canCreateAuditLog(reqData) {
       let uid = resolvedAccountUid();
       let p = cuentaPathFor(uid);
-      return isSignedIn() && isDpAcceptedForUid(uid) &&
+      return isSignedIn() &&
         exists(p) && cuentaIsActive(get(p).data) &&
         'adminUid' in reqData &&
         (reqData.adminUid == uid || reqData.adminUid == request.auth.uid) &&
@@ -645,7 +623,7 @@ service cloud.firestore {
     function canCreatePatrullaAudit(reqData) {
       let uid = resolvedAccountUid();
       let p = cuentaPathFor(uid);
-      return isSignedIn() && isDpAcceptedForUid(uid) &&
+      return isSignedIn() &&
         exists(p) && cuentaIsActive(get(p).data) && (
           ('usuarioUid' in reqData && (reqData.usuarioUid == uid || reqData.usuarioUid == request.auth.uid)) ||
           ('adminUid' in reqData && (reqData.adminUid == uid || reqData.adminUid == request.auth.uid))
@@ -758,7 +736,8 @@ service cloud.firestore {
 
     // Validación estricta de nueva propuesta de alias (siempre PENDIENTE_REVISION, sin campos admin).
     // Se permite durante el consentimiento de acceso (cuenta propia activa) sin requerir Aviso previo
-    // para evitar deadlock en AvisoProteccionDatosModal.tsx; las colecciones operativas siguen exigiendo Aviso v4.
+    // para evitar deadlock en AvisoProteccionDatosModal.tsx; desde la reversión temporal las colecciones
+    // operativas tampoco exigen Aviso v4 (la app ya no ofrece camino alguno para registrar la constancia).
     function hasValidUserAliasProposalPayload() {
       let uid = resolvedAccountUid();
       let d = request.resource.data;
@@ -843,7 +822,7 @@ service cloud.firestore {
     }
 
     // ------------------------------------------------------------------------
-    // 0. CONSTANCIAS DE ACEPTACIÓN DEL AVISO OBLIGATORIO DE PROTECCIÓN DE DATOS
+    // 0. CONSTANCIAS HISTÓRICAS DE ACEPTACIÓN DEL AVISO (ya no exigibles para operar; inmutables en v4)
     //    Inmutable para la versión vigente (v4) y en todo /historial/{versionId}.
     //    Permite actualizar el puntero raíz ÚNICAMENTE si existía una versión anterior (< v4)
     //    para actualizarlo a v4 con SHA-256 exacto; delete siempre prohibido.
