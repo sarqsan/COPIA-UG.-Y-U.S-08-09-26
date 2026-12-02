@@ -7,6 +7,7 @@ import {
   type AuthSessionInfo,
 } from '../services/authClientService';
 import { validateStrongPassword, MIN_PASSWORD_LENGTH } from '../utils/passwordPolicy';
+import { resolvePendingActivationIsGoogleRecovery } from '../utils/authIdentifierHelper';
 import { Cuenta } from '../types';
 import {
   Shield,
@@ -68,9 +69,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   }, [forcedInitialAccount]);
 
   const activePendingAccount = pendingAccount || forcedInitialAccount;
-  const activePendingIsGoogleRecovery = Boolean(
-    pendingSessionInfo?.isGoogleRecoverySession || isGoogleRecoverySession
-  );
+  // El servidor demuestra el proveedor de la sesión (ID Token verificado): su veredicto manda.
+  // El respaldo del contexto (consciente de dominios internos heredados) solo se usa si el
+  // servidor no aporta el dato. Una identidad interna heredada en sesión por contraseña
+  // NUNCA se presenta como recuperación Google.
+  const activePendingIsGoogleRecovery = resolvePendingActivationIsGoogleRecovery({
+    serverIsGoogleRecoverySession: pendingSessionInfo?.isGoogleRecoverySession ?? null,
+    fallbackIsGoogleRecoverySession: isGoogleRecoverySession,
+  });
 
   const finishLoginResponse = async (res: Awaited<ReturnType<typeof loginViaServer>>) => {
     if (res.passwordChangeRequired || res.cuenta?.requiereCambioCredenciales) {

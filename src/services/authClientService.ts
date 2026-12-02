@@ -13,6 +13,7 @@ import {
   buildCanonicalTechnicalEmail,
   buildLoginTechnicalIdentifierCandidates,
   isExternalOrGoogleAuthSession,
+  isInternalTechnicalAuthEmail,
   isInternalTechnicalEmailForAccount,
   normalizeAccountUsername,
 } from '../utils/authIdentifierHelper';
@@ -93,7 +94,6 @@ export interface FirebaseClientPasswordChangeAdapter {
   fetchImpl?: typeof fetch;
 }
 
-const INTERNAL_TECHNICAL_AUTH_DOMAIN = CANONICAL_TECHNICAL_AUTH_DOMAIN;
 
 /**
  * Construye el identificador técnico interno requerido por Firebase Auth a partir
@@ -815,10 +815,11 @@ export async function changePasswordViaServer(params: {
         const hasGoogleProvider = providerIds.includes('google.com');
         adapter = {
           getCurrentUserIdentifier: () => technicalId,
+          // El proveedor de ESTA sesión es decisivo: una identidad técnica interna
+          // (canónica o heredada) vinculada a Google NO convierte una sesión por contraseña
+          // en una recuperación Google. Solo un dominio externo la convierte.
           getCurrentSignInProvider: () =>
-            hasGoogleProvider && !technicalId.toLowerCase().endsWith(`@${INTERNAL_TECHNICAL_AUTH_DOMAIN}`)
-              ? 'google.com'
-              : 'password',
+            hasGoogleProvider && !isInternalTechnicalAuthEmail(technicalId) ? 'google.com' : 'password',
           reauthenticate: async (currentPassword: string) => {
             const cred = EmailAuthProvider.credential(technicalId, currentPassword);
             await reauthenticateWithCredential(currentUser, cred);

@@ -355,3 +355,50 @@ export function hasLegacyTechnicalEmailFormat(account: AccountIdentifierFields):
   if (!currentEmail) return true;
   return currentEmail !== canonical;
 }
+
+/**
+ * Dominios técnicos internos aceptados en toda la aplicación para identidades de acceso
+ * por usuario y contraseña: canónico (`@grupo.local`) + heredados de solo lectura
+ * (`@portal.local`, `@portal.es`). No omitir ninguno: una identidad interna heredada NO es
+ * una sesión de recuperación externa solo por su dominio.
+ */
+export const INTERNAL_TECHNICAL_AUTH_DOMAINS: readonly string[] = [
+  CANONICAL_TECHNICAL_AUTH_DOMAIN,
+  ...LEGACY_TECHNICAL_AUTH_DOMAINS,
+];
+
+/**
+ * true si el correo de Firebase Auth pertenece a un dominio técnico interno
+ * (`@grupo.local` o heredados). Es SOLO una comprobación de dominio de solo lectura;
+ * la titularidad real de la sesión frente a la cuenta la demuestra
+ * `isExternalOrGoogleAuthSession` (y, en último término, el `sign_in_provider` del
+ * ID Token verificado por el servidor).
+ */
+export function isInternalTechnicalAuthEmail(email: string | null | undefined): boolean {
+  const clean = normalizeAccountUsername(email);
+  if (!clean || !clean.includes('@')) return false;
+  const domain = clean.split('@')[1] || '';
+  return (INTERNAL_TECHNICAL_AUTH_DOMAINS as readonly string[]).includes(domain);
+}
+
+/**
+ * Resuelve de forma única y conservadora si la sesión pendiente corresponde a una
+ * recuperación externa (Google):
+ * - Si el servidor ya demostró el proveedor de la sesión (ID Token RS256 verificado),
+ *   su veredicto (`serverIsGoogleRecoverySession`) MANDA — nunca se contradice con una
+ *   suposición local del navegador.
+ * - El respaldo del contexto (consciente de dominios internos heredados) solo se aplica
+ *   cuando el servidor no ha aportado el dato.
+ * - Ante ausencia total de datos se asume NO externa (fail-open solo para la PRESENTACIÓN
+ *   del formulario; la escritura final sigue vetada por `isExternalOrGoogleAuthSession`
+ *   en cliente y servidor antes de cualquier updatePassword).
+ */
+export function resolvePendingActivationIsGoogleRecovery(params: {
+  serverIsGoogleRecoverySession?: boolean | null;
+  fallbackIsGoogleRecoverySession?: boolean | null;
+}): boolean {
+  if (typeof params.serverIsGoogleRecoverySession === 'boolean') {
+    return params.serverIsGoogleRecoverySession;
+  }
+  return Boolean(params.fallbackIsGoogleRecoverySession);
+}
