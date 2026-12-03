@@ -431,6 +431,69 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
       });
     },
 
+    async listAccountsByPersonaId(personaId: string): Promise<StoredAccountRecord[]> {
+      const ctx = requireAuthCtx();
+      const docs = await rest.runQuery({
+        collectionId: 'cuentas',
+        filters: [{ field: 'personaId', op: 'EQUAL', value: personaId }],
+        idToken: ctx.firebaseIdToken,
+      });
+      return docs
+        .filter((d) => String(d.data?.personaId || '') === personaId)
+        .map((d) => {
+          const data = d.data as StoredAccountRecord;
+          return { ...data, id: data.id || d.id, uid: data.uid || d.id };
+        });
+    },
+
+    async listAuthLinksByCuentaUid(cuentaUid: string): Promise<AuthLinkRecord[]> {
+      const ctx = requireAuthCtx();
+      const docs = await rest.runQuery({
+        collectionId: 'auth_links',
+        filters: [{ field: 'cuentaUid', op: 'EQUAL', value: cuentaUid }],
+        idToken: ctx.firebaseIdToken,
+      });
+      return docs
+        .filter((doc) => String(doc.data?.cuentaUid || '') === cuentaUid)
+        .map((doc) => {
+        const d = doc.data || {};
+        return {
+          firebaseUid: typeof d.firebaseUid === 'string' ? d.firebaseUid : doc.id,
+          cuentaUid: typeof d.cuentaUid === 'string' ? d.cuentaUid : '',
+          personaId: typeof d.personaId === 'string' ? d.personaId : null,
+          authMethod: typeof d.authMethod === 'string' ? (d.authMethod as AuthLinkMethod) : undefined,
+          technicalEmail: typeof d.technicalEmail === 'string' ? d.technicalEmail : null,
+          vinculadoPorAdminUid:
+            typeof d.vinculadoPorAdminUid === 'string' ? d.vinculadoPorAdminUid : null,
+          fechaVinculacion: typeof d.fechaVinculacion === 'string' ? d.fechaVinculacion : null,
+        };
+      });
+    },
+
+    async listAuthLinksByPersonaId(personaId: string): Promise<AuthLinkRecord[]> {
+      const ctx = requireAuthCtx();
+      const docs = await rest.runQuery({
+        collectionId: 'auth_links',
+        filters: [{ field: 'personaId', op: 'EQUAL', value: personaId }],
+        idToken: ctx.firebaseIdToken,
+      });
+      return docs
+        .filter((doc) => String(doc.data?.personaId || '') === personaId)
+        .map((doc) => {
+        const d = doc.data || {};
+        return {
+          firebaseUid: typeof d.firebaseUid === 'string' ? d.firebaseUid : doc.id,
+          cuentaUid: typeof d.cuentaUid === 'string' ? d.cuentaUid : '',
+          personaId: typeof d.personaId === 'string' ? d.personaId : null,
+          authMethod: typeof d.authMethod === 'string' ? (d.authMethod as AuthLinkMethod) : undefined,
+          technicalEmail: typeof d.technicalEmail === 'string' ? d.technicalEmail : null,
+          vinculadoPorAdminUid:
+            typeof d.vinculadoPorAdminUid === 'string' ? d.vinculadoPorAdminUid : null,
+          fechaVinculacion: typeof d.fechaVinculacion === 'string' ? d.fechaVinculacion : null,
+        };
+      });
+    },
+
     async linkLegacyAccountToFirebaseAuth(params) {
       const ctx = requireAuthCtx();
       const targetCuenta = await rest.getDocument(`cuentas/${params.cuentaUid}`, ctx.firebaseIdToken);
@@ -516,6 +579,7 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
         personaId,
         authMethod: params.authMethod,
         technicalEmail: params.technicalEmail ?? null,
+        fechaVinculacion: String(linkPayload.fechaVinculacion),
       };
     },
 

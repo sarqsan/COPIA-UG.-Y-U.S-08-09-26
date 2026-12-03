@@ -328,6 +328,72 @@ async function main() {
     assert.ok(quotaResponses >= 2, 'login y al menos otra ruta autenticada deben mapear cuota');
   });
 
+  await test('Q-12 las mutaciones de credenciales no releen /cuentas, /personas ni /auth_links completos', () => {
+    const src = readRepoFile('server.ts');
+
+    const resetStart = src.indexOf("'/api/admin/cuentas/restablecer-password'");
+    const initialStart = src.indexOf("'/api/admin/cuentas/activacion-inicial'");
+    const batchStart = src.indexOf("'/api/admin/cuentas/activar-acceso-lote'");
+    assert.ok(resetStart > 0 && initialStart > 0 && batchStart > 0, 'deben existir las rutas de credenciales');
+
+    const resetBody = src.slice(resetStart, initialStart);
+    const initialBody = src.slice(initialStart, batchStart);
+
+    // Reset: vínculos y persona dirigidos; nada de listados completos.
+    assert.ok(resetBody.includes('readAccountAuthLinks(account.uid)'));
+    assert.ok(resetBody.includes('readAccountPersona(resetAccount)'));
+    assert.ok(!resetBody.includes('store.listAuthLinksAdmin()'));
+    assert.ok(!resetBody.includes('store.listAccountsAdmin()'));
+    assert.ok(!resetBody.includes('store.listPersonasByUnit()'));
+
+    // Activación inicial: duplicados por personaId y vínculos por cuenta/persona.
+    assert.ok(initialBody.includes('store.listAccountsByPersonaId'));
+    assert.ok(initialBody.includes('store.listAuthLinksByCuentaUid'));
+    assert.ok(initialBody.includes('store.listAuthLinksByPersonaId'));
+    assert.ok(!initialBody.includes('store.listAuthLinksAdmin()'));
+    assert.ok(!initialBody.includes('store.listAccountsAdmin()'));
+
+    // El estado puntual compartido evita reconstruir la lista completa tras mutar.
+    assert.ok(src.includes('function buildSingleAccountAuthState('));
+    assert.ok(src.includes('accountState,'));
+    assert.ok(src.includes('cuenta: sanitizeAccountForClient('));
+  });
+
+  await test('Q-13 la UI aplica cuenta/estado devueltos sin recargar datos ni estado global', () => {
+    const page = readRepoFile('src/pages/CuentasPage.tsx');
+    const layout = readRepoFile('src/components/layout/AdminLayout.tsx');
+
+    assert.ok(page.includes('const applyCuentaOperacion = useCallback('));
+    assert.ok(page.includes('applyCuentaOperacion(res)'));
+    assert.ok(page.includes('applyCuentaOperacion(item)'));
+    assert.ok(page.includes('onCuentaActualizada?.(res.cuenta)'));
+
+    // En los handlers de credenciales ya no se invoca el refresco global.
+    const activationHandler = page.slice(
+      page.indexOf('const handleSubmitSingleActivation'),
+      page.indexOf('const handleOpenResetPasswordModal')
+    );
+    const resetHandler = page.slice(
+      page.indexOf('const handleSubmitResetPassword'),
+      page.indexOf('const handleOpenInitialActivationModal')
+    );
+    const initialHandler = page.slice(
+      page.indexOf('const handleSubmitInitialActivation'),
+      page.indexOf('const handleToggleSelectBatch')
+    );
+    for (const [name, body] of [
+      ['activación', activationHandler],
+      ['restablecimiento', resetHandler],
+      ['activación inicial', initialHandler],
+    ] as const) {
+      assert.ok(!body.includes('await onRefreshCuentas()'), `${name} no debe recargar /cuentas`);
+      assert.ok(!body.includes('await loadAuthStatus()'), `${name} no debe recargar /estado-auth`);
+    }
+
+    assert.ok(layout.includes('onCuentaActualizada={(updated) =>'));
+    assert.ok(layout.includes('setCuentas((prev) =>'));
+  });
+
   console.log(`\nRESULTADO CUOTA: ${passed} PASS / ${failed} FAIL\n`);
   if (failed > 0) process.exit(1);
 }

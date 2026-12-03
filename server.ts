@@ -3534,6 +3534,145 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     return { grupoAcceso: 'OTRO', empleo: persona?.empleo || null };
   }
 
+  /**
+   * Calcula el estado Zero-IAM de UNA cuenta (misma semántica que /estado-auth) usando
+   * exclusivamente los vínculos ya leídos para esa cuenta. Evita releer /cuentas, /personas
+   * y /auth_links completos tras una operación de credenciales.
+   */
+  function buildSingleAccountAuthState(params: {
+    account: StoredAccountRecord;
+    persona: Persona | null;
+    links: AuthLinkRecord[];
+    adminCtx: {
+      firebaseUid?: string;
+      signInProvider?: string | null;
+      firebaseEmail?: string | null;
+    };
+    currentAuthUid?: string;
+  }) {
+    const { account: acc, persona, links, adminCtx, currentAuthUid } = params;
+    const { grupoAcceso, empleo } = resolveAccountAuthGroup(acc, persona);
+    const cleanUsername = resolveHistoricalAccountUsername(acc);
+    const canonicalTechnicalEmail = buildCanonicalTechnicalEmail(cleanUsername);
+    const legacyEmailFormat = hasLegacyTechnicalEmailFormat(acc);
+
+    const passwordLinks: Array<{
+      firebaseUid: string;
+      technicalEmail: string | null;
+      fechaVinculacion: string | null;
+    }> = [];
+    const googleLinks: Array<{
+      firebaseUid: string;
+      fechaVinculacion: string | null;
+    }> = [];
+    const legacyUnclassifiedLinks: Array<{
+      firebaseUid: string;
+      fechaVinculacion: string | null;
+    }> = [];
+
+    for (const link of links) {
+      const kind = classifyAccountAuthLink(link, canonicalTechnicalEmail, adminCtx);
+      if (kind === 'PASSWORD_LOCAL') {
+        passwordLinks.push({
+          firebaseUid: link.firebaseUid,
+          technicalEmail: link.technicalEmail ?? canonicalTechnicalEmail,
+          fechaVinculacion: link.fechaVinculacion ?? null,
+        });
+      } else if (kind === 'GOOGLE_RECOVERY' || kind === 'EXTERNAL_EMAIL') {
+        googleLinks.push({
+          firebaseUid: link.firebaseUid,
+          fechaVinculacion: link.fechaVinculacion ?? null,
+        });
+      } else {
+        legacyUnclassifiedLinks.push({
+          firebaseUid: link.firebaseUid,
+          fechaVinculacion: link.fechaVinculacion ?? null,
+        });
+      }
+    }
+
+    if (
+      acc.uid === currentAuthUid &&
+      adminCtx.signInProvider === 'google.com' &&
+      googleLinks.length === 0
+    ) {
+      googleLinks.push({
+        firebaseUid: adminCtx.firebaseUid || acc.uid,
+        fechaVinculacion: null,
+      });
+    }
+    if (
+      acc.uid === currentAuthUid &&
+      adminCtx.signInProvider === 'password' &&
+      isInternalTechnicalEmailForAccount(adminCtx.firebaseEmail, acc) &&
+      passwordLinks.length === 0
+    ) {
+      passwordLinks.push({
+        firebaseUid: adminCtx.firebaseUid || acc.uid,
+        technicalEmail: adminCtx.firebaseEmail ?? canonicalTechnicalEmail,
+        fechaVinculacion: null,
+      });
+    }
+
+    let passwordAuthStatus: AccountPasswordAuthStatus;
+    if (!acc.activo) {
+      passwordAuthStatus = 'DISABLED';
+    } else if (passwordLinks.length > 0) {
+      passwordAuthStatus = 'ACTIVE';
+    } else if (legacyUnclassifiedLinks.length > 0) {
+      passwordAuthStatus = 'LEGACY_UNVERIFIED';
+    } else {
+      passwordAuthStatus = 'PENDING';
+    }
+
+    return {
+      cuentaUid: acc.uid,
+      username: cleanUsername,
+      nombre: acc.nombre,
+      alias: acc.alias || persona?.alias || null,
+      rol: acc.rol,
+      grupoAcceso,
+      empleo,
+      tipoServicio: (acc.tipoServicio === 'US' ? 'US' : 'GUARDIA') as 'GUARDIA' | 'US',
+      personaId: acc.personaId ?? null,
+      activo: Boolean(acc.activo),
+      requiereCambioCredenciales: Boolean(acc.requiereCambioCredenciales),
+      emailAlmacenado: acc.email || '',
+      canonicalTechnicalEmail,
+      hasLegacyEmailFormat: legacyEmailFormat,
+      passwordAuthStatus,
+      hasGoogleRecoveryLink: googleLinks.length > 0,
+      linksCount: links.length,
+      passwordLinks,
+      googleLinks,
+      legacyUnclassifiedLinks,
+      accesoSuspendido: acc.accesoSuspendido === true,
+      accesoSuspensionMotivo: acc.accesoSuspensionMotivo ?? null,
+      accesoSuspensionFecha: acc.accesoSuspensionFecha ?? null,
+      accesoSuspensionAdminUid: acc.accesoSuspensionAdminUid ?? null,
+      accesoReactivacionFecha: acc.accesoReactivacionFecha ?? null,
+    };
+  }
+
+  /** Lectura puntual de la persona vinculada (1 documento) para estado fiel. */
+  async function readAccountPersona(account: StoredAccountRecord): Promise<Persona | null> {
+    if (!account.personaId) return null;
+    return store.getPersonaById(account.personaId).catch(() => null);
+  }
+
+  /** Lectura dirigida de vínculos de una cuenta con fallback compatible. */
+  async function readAccountAuthLinks(cuentaUid: string): Promise<AuthLinkRecord[]> {
+    if (store.listAuthLinksByCuentaUid) {
+      const targeted = await store.listAuthLinksByCuentaUid(cuentaUid);
+      return targeted.filter((l) => l.cuentaUid === cuentaUid);
+    }
+    if (store.listAuthLinksAdmin) {
+      const all = await store.listAuthLinksAdmin();
+      return all.filter((l) => l.cuentaUid === cuentaUid);
+    }
+    return [];
+  }
+
   interface SingleAccountActivationResult {
     ok: boolean;
     httpStatus: number;
@@ -3558,6 +3697,10 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     temporaryPassword?: string;
     error?: string;
     guidance?: string;
+    /** Estado Zero-IAM ya calculado de la cuenta afectada (evita releer todo el estado). */
+    accountState?: Record<string, unknown>;
+    /** Cuenta histórica actualizada y saneada para refresco local O(1). */
+    cuenta?: ReturnType<typeof sanitizeAccountForClient>;
   }
 
   async function activateSingleAccountZeroIam(params: {
@@ -3634,10 +3777,30 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       };
     }
 
-    const links =
-      params.allLinks ??
-      (store.listAuthLinksAdmin ? await store.listAuthLinksAdmin().catch(() => []) : []);
-    const accountLinks = links.filter((l) => l.cuentaUid === account.uid);
+    let accountLinks: AuthLinkRecord[];
+    if (params.allLinks) {
+      accountLinks = params.allLinks.filter((l) => l.cuentaUid === account.uid);
+    } else {
+      try {
+        // FAIL-CLOSED: si no se pueden verificar los vínculos, NO se activa. Un error
+        // de lectura jamás puede interpretarse como «cuenta sin acceso previo».
+        accountLinks = await readAccountAuthLinks(account.uid);
+      } catch {
+        return {
+          ok: false,
+          httpStatus: 503,
+          status: 'ERROR',
+          code: 'AUTH_STATE_UNAVAILABLE',
+          cuentaUid: account.uid,
+          username: cleanUsername,
+          nombre: account.nombre,
+          rol: account.rol,
+          canonicalEmail,
+          error:
+            'No se pudo verificar el estado de los vínculos en este momento. Activación detenida sin modificar nada.',
+        };
+      }
+    }
     const adminCtx = {
       firebaseUid: req.authUser?.firebaseUid,
       signInProvider: req.authUser?.signInProvider,
@@ -3755,7 +3918,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       // Verificar conflicto de vínculo antes de escribir ni actualizar contraseña
       const existingLink = store.getAuthLinkByFirebaseUid
         ? await store.getAuthLinkByFirebaseUid(signedIn.localId).catch(() => null)
-        : links.find((l) => l.firebaseUid === signedIn.localId) || null;
+        : accountLinks.find((l) => l.firebaseUid === signedIn.localId) || null;
       if (existingLink && existingLink.cuentaUid && existingLink.cuentaUid !== account.uid) {
         return {
           ok: false,
@@ -3781,14 +3944,16 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         });
       }
 
+      let linkedFechaVinculacion: string | null = null;
       try {
-        await store.linkLegacyAccountToFirebaseAuth({
+        const linked = await store.linkLegacyAccountToFirebaseAuth({
           firebaseUid: signedIn.localId,
           cuentaUid: account.uid,
           linkedByAdminUid: actorUid,
           authMethod: 'PASSWORD_LOCAL',
           technicalEmail: canonicalEmail,
         });
+        linkedFechaVinculacion = linked?.fechaVinculacion ?? null;
       } catch (err: any) {
         if (err instanceof AuthLinkConflictError) {
           return {
@@ -3818,6 +3983,29 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         requiereCambioCredenciales: requireChangeAfter,
       });
 
+      const linkedAccount = {
+        ...account,
+        email: canonicalEmail,
+        requiereCambioCredenciales: requireChangeAfter,
+      };
+      const accountState = buildSingleAccountAuthState({
+        account: linkedAccount,
+        persona: await readAccountPersona(linkedAccount),
+        links: [
+          ...accountLinks.filter((l) => l.firebaseUid !== signedIn.localId),
+          {
+            firebaseUid: signedIn.localId,
+            cuentaUid: account.uid,
+            personaId: account.personaId ?? null,
+            authMethod: 'PASSWORD_LOCAL',
+            technicalEmail: canonicalEmail,
+            fechaVinculacion: linkedFechaVinculacion ?? new Date().toISOString(),
+          },
+        ],
+        adminCtx,
+        currentAuthUid: actorUid,
+      });
+
       recordSecurityAudit(
         req,
         {
@@ -3843,6 +4031,8 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         requiereCambioCredenciales: requireChangeAfter,
         preservedGoogleRecovery: hasGoogleRecoveryLink,
         normalizedLegacyEmail: hadLegacyEmail,
+        accountState,
+        cuenta: sanitizeAccountForClient(linkedAccount),
       };
     }
 
@@ -3924,14 +4114,16 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       });
     }
 
+    let linkedFechaVinculacion: string | null = null;
     try {
-      await store.linkLegacyAccountToFirebaseAuth({
+      const linked = await store.linkLegacyAccountToFirebaseAuth({
         firebaseUid: createdAuth.localId,
         cuentaUid: account.uid,
         linkedByAdminUid: actorUid,
         authMethod: 'PASSWORD_LOCAL',
         technicalEmail: canonicalEmail,
       });
+      linkedFechaVinculacion = linked?.fechaVinculacion ?? null;
     } catch (err: any) {
       if (err instanceof AuthLinkConflictError) {
         return {
@@ -3968,6 +4160,25 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       deleteLegacyPlaintextPassword: true,
     });
 
+    const activatedAccount = { ...account, ...fieldsToUpdate };
+    const accountState = buildSingleAccountAuthState({
+      account: activatedAccount,
+      persona: await readAccountPersona(activatedAccount),
+      links: [
+        ...accountLinks.filter((l) => l.firebaseUid !== createdAuth.localId),
+        {
+          firebaseUid: createdAuth.localId,
+          cuentaUid: account.uid,
+          personaId: account.personaId ?? null,
+          authMethod: 'PASSWORD_LOCAL',
+          technicalEmail: canonicalEmail,
+          fechaVinculacion: linkedFechaVinculacion ?? new Date().toISOString(),
+        },
+      ],
+      adminCtx,
+      currentAuthUid: actorUid,
+    });
+
     recordSecurityAudit(
       req,
       {
@@ -3993,8 +4204,10 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       requiereCambioCredenciales: requiereCambio,
       preservedGoogleRecovery: hasGoogleRecoveryLink,
       normalizedLegacyEmail: hadLegacyEmail,
+      accountState,
+      cuenta: sanitizeAccountForClient(activatedAccount),
       ...(mode === 'GENERATE_TEMP' || mode === 'MANUAL_TEMP'
-        ? { temporaryPassword: isGeneratedTemp ? passwordToProvision : passwordToProvision }
+        ? { temporaryPassword: passwordToProvision }
         : {}),
     };
   }
@@ -4029,9 +4242,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         personas.forEach((p) => personaById.set(p.id, p));
 
         const linksByCuentaUid = new Map<string, AuthLinkRecord[]>();
-        const linksByFirebaseUid = new Map<string, AuthLinkRecord>();
         for (const link of authLinks) {
-          if (link.firebaseUid) linksByFirebaseUid.set(link.firebaseUid, link);
           if (!link.cuentaUid) continue;
           const bucket = linksByCuentaUid.get(link.cuentaUid) || [];
           bucket.push(link);
@@ -4054,125 +4265,27 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
         const cuentasEstado = accounts.map((acc) => {
           const persona = acc.personaId ? personaById.get(acc.personaId) || null : null;
-          const { grupoAcceso, empleo } = resolveAccountAuthGroup(acc, persona);
-          const cleanUsername = resolveHistoricalAccountUsername(acc);
-          const canonicalTechnicalEmail = buildCanonicalTechnicalEmail(cleanUsername);
-          const legacyEmailFormat = hasLegacyTechnicalEmailFormat(acc);
-          const links = linksByCuentaUid.get(acc.uid) || [];
+          const accountLinks = linksByCuentaUid.get(acc.uid) || [];
+          const accountState = buildSingleAccountAuthState({
+            account: acc,
+            persona,
+            links: accountLinks,
+            adminCtx,
+            currentAuthUid: req.authUser?.uid,
+          });
 
-          const passwordLinks: Array<{
-            firebaseUid: string;
-            technicalEmail: string | null;
-            fechaVinculacion: string | null;
-          }> = [];
-          const googleLinks: Array<{
-            firebaseUid: string;
-            fechaVinculacion: string | null;
-          }> = [];
-          const legacyUnclassifiedLinks: Array<{
-            firebaseUid: string;
-            fechaVinculacion: string | null;
-          }> = [];
-
-          for (const link of links) {
-            const kind = classifyAccountAuthLink(link, canonicalTechnicalEmail, adminCtx);
-            if (kind === 'PASSWORD_LOCAL') {
-              passwordLinks.push({
-                firebaseUid: link.firebaseUid,
-                technicalEmail: link.technicalEmail ?? canonicalTechnicalEmail,
-                fechaVinculacion: link.fechaVinculacion ?? null,
-              });
-            } else if (kind === 'GOOGLE_RECOVERY' || kind === 'EXTERNAL_EMAIL') {
-              googleLinks.push({
-                firebaseUid: link.firebaseUid,
-                fechaVinculacion: link.fechaVinculacion ?? null,
-              });
-            } else {
-              legacyUnclassifiedLinks.push({
-                firebaseUid: link.firebaseUid,
-                fechaVinculacion: link.fechaVinculacion ?? null,
-              });
-            }
-          }
-
-          // Caso en el que el admin actual entró con Google y su firebaseUid coincide directamente
-          // con cuentaUid (sin documento separado en auth_links)
-          if (
-            acc.uid === req.authUser?.uid &&
-            req.authUser?.signInProvider === 'google.com' &&
-            googleLinks.length === 0
-          ) {
-            googleLinks.push({
-              firebaseUid: req.authUser.firebaseUid || acc.uid,
-              fechaVinculacion: null,
-            });
-          }
-
-          // Caso en el que el admin actual accedió directamente por contraseña con localId === cuentaUid
-          // (p. ej. cuenta importada vía B1 o creada directamente en /cuentas/{firebaseUid})
-          if (
-            acc.uid === req.authUser?.uid &&
-            req.authUser?.signInProvider === 'password' &&
-            isInternalTechnicalEmailForAccount(req.authUser?.firebaseEmail, acc) &&
-            passwordLinks.length === 0
-          ) {
-            passwordLinks.push({
-              firebaseUid: req.authUser.firebaseUid || acc.uid,
-              technicalEmail: req.authUser.firebaseEmail ?? canonicalTechnicalEmail,
-              fechaVinculacion: null,
-            });
-          }
-
-          let passwordAuthStatus: AccountPasswordAuthStatus;
-          if (!acc.activo) {
-            passwordAuthStatus = 'DISABLED';
-          } else if (passwordLinks.length > 0) {
-            passwordAuthStatus = 'ACTIVE';
-          } else if (legacyUnclassifiedLinks.length > 0) {
-            passwordAuthStatus = 'LEGACY_UNVERIFIED';
-          } else {
-            passwordAuthStatus = 'PENDING';
-          }
-
-          const hasGoogleRecoveryLink = googleLinks.length > 0;
-          const buckets = [resumen.TOTAL, resumen[grupoAcceso]];
+          const buckets = [resumen.TOTAL, resumen[accountState.grupoAcceso]];
           for (const b of buckets) {
             b.total += 1;
-            if (passwordAuthStatus === 'ACTIVE') b.activasPassword += 1;
-            else if (passwordAuthStatus === 'PENDING') b.pendientes += 1;
-            else if (passwordAuthStatus === 'LEGACY_UNVERIFIED') b.sinClasificar += 1;
-            else if (passwordAuthStatus === 'DISABLED') b.deshabilitadas += 1;
-            if (hasGoogleRecoveryLink) b.conGoogle += 1;
-            if (legacyEmailFormat) b.conFormatoAntiguo += 1;
+            if (accountState.passwordAuthStatus === 'ACTIVE') b.activasPassword += 1;
+            else if (accountState.passwordAuthStatus === 'PENDING') b.pendientes += 1;
+            else if (accountState.passwordAuthStatus === 'LEGACY_UNVERIFIED') b.sinClasificar += 1;
+            else if (accountState.passwordAuthStatus === 'DISABLED') b.deshabilitadas += 1;
+            if (accountState.hasGoogleRecoveryLink) b.conGoogle += 1;
+            if (accountState.hasLegacyEmailFormat) b.conFormatoAntiguo += 1;
           }
 
-          return {
-            cuentaUid: acc.uid,
-            username: cleanUsername,
-            nombre: acc.nombre,
-            alias: acc.alias || persona?.alias || null,
-            rol: acc.rol,
-            grupoAcceso,
-            empleo,
-            tipoServicio: acc.tipoServicio === 'US' ? 'US' : 'GUARDIA',
-            personaId: acc.personaId ?? null,
-            activo: Boolean(acc.activo),
-            requiereCambioCredenciales: Boolean(acc.requiereCambioCredenciales),
-            emailAlmacenado: acc.email || '',
-            canonicalTechnicalEmail,
-            hasLegacyEmailFormat: legacyEmailFormat,
-            passwordAuthStatus,
-            hasGoogleRecoveryLink,
-            linksCount: links.length,
-            passwordLinks,
-            googleLinks,
-            legacyUnclassifiedLinks,
-            accesoSuspendido: acc.accesoSuspendido === true,
-            accesoSuspensionMotivo: acc.accesoSuspensionMotivo ?? null,
-            accesoSuspensionFecha: acc.accesoSuspensionFecha ?? null,
-            accesoSuspensionAdminUid: acc.accesoSuspensionAdminUid ?? null,
-            accesoReactivacionFecha: acc.accesoReactivacionFecha ?? null,
-          };
+          return accountState;
         });
 
         return res.status(200).json({
@@ -4365,7 +4478,8 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         // Vínculo verificado existente (si lo hay) para la correspondencia cuenta↔identidad,
         // más candidatos canónicos e heredados en orden de confianza.
         // FAIL-CLOSED: si no se pueden leer los vínculos, la operación se detiene sin escribir nada.
-        if (!store.listAuthLinksAdmin) {
+        // Lectura dirigida por cuenta cuando el almacén la soporta; ya no descarga /auth_links entero.
+        if (!store.listAuthLinksByCuentaUid && !store.listAuthLinksAdmin) {
           return res.status(501).json({
             success: false,
             code: 'AUTH_STATE_UNAVAILABLE',
@@ -4374,7 +4488,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         }
         let links: AuthLinkRecord[];
         try {
-          links = await store.listAuthLinksAdmin();
+          links = await readAccountAuthLinks(account.uid);
         } catch {
           return res.status(503).json({
             success: false,
@@ -4388,9 +4502,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           firebaseEmail: req.authUser?.firebaseEmail,
         };
         const passwordLocalLink = links.find(
-          (l) =>
-            l.cuentaUid === account.uid &&
-            classifyAccountAuthLink(l, canonicalEmail, adminCtx) === 'PASSWORD_LOCAL'
+          (l) => classifyAccountAuthLink(l, canonicalEmail, adminCtx) === 'PASSWORD_LOCAL'
         );
         const candidateEmails = Array.from(
           new Set(
@@ -4532,6 +4644,29 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         };
         await store.updateAccountFields(account.uid, fieldsToUpdate);
 
+        const resetAccount = { ...account, ...fieldsToUpdate };
+        const stateLinks =
+          !passwordLocalLink && result.uid
+            ? [
+                ...links,
+                {
+                  firebaseUid: result.uid,
+                  cuentaUid: account.uid,
+                  personaId: account.personaId ?? null,
+                  authMethod: 'PASSWORD_LOCAL' as AuthLinkMethod,
+                  technicalEmail: result.email || canonicalEmail,
+                  fechaVinculacion: null,
+                },
+              ]
+            : links;
+        const accountState = buildSingleAccountAuthState({
+          account: resetAccount,
+          persona: await readAccountPersona(resetAccount),
+          links: stateLinks,
+          adminCtx,
+          currentAuthUid: req.authUser!.uid,
+        });
+
         recordSecurityAudit(
           req,
           {
@@ -4561,6 +4696,8 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             result.uid === account.uid
               ? 'AUTH_UID_IGUAL_CUENTA_UID'
               : 'VINCULO_AUTH_LINKS_VERIFICADO',
+          accountState,
+          cuenta: sanitizeAccountForClient(resetAccount),
           ...(modeRaw === 'GENERATE' ? { temporaryPassword: newPassword } : {}),
           message:
             'Contraseña restablecida sobre la identidad existente. El usuario deberá establecer una contraseña personal en su próximo acceso.',
@@ -4626,15 +4763,36 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         // +1s: pool de invalidación total — cualquier sesión emitida antes de este instante
         // (incluye las del mismo segundo: iat <= nowSec) queda estrictamente por debajo del umbral.
         const nextTokenValidAfter = computeNextTokenValidAfterValue(account.tokenValidAfter, nowSec + 1);
-        await store.updateAccountFields(
-          cuentaUid,
-          buildSuspensionFields({
-            motivo: motivoCheck.motivo,
-            adminUid: req.authUser!.uid,
-            nowIso,
-            nextTokenValidAfter,
-          })
-        );
+        const suspensionFields = buildSuspensionFields({
+          motivo: motivoCheck.motivo,
+          adminUid: req.authUser!.uid,
+          nowIso,
+          nextTokenValidAfter,
+        });
+        await store.updateAccountFields(cuentaUid, suspensionFields);
+        const updatedAccount = { ...account, ...suspensionFields };
+        let accountState: Record<string, unknown> | undefined;
+        try {
+          const [persona, links] = await Promise.all([
+            readAccountPersona(updatedAccount),
+            readAccountAuthLinks(updatedAccount.uid),
+          ]);
+          accountState = buildSingleAccountAuthState({
+            account: updatedAccount,
+            persona,
+            links,
+            adminCtx: {
+              firebaseUid: req.authUser?.firebaseUid,
+              signInProvider: req.authUser?.signInProvider,
+              firebaseEmail: req.authUser?.firebaseEmail,
+            },
+            currentAuthUid: req.authUser!.uid,
+          });
+        } catch {
+          // La operación ya está aplicada: si no se puede reconstruir el estado,
+          // la UI conserva su estado local en lugar de recibir una foto parcial.
+          accountState = undefined;
+        }
 
         const detail = buildSuspensionAuditDetail({
           accion: 'SUSPENDER',
@@ -4662,6 +4820,8 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           activo: account.activo, // la cuenta sigue activa; solo se bloquea el acceso
           suspensionFecha: nowIso,
           sesionesAnterioresInvalidadas: true,
+          accountState,
+          cuenta: sanitizeAccountForClient(updatedAccount),
           message: 'Acceso suspendido. La cuenta se conserva íntegra (UID, rol, unidad, personaId, relaciones e históricos) y el titular no podrá iniciar sesión hasta la reactivación.',
         });
       } catch (err: any) {
@@ -4711,14 +4871,33 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
         const nowIso = new Date().toISOString();
         // tokenValidAfter se CONSERVA: las sesiones anteriores a la suspensión permanecen invalidadas.
-        await store.updateAccountFields(
-          cuentaUid,
-          buildReactivationFields({
-            motivo: motivoCheck.motivo,
-            adminUid: req.authUser!.uid,
-            nowIso,
-          })
-        );
+        const reactivationFields = buildReactivationFields({
+          motivo: motivoCheck.motivo,
+          adminUid: req.authUser!.uid,
+          nowIso,
+        });
+        await store.updateAccountFields(cuentaUid, reactivationFields);
+        const updatedAccount = { ...account, ...reactivationFields };
+        let accountState: Record<string, unknown> | undefined;
+        try {
+          const [persona, links] = await Promise.all([
+            readAccountPersona(updatedAccount),
+            readAccountAuthLinks(updatedAccount.uid),
+          ]);
+          accountState = buildSingleAccountAuthState({
+            account: updatedAccount,
+            persona,
+            links,
+            adminCtx: {
+              firebaseUid: req.authUser?.firebaseUid,
+              signInProvider: req.authUser?.signInProvider,
+              firebaseEmail: req.authUser?.firebaseEmail,
+            },
+            currentAuthUid: req.authUser!.uid,
+          });
+        } catch {
+          accountState = undefined;
+        }
 
         const detail = buildSuspensionAuditDetail({
           accion: 'REACTIVAR',
@@ -4744,6 +4923,8 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           cuentaUid,
           accesoSuspendido: false,
           reactivacionFecha: nowIso,
+          accountState,
+          cuenta: sanitizeAccountForClient(updatedAccount),
           message: 'Acceso reactivado. La cuenta y sus datos no se han recreado ni recuperado: se conserva íntegra; el titular puede iniciar sesión de nuevo.',
         });
       } catch (err: any) {
@@ -4786,6 +4967,21 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         const body = (req.body || {}) as Record<string, unknown>;
         const cuentaUid = String(body.cuentaUid || '').trim();
         const confirmed = body.confirm === true || body.confirmacion === true;
+        const modeRaw = String(body.mode || 'GENERATE').trim().toUpperCase();
+        if (modeRaw !== 'GENERATE' && modeRaw !== 'MANUAL') {
+          return res.status(400).json({
+            success: false,
+            code: 'INVALID_MODE',
+            error: 'Modo de activación inicial no válido. Usa GENERATE (histórico) o MANUAL (contraseña elegida).',
+          });
+        }
+        if (modeRaw === 'MANUAL' && typeof body.temporaryPassword !== 'string') {
+          return res.status(400).json({
+            success: false,
+            code: 'MANUAL_PASSWORD_REQUIRED',
+            error: 'Debes indicar la contraseña temporal elegida para la activación manual.',
+          });
+        }
 
         if (!cuentaUid) {
           return res.status(400).json({
@@ -4853,18 +5049,24 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           });
         }
 
-        // Sin duplicados: ninguna otra cuenta histórica para la misma persona
-        // FAIL-CLOSED: sin poder leer /cuentas completo no se garantiza la ausencia de duplicados.
-        if (!store.listAccountsAdmin) {
+        // Sin duplicados: ninguna otra cuenta histórica para la misma persona.
+        // Consulta dirigida por personaId; fallback al listado completo en almacenes legacy.
+        if (!store.listAccountsByPersonaId && !store.listAccountsAdmin) {
           return res.status(501).json({
             success: false,
             code: 'AUTH_STATE_UNAVAILABLE',
             error: 'El almacén actual no implementa lectura administrativa de cuentas. Activación detenida sin modificar nada.',
           });
         }
-        let allAccounts: typeof account[];
+        let personaAccounts: StoredAccountRecord[];
         try {
-          allAccounts = await store.listAccountsAdmin();
+          personaAccounts = store.listAccountsByPersonaId
+            ? (await store.listAccountsByPersonaId(account.personaId)).filter(
+                (a) => a.personaId === account.personaId
+              )
+            : (await store.listAccountsAdmin!()).filter(
+                (a) => a.personaId && a.personaId === account.personaId
+              );
         } catch {
           return res.status(503).json({
             success: false,
@@ -4872,9 +5074,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             error: 'No se pudo verificar la existencia de duplicados en este momento. Activación detenida sin modificar nada.',
           });
         }
-        const duplicated = allAccounts.filter(
-          (a) => a.personaId && a.personaId === account.personaId && a.uid !== account.uid
-        );
+        const duplicated = personaAccounts.filter((a) => a.uid !== account.uid);
         if (duplicated.length > 0) {
           return res.status(409).json({
             success: false,
@@ -4883,17 +5083,45 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           });
         }
 
-        // Identidad Firebase ya vinculada a la cuenta O a la persona (cualquier método)
-        if (!store.listAuthLinksAdmin) {
+        // Identidad Firebase ya vinculada a la cuenta O a la persona (cualquier método).
+        // Dos consultas dirigidas (cuenta y persona) sustituyen el listado completo.
+        if (
+          !store.listAuthLinksByCuentaUid &&
+          !store.listAuthLinksByPersonaId &&
+          !store.listAuthLinksAdmin
+        ) {
           return res.status(501).json({
             success: false,
             code: 'AUTH_STATE_UNAVAILABLE',
             error: 'El almacén actual no implementa lectura administrativa de vínculos. Activación detenida sin modificar nada.',
           });
         }
-        let links: AuthLinkRecord[];
+        let relatedLinks: AuthLinkRecord[];
         try {
-          links = await store.listAuthLinksAdmin();
+          if (store.listAuthLinksByCuentaUid && store.listAuthLinksByPersonaId) {
+            const [byAccountRaw, byPersonaRaw] = await Promise.all([
+              store.listAuthLinksByCuentaUid(account.uid),
+              store.listAuthLinksByPersonaId(persona.id),
+            ]);
+            const byAccount = byAccountRaw.filter((l) => l.cuentaUid === account.uid);
+            const byPersona = byPersonaRaw.filter((l) => l.personaId === persona.id);
+            const seen = new Set<string>();
+            relatedLinks = [...byAccount, ...byPersona].filter((l) => {
+              const key = `${l.firebaseUid}:${l.cuentaUid}:${l.personaId || ''}`;
+              if (seen.has(key)) return false;
+              seen.add(key);
+              return true;
+            });
+          } else {
+            // Fail-closed: una activación inicial exige lecturas dirigidas. Si el almacén
+            // no las implementa, no se descarga la colección completa ni se activa.
+            return res.status(503).json({
+              success: false,
+              code: 'AUTH_STATE_UNAVAILABLE',
+              error:
+                'El almacén actual no soporta consultas dirigidas de vínculos. Activación detenida sin modificar nada.',
+            });
+          }
         } catch {
           return res.status(503).json({
             success: false,
@@ -4901,9 +5129,6 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             error: 'No se pudo verificar el estado de los vínculos en este momento. Activación detenida sin modificar nada.',
           });
         }
-        const relatedLinks = links.filter(
-          (l) => l.cuentaUid === account.uid || (l.personaId && l.personaId === persona.id)
-        );
         if (relatedLinks.length > 0) {
           const adminCtxLocal = {
             firebaseUid: req.authUser?.firebaseUid,
@@ -4944,9 +5169,25 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           });
         }
 
+        const chosenPassword =
+          modeRaw === 'MANUAL' ? String(body.temporaryPassword || '') : derived.derivedPassword;
+        if (modeRaw === 'MANUAL') {
+          const policy = validateStrongPassword(chosenPassword, {
+            username: cleanUsername,
+            nombre: account.nombre,
+          });
+          if (!policy.valid) {
+            return res.status(400).json({
+              success: false,
+              code: 'WEAK_PASSWORD',
+              error: `La contraseña temporal no cumple la política del portal: ${policy.errors.join(' ')}`,
+            });
+          }
+        }
+
         let createdAuth;
         try {
-          createdAuth = await signUpWithEmailPasswordRest(canonicalEmail, derived.derivedPassword, {
+          createdAuth = await signUpWithEmailPasswordRest(canonicalEmail, chosenPassword, {
             fetchImpl: options.authRestFetchImpl,
           });
         } catch (err: any) {
@@ -4973,14 +5214,16 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           throw err;
         }
 
+        let linkedFechaVinculacion: string | null = null;
         try {
-          await store.linkLegacyAccountToFirebaseAuth({
+          const linked = await store.linkLegacyAccountToFirebaseAuth({
             firebaseUid: createdAuth.localId,
             cuentaUid: account.uid,
             linkedByAdminUid: req.authUser!.uid,
             authMethod: 'PASSWORD_LOCAL',
             technicalEmail: canonicalEmail,
           });
+          linkedFechaVinculacion = linked?.fechaVinculacion ?? null;
         } catch (err: any) {
           if (err instanceof AuthLinkConflictError) {
             return res.status(409).json({
@@ -5009,6 +5252,27 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           deleteLegacyPlaintextPassword: true,
         });
 
+        const accountState = buildSingleAccountAuthState({
+          account: { ...account, ...fieldsToUpdate },
+          persona,
+          links: [
+            {
+              firebaseUid: createdAuth.localId,
+              cuentaUid: account.uid,
+              personaId: account.personaId ?? null,
+              authMethod: 'PASSWORD_LOCAL',
+              technicalEmail: canonicalEmail,
+              fechaVinculacion: linkedFechaVinculacion ?? new Date().toISOString(),
+            },
+          ],
+          adminCtx: {
+            firebaseUid: req.authUser?.firebaseUid,
+            signInProvider: req.authUser?.signInProvider,
+            firebaseEmail: req.authUser?.firebaseEmail,
+          },
+          currentAuthUid: req.authUser!.uid,
+        });
+
         recordSecurityAudit(
           req,
           {
@@ -5016,7 +5280,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             actorUid: req.authUser!.uid,
             actorRol: req.authUser!.rol,
             outcome: 'SUCCESS',
-            detail: `Activación inicial (apellido+rol) para cuenta histórica ${account.uid} (rol=${account.rol}, personaId=${account.personaId}). Cambio obligatorio en el primer acceso. El identificador inicial NO se registra: coincide con la contraseña inicial y es secreto transitorio.`,
+            detail: `Activación inicial (${modeRaw === 'MANUAL' ? 'contraseña elegida por administración' : 'apellido+rol'}) para cuenta histórica ${account.uid} (rol=${account.rol}, personaId=${account.personaId}). Cambio obligatorio en el primer acceso. La contraseña NO se registra.`,
           },
           persistAudit
         );
@@ -5029,12 +5293,16 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           rol: account.rol,
           canonicalEmail,
           requiereCambioCredenciales: true,
+          accountState,
+          cuenta: sanitizeAccountForClient({ ...account, ...fieldsToUpdate }),
           initialCredentials: {
             username: cleanUsername,
-            password: derived.derivedPassword,
+            password: chosenPassword,
           },
           message:
-            'Activación inicial completada. Entrega las credenciales iniciales al usuario: en su primer acceso la aplicación le obligará a establecer una contraseña personal.',
+            modeRaw === 'MANUAL'
+              ? 'Activación inicial completada con la contraseña elegida. Entrégala al usuario: en su primer acceso la aplicación le obligará a establecer una contraseña personal.'
+              : 'Activación inicial completada. Entrega las credenciales iniciales al usuario: en su primer acceso la aplicación le obligará a establecer una contraseña personal.',
         });
       } catch (err: any) {
         console.error('[Admin Activación Inicial] Error interno:', err?.message || err);
@@ -5374,11 +5642,8 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           });
         }
 
-        const existingLinks = store.listAuthLinksAdmin
-          ? await store.listAuthLinksAdmin().catch(() => [] as AuthLinkRecord[])
-          : [];
-        const workingLinks = [...existingLinks];
-
+        // Cada cuenta se procesa con lectura dirigida de SUS vínculos; no se descarga
+        // /auth_links completo para el lote (escala con el tamaño total de la colección).
         const results: SingleAccountActivationResult[] = [];
         const summary = {
           total: uniqueUids.length,
@@ -5395,20 +5660,10 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
               req,
               cuentaUid,
               mode: 'GENERATE_TEMP',
-              allLinks: workingLinks,
             });
             results.push(item);
             if (item.ok && item.status === 'ACTIVATED') {
               summary.activated += 1;
-              if (item.firebaseUid) {
-                workingLinks.push({
-                  firebaseUid: item.firebaseUid,
-                  cuentaUid: item.cuentaUid,
-                  personaId: null,
-                  authMethod: 'PASSWORD_LOCAL',
-                  technicalEmail: item.canonicalEmail,
-                });
-              }
             } else if (item.status === 'SKIPPED_ALREADY_ACTIVE') {
               summary.skippedAlreadyActive += 1;
             } else if (item.status === 'SKIPPED_DISABLED') {
