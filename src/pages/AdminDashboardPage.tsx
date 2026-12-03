@@ -116,7 +116,20 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const [isNuevoCicloModalOpen, setIsNuevoCicloModalOpen] = useState(false);
   const [isAdminAusenciasUSOpen, setIsAdminAusenciasUSOpen] = useState(false);
 
-  const cargarDatosOperativos = async () => {
+  const operationalLoadRef = React.useRef<{
+    inFlight: Promise<void> | null;
+    lastStartedAt: number;
+  }>({ inFlight: null, lastStartedAt: 0 });
+
+  const cargarDatosOperativos = async (options?: { force?: boolean }) => {
+    const now = Date.now();
+    // Deduplica ráfagas concurrentes (montaje + eventos) compartiendo la promesa.
+    if (operationalLoadRef.current.inFlight) {
+      return operationalLoadRef.current.inFlight;
+    }
+    operationalLoadRef.current.lastStartedAt = now;
+
+    const run = (async () => {
     setLoadingAcciones(true);
     try {
       const cuadrantes = await getCuadrantes({ tipoServicio: 'GUARDIA' });
@@ -145,10 +158,20 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     } finally {
       setLoadingAcciones(false);
     }
+    })();
+
+    operationalLoadRef.current.inFlight = run;
+    try {
+      await run;
+    } finally {
+      if (operationalLoadRef.current.inFlight === run) {
+        operationalLoadRef.current.inFlight = null;
+      }
+    }
   };
 
   useEffect(() => {
-    cargarDatosOperativos();
+    cargarDatosOperativos({ force: true });
 
     const unsubscribeSolicitudes = subscribeSolicitudesCambio((sols) => {
       setSolicitudes(sols);
@@ -159,21 +182,27 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     });
 
     const handleActualizacion = () => {
-      cargarDatosOperativos();
+      // Los eventos de cambios/ausencias representan escrituras reales: refrescan
+      // siempre; sólo se colapsan si ya hay otra recarga en vuelo.
+      cargarDatosOperativos({ force: true });
+    };
+    const handleFocus = () => {
+      // El foco sólo refresca si los datos tienen más de 60 segundos.
+      if (Date.now() - operationalLoadRef.current.lastStartedAt >= 60_000) {
+        cargarDatosOperativos();
+      }
     };
 
     window.addEventListener('cambios_updated', handleActualizacion);
-    window.addEventListener('notificaciones_updated', handleActualizacion);
     window.addEventListener('ausencias_us_updated', handleActualizacion);
-    window.addEventListener('focus', handleActualizacion);
+    window.addEventListener('focus', handleFocus);
 
     return () => {
       unsubscribeSolicitudes();
       unsubscribeAusenciasUS();
       window.removeEventListener('cambios_updated', handleActualizacion);
-      window.removeEventListener('notificaciones_updated', handleActualizacion);
       window.removeEventListener('ausencias_us_updated', handleActualizacion);
-      window.removeEventListener('focus', handleActualizacion);
+      window.removeEventListener('focus', handleFocus);
     };
   }, []);
 
@@ -188,7 +217,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
         if (sol) {
           setModalSolicitudAdmin(sol);
         }
-        await cargarDatosOperativos();
+        await cargarDatosOperativos({ force: true });
         if (onClearPendingSolicitud) {
           onClearPendingSolicitud();
         }
@@ -255,7 +284,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       });
 
       if (res.success) {
-        await cargarDatosOperativos();
+        await cargarDatosOperativos({ force: true });
         if (onRefreshPersonal) await onRefreshPersonal();
         setModalSolicitudAdmin({
           ...sol,
@@ -286,7 +315,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
         personas: personalCompleto,
       });
       alert(res.message);
-      await cargarDatosOperativos();
+      await cargarDatosOperativos({ force: true });
       if (onRefreshPersonal) await onRefreshPersonal();
     } catch (err: any) {
       alert(`Error inesperado al rechazar: ${err?.message || err}`);
@@ -305,7 +334,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       servicios,
     });
     alert(res.message);
-    cargarDatosOperativos();
+    cargarDatosOperativos({ force: true });
   };
 
   // Ausencias U.S. pendientes de resolución
@@ -320,7 +349,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       adminInfo,
     });
     if (res.success) {
-      await cargarDatosOperativos();
+      await cargarDatosOperativos({ force: true });
     } else {
       alert(`No se pudo autorizar el permiso: ${res.message}`);
     }
@@ -337,7 +366,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       adminInfo,
     });
     alert(res.message);
-    await cargarDatosOperativos();
+    await cargarDatosOperativos({ force: true });
   };
 
   return (
@@ -962,7 +991,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
         cicloNombre={cuadranteActivo?.nombre}
         onSaved={async () => {
           if (onRefreshPersonal) await onRefreshPersonal();
-          cargarDatosOperativos();
+          cargarDatosOperativos({ force: true });
         }}
       />
 
@@ -973,7 +1002,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
         adminInfo={adminInfo}
         onCicloCompletado={async () => {
           if (onRefreshPersonal) await onRefreshPersonal();
-          cargarDatosOperativos();
+          cargarDatosOperativos({ force: true });
         }}
       />
 
@@ -987,7 +1016,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
         personas={todasLasPersonas && todasLasPersonas.length > 0 ? todasLasPersonas : personas}
         onResolved={async () => {
           setModalSolicitudAdmin(null);
-          await cargarDatosOperativos();
+          await cargarDatosOperativos({ force: true });
           if (onRefreshPersonal) await onRefreshPersonal();
         }}
       />

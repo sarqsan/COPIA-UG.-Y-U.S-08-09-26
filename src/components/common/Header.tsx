@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { useAuth } from '../../firebase/context';
 import { Badge } from './Badge';
 import {
@@ -14,7 +14,6 @@ import { NotificacionesModal } from '../notificaciones/NotificacionesModal';
 import { CambiarPasswordModal } from '../auth/CambiarPasswordModal';
 import { MiPerfilAliasModal } from '../auth/MiPerfilAliasModal';
 import { ConsultaAvisoPrivacidadModal } from '../auth/ConsultaAvisoPrivacidadModal';
-import { getNotificaciones, subscribeNotificaciones } from '../../services/notificacionesService';
 import { formatUsuarioUG, NOMBRE_GRUPO_UG } from '../../utils/ugNomenclatura';
 import { getVisibleAlias } from '../../utils/aliasHelper';
 
@@ -24,7 +23,15 @@ interface HeaderProps {
 }
 
 export const Header: React.FC<HeaderProps> = ({ onToggleMobileMenu, onNavigateTab }) => {
-  const { currentCuenta, currentPersona, rol, logout, dataProtectionStatus } = useAuth();
+  const {
+    currentCuenta,
+    currentPersona,
+    rol,
+    logout,
+    dataProtectionStatus,
+    notificaciones,
+    refreshNotificaciones,
+  } = useAuth();
   const userTipoServicio: 'GUARDIA' | 'US' =
     currentPersona?.grupo === 'US_SEGURIDAD' || currentCuenta?.tipoServicio === 'US'
       ? 'US'
@@ -34,44 +41,7 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileMenu, onNavigateTa
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
   const [isPerfilAliasModalOpen, setIsPerfilAliasModalOpen] = useState(false);
   const [isAvisoPrivacidadOpen, setIsAvisoPrivacidadOpen] = useState(false);
-  const [unreadCount, setUnreadCount] = useState(0);
-
-  const fetchNotifsCount = async () => {
-    try {
-      const notifs = await getNotificaciones(
-        currentPersona?.id,
-        currentCuenta?.uid,
-        rol === 'ADMIN',
-        rol === 'ADMIN' ? undefined : userTipoServicio
-      );
-      setUnreadCount((notifs || []).filter((n) => !n.leida).length);
-    } catch (err) {
-      console.warn('Error notifs count header:', err);
-    }
-  };
-
-  useEffect(() => {
-    fetchNotifsCount();
-
-    const unsubscribe = subscribeNotificaciones(
-      (notifs) => {
-        setUnreadCount((notifs || []).filter((n) => !n.leida).length);
-      },
-      currentPersona?.id,
-      currentCuenta?.uid,
-      rol === 'ADMIN',
-      rol === 'ADMIN' ? undefined : userTipoServicio
-    );
-
-    const handleUpdate = () => {
-      fetchNotifsCount();
-    };
-    window.addEventListener('notificaciones_updated', handleUpdate);
-    return () => {
-      unsubscribe();
-      window.removeEventListener('notificaciones_updated', handleUpdate);
-    };
-  }, [currentPersona?.id, currentCuenta?.uid, rol, userTipoServicio]);
+  const unreadCount = (notificaciones || []).filter((n) => !n.leida).length;
 
   return (
     <>
@@ -222,7 +192,7 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileMenu, onNavigateTa
       isOpen={isNotifsOpen}
       onClose={() => {
         setIsNotifsOpen(false);
-        fetchNotifsCount();
+        refreshNotificaciones().catch(() => {});
       }}
       personaId={currentPersona?.id}
       uid={currentCuenta?.uid}

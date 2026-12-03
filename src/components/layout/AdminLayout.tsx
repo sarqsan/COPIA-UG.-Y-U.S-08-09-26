@@ -70,7 +70,7 @@ import { ProximamentePage } from '../../pages/ProximamentePage';
 import { DocumentosCambioSection } from '../cambios/DocumentosCambioSection';
 import { PatrullasModule } from '../patrullas/PatrullasModule';
 import { RespaldosModuleView } from '../backups/RespaldosModuleView';
-import { asegurarBackupDiario } from '../../services/backupRestoreService';
+import { asegurarBackupDiario, obtenerFechaDiaStr } from '../../services/backupRestoreService';
 import { AvisoProgramadoCuadrantesModal } from '../configuracion/AvisoProgramadoCuadrantesModal';
 import {
   getAvisoProgramadoConfig,
@@ -81,6 +81,35 @@ import {
   EmailProgramacionConfig,
   evaluarAvisoProgramadoPendiente,
 } from '../../services/emailProgramacionScheduleHelper';
+
+// Guardas de sesión para evitar repetir comprobaciones administrativas costosas
+// cada vez que el layout se vuelve a montar (navegación, impersonación, recargas de vista).
+const ADMIN_SESSION_FLAG_PREFIX = 'admin-layout:';
+const hasAdminSessionFlag = (key: string): boolean => {
+  try {
+    return typeof sessionStorage !== 'undefined' && sessionStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+};
+const setAdminSessionFlag = (key: string): void => {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(key, '1');
+    }
+  } catch {
+    // Almacenamiento no disponible: la comprobación seguirá siendo idempotente en Firestore.
+  }
+};
+const clearAdminSessionFlag = (key: string): void => {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(key);
+    }
+  } catch {
+    // Ignorado.
+  }
+};
 
 export const AdminLayout: React.FC = () => {
   const { currentCuenta, isImpersonating, startReadOnlyImpersonation } = useAuth();
@@ -111,40 +140,87 @@ export const AdminLayout: React.FC = () => {
   const [mostrarModalAviso, setMostrarModalAviso] = useState(false);
   const slotsPospuestosRef = React.useRef<Set<string>>(new Set());
   const slotsNotificadosRef = React.useRef<Set<string>>(new Set());
-  const indicesSyncTriggeredRef = React.useRef<boolean>(false);
+  const auditLogsRequestRef = React.useRef<{
+    key: string;
+    promise: Promise<AuditLog[]>;
+  } | null>(null);
+  const latestAuditRequestKeyRef = React.useRef<string>('');
+
+  // La auditoría se carga sólo para las vistas que la muestran y con el límite
+  // mínimo necesario: 5 registros en el panel, 100 en historial/detalle.
+  const loadAuditLogsForView = async (
+    tab: AdminTab = activeTab,
+    persona: Persona | null = selectedPersona
+  ) => {
+    const maxResults = persona || tab === 'historial' ? 100 : tab === 'inicio' ? 5 : 0;
+    if (maxResults === 0) return;
+
+    const key = `${tab}|${persona?.id || ''}|${maxResults}`;
+    latestAuditRequestKeyRef.current = key;
+    try {
+      let request = auditLogsRequestRef.current;
+      if (!request || request.key !== key) {
+        const promise = getAuditLogs({ maxResults });
+        request = { key, promise };
+        auditLogsRequestRef.current = request;
+        const clearRequest = () => {
+          if (auditLogsRequestRef.current?.promise === promise) {
+            auditLogsRequestRef.current = null;
+          }
+        };
+        // `.then(ok, error)` evita un rechazo derivado sin manejar si la lectura falla.
+        promise.then(clearRequest, clearRequest);
+      }
+      const logs = await request.promise;
+      // Evita que una respuesta de una vista anterior pise la vista activa.
+      if (latestAuditRequestKeyRef.current === key) {
+        setAuditLogs(logs);
+      }
+    } catch (err) {
+      console.warn('No se pudieron cargar los registros de auditoría:', err);
+    }
+  };
+
+  const ensureAdminSessionMaintenance = () => {
+    if (currentCuenta?.rol === 'ADMIN' && !isImpersonating) {
+      // Sincronización idempotente y exclusiva de ADMIN de /directorio_operativo y cupos Zero-IAM.
+      // Una vez por sesión de pestaña y cuenta administradora, no una por remontaje.
+      const adminUid = currentCuenta?.uid || 'admin';
+      const syncKey = `${ADMIN_SESSION_FLAG_PREFIX}indices:${adminUid}`;
+      if (!hasAdminSessionFlag(syncKey)) {
+        setAdminSessionFlag(syncKey);
+        sincronizarIndicesZeroIamAdmin().catch(() => {
+          clearAdminSessionFlag(syncKey);
+        });
+      }
+    }
+
+    // Asegurar copias diarias en segundo plano para ambas unidades. El ID canónico
+    // ya garantiza idempotencia; la marca de sesión evita repetir getDoc en cada remontaje.
+    const fechaDia = obtenerFechaDiaStr();
+    (['GUARDIA', 'US'] as TipoServicio[]).forEach((tipoServicio) => {
+      const backupKey = `${ADMIN_SESSION_FLAG_PREFIX}backup:${tipoServicio}:${fechaDia}`;
+      if (hasAdminSessionFlag(backupKey)) return;
+      setAdminSessionFlag(backupKey);
+      asegurarBackupDiario(tipoServicio, {
+        uid: currentCuenta?.uid || 'admin',
+        nombre: currentCuenta?.nombre || 'Administrador',
+        rol: currentCuenta?.rol,
+      }).catch(() => {
+        clearAdminSessionFlag(backupKey);
+      });
+    });
+  };
 
   const fetchAllData = async () => {
     try {
-      const [fetchedPersonas, fetchedCuentas, fetchedLogs] = await Promise.all([
+      const [fetchedPersonas, fetchedCuentas] = await Promise.all([
         getPersonas(),
         getCuentas(),
-        getAuditLogs({ maxResults: 100 }),
       ]);
       setPersonas(fetchedPersonas);
       setCuentas(fetchedCuentas);
-      setAuditLogs(fetchedLogs);
-
-      // Sincronización idempotente y exclusiva de ADMIN de /directorio_operativo y cupos Zero-IAM
-      if (
-        !indicesSyncTriggeredRef.current &&
-        currentCuenta?.rol === 'ADMIN' &&
-        !isImpersonating
-      ) {
-        indicesSyncTriggeredRef.current = true;
-        sincronizarIndicesZeroIamAdmin().catch(() => {});
-      }
-
-      // Asegurar copias diarias en segundo plano para ambas unidades
-      asegurarBackupDiario('GUARDIA', {
-        uid: currentCuenta?.uid || 'admin',
-        nombre: currentCuenta?.nombre || 'Administrador',
-        rol: currentCuenta?.rol,
-      }).catch(() => {});
-      asegurarBackupDiario('US', {
-        uid: currentCuenta?.uid || 'admin',
-        nombre: currentCuenta?.nombre || 'Administrador',
-        rol: currentCuenta?.rol,
-      }).catch(() => {});
+      await loadAuditLogsForView();
     } catch (err) {
       console.error('Error fetching admin data:', err);
     } finally {
@@ -190,6 +266,7 @@ export const AdminLayout: React.FC = () => {
 
   useEffect(() => {
     fetchAllData();
+    ensureAdminSessionMaintenance();
     verificarAvisoProgramado();
 
     const intervalId = setInterval(() => {
@@ -208,6 +285,13 @@ export const AdminLayout: React.FC = () => {
       window.removeEventListener('focus', handleAvisoUpdate);
     };
   }, []);
+
+  useEffect(() => {
+    loadAuditLogsForView(activeTab, selectedPersona);
+    // Sólo al cambiar de vista o de persona seleccionada; las mutaciones refrescan
+    // la auditoría desde fetchAllData() con el mismo deduplicador en vuelo.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, selectedPersona?.id]);
 
   const adminInfo = {
     uid: currentCuenta?.uid || 'admin-system',

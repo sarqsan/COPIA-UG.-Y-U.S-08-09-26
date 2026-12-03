@@ -21,7 +21,6 @@ import {
   aceptarCoberturaImaginaria,
   confirmarRecepcionAvisoImaginaria,
 } from '../services/ausenciasService';
-import { getNotificaciones, subscribeNotificaciones } from '../services/notificacionesService';
 import { registrarAccionAudit } from '../services/auditService';
 import { SolicitarCambioModal } from '../components/cambios/SolicitarCambioModal';
 import { ResponderContraofertaModal } from '../components/cambios/ResponderContraofertaModal';
@@ -46,7 +45,7 @@ import {
   calcularBalanceDiasPersona,
   HORAS_POR_DIA_AUSENCIA_O_PRESENTE,
 } from '../services/bolsaDiasService';
-import { getPatrullas } from '../services/patrullaService';
+import { getPatrullas, getPatrullasDesdeCacheLocal } from '../services/patrullaService';
 import { Patrulla } from '../types/patrullaTypes';
 import { CuadranteGeneralExcelView } from '../components/cuadrante/CuadranteGeneralExcelView';
 import {
@@ -99,6 +98,8 @@ export const UserPortalPage: React.FC = () => {
     isImpersonating,
     impersonationState,
     exitReadOnlyImpersonation,
+    notificaciones,
+    refreshNotificaciones,
   } = useAuth();
 
   // Modo Simulación estrictamente en memoria y de SOLO LECTURA (R-07)
@@ -126,7 +127,6 @@ export const UserPortalPage: React.FC = () => {
   const [servicios, setServicios] = useState<ServicioDia[]>([]);
   const [solicitudes, setSolicitudes] = useState<SolicitudCambio[]>([]);
   const [incidencias, setIncidencias] = useState<IncidenciaAusencia[]>([]);
-  const [notificaciones, setNotificaciones] = useState<Notificacion[]>([]);
 
   // Pestañas activas en el portal del usuario
   const [activeTab, setActiveTab] = useState<'proximos' | 'imaginarias' | 'solicitudes' | 'documentos' | 'bajas' | 'calendario' | 'cuadranteGeneral' | 'ausenciasUS' | 'patrullas'>('proximos');
@@ -196,10 +196,20 @@ export const UserPortalPage: React.FC = () => {
         return cuadranteDefault;
       });
 
-      // Cargar servicios de AMBOS cuadrantes para unificar la visualización de todos los servicios
+      // Cargar servicios de AMBOS cuadrantes para unificar la visualización de todos los servicios.
+      // Las incidencias se leen una sola vez y se reparten por cuadrante en memoria:
+      // antes se repetía la misma consulta completa una vez por cada cuadrante confirmado.
       const srvMap: Record<string, ServicioDia[]> = {};
       let todosServicios: ServicioDia[] = [];
       let todasIncidencias: IncidenciaAusencia[] = [];
+      let incidenciasCargadas: IncidenciaAusencia[] = [];
+      if (confirmados.length > 0) {
+        try {
+          incidenciasCargadas = await getIncidenciasAusencia();
+        } catch (e) {
+          incidenciasCargadas = [];
+        }
+      }
 
       for (const c of confirmados) {
         const srvsRaw = await getServiciosByCuadranteId(c.id);
@@ -222,11 +232,9 @@ export const UserPortalPage: React.FC = () => {
         srvMap[c.id] = srvs;
         todosServicios = todosServicios.concat(srvs);
 
-        try {
-          const incs = await getIncidenciasAusencia(c.id);
+        const incs = incidenciasCargadas.filter((i) => i.cuadranteId === c.id);
+        if (incs.length > 0) {
           todasIncidencias = todasIncidencias.concat(incs);
-        } catch (e) {
-          // Ignorar si no hay incidencias
         }
       }
 
@@ -248,27 +256,24 @@ export const UserPortalPage: React.FC = () => {
         setSolicitudesAusenciaUS(ausUS);
       }
 
-      if (userTipoServicio !== 'US') {
-        try {
-          const todasPats = await getPatrullas();
+      // Una única lectura de patrullas por carga; el filtro personal se deriva en memoria.
+      let todasPats: Patrulla[] = [];
+      try {
+        todasPats = await getPatrullas();
+        if (userTipoServicio !== 'US') {
           setTodasLasPatrullas(todasPats);
-        } catch (e) {
-          console.warn('No se pudieron cargar todas las patrullas:', e);
         }
+      } catch (e) {
+        console.warn('No se pudieron cargar todas las patrullas:', e);
       }
 
       if (currentPersona?.id) {
-        const pats = await getPatrullas({ personaId: currentPersona.id });
-        setMisPatrullas(pats);
+        setMisPatrullas(
+          todasPats.filter(
+            (p) => p.personaId === currentPersona.id || p.personaOriginalId === currentPersona.id
+          )
+        );
       }
-
-      const notifs = await getNotificaciones(
-        currentPersona?.id,
-        currentCuenta?.uid,
-        false,
-        userTipoServicio
-      );
-      setNotificaciones(notifs);
       // Los respaldos automáticos están restringidos exclusivamente a sesiones ADMIN autenticadas (R-10).
     } catch (err) {
       console.error('Error cargando datos de usuario:', err);
@@ -286,17 +291,6 @@ export const UserPortalPage: React.FC = () => {
       userTipoServicio,
       currentPersona?.id
     );
-
-    const unsubscribeNotificaciones = subscribeNotificaciones(
-      (notifs) => {
-        setNotificaciones(notifs);
-      },
-      currentPersona?.id,
-      currentCuenta?.uid,
-      false,
-      userTipoServicio
-    );
-
     const unsubscribeAusenciasUS =
       userTipoServicio === 'US'
         ? subscribeAusenciasUS(
@@ -307,21 +301,11 @@ export const UserPortalPage: React.FC = () => {
           )
         : () => {};
 
-    const handleUpdate = async () => {
-      if (currentPersona?.id || currentCuenta?.uid) {
-        const notifs = await getNotificaciones(
-          currentPersona?.id,
-          currentCuenta?.uid,
-          false,
-          userTipoServicio
-        );
-        setNotificaciones(notifs);
-      }
-    };
-    const handlePatrullasUpdate = async () => {
+    const handlePatrullasUpdate = () => {
       if (currentPersona?.id) {
-        const pats = await getPatrullas({ personaId: currentPersona.id });
-        setMisPatrullas(pats);
+        // Los escritores ya actualizaron memoria/localStorage antes de emitir el
+        // evento; no se repite la lectura completa de la colección.
+        setMisPatrullas(getPatrullasDesdeCacheLocal({ personaId: currentPersona.id }));
       }
     };
 
@@ -353,13 +337,10 @@ export const UserPortalPage: React.FC = () => {
       }
     }
 
-    window.addEventListener('notificaciones_updated', handleUpdate);
     window.addEventListener('patrullas_updated', handlePatrullasUpdate);
     return () => {
       unsubscribeSolicitudes();
-      unsubscribeNotificaciones();
       unsubscribeAusenciasUS();
-      window.removeEventListener('notificaciones_updated', handleUpdate);
       window.removeEventListener('patrullas_updated', handlePatrullasUpdate);
       if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
         navigator.serviceWorker.removeEventListener('message', handleFcmMessage);
@@ -2515,7 +2496,7 @@ export const UserPortalPage: React.FC = () => {
           isOpen={isNotificacionesOpen}
           onClose={() => {
             setIsNotificacionesOpen(false);
-            cargarDatos();
+            refreshNotificaciones().catch(() => {});
           }}
           personaId={currentPersona?.id}
           uid={currentCuenta?.uid}

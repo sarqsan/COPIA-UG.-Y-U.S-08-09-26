@@ -526,6 +526,54 @@ export const getPatrullas = async (filtro?: {
 };
 
 /**
+ * Proyecta las patrullas ya presentes en memoria/localStorage sin consultar Firestore.
+ * Los escritores del servicio actualizan la caché antes de emitir `patrullas_updated`,
+ * por lo que los manejadores de eventos pueden refrescar la vista sin otra lectura completa.
+ */
+export const getPatrullasDesdeCacheLocal = (filtro?: {
+  fechaInicio?: string;
+  fechaFin?: string;
+  personaId?: string;
+  estado?: EstadoPatrulla;
+}): Patrulla[] => {
+  // La restauración puede escribir la caché L2 y emitir el evento sin pasar por
+  // este servicio: se relee L2 para reflejar esos datos sin consultar Firestore.
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          memoryPatrullasCache = parsed;
+          const maxSec = memoryPatrullasCache.reduce(
+            (max, p) => Math.max(max, p.numeroSecuencial || 0),
+            0
+          );
+          memoryUltimoSecuencial = Math.max(memoryUltimoSecuencial, maxSec);
+        }
+      }
+    } catch {
+      // Se conserva la memoria vigente si el almacenamiento no está disponible.
+    }
+  }
+
+  let res = [...memoryPatrullasCache];
+  if (filtro?.fechaInicio) {
+    res = res.filter((p) => p.fecha >= filtro.fechaInicio!);
+  }
+  if (filtro?.fechaFin) {
+    res = res.filter((p) => p.fecha <= filtro.fechaFin!);
+  }
+  if (filtro?.personaId) {
+    res = res.filter((p) => p.personaId === filtro.personaId || p.personaOriginalId === filtro.personaId);
+  }
+  if (filtro?.estado) {
+    res = res.filter((p) => p.estado === filtro.estado);
+  }
+  return res.sort((a, b) => a.numeroSecuencial - b.numeroSecuencial);
+};
+
+/**
  * Crea una nueva patrulla con numeración secuencial persistente
  */
 export const crearPatrulla = async (params: {
