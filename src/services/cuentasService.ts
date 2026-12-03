@@ -62,6 +62,55 @@ const saveLocalCuentas = (cuentas: Cuenta[]) => {
   }
 };
 
+/**
+ * Aplica en memoria/local una cuenta ya conocida sin releer la colección completa.
+ * Se usa tras mutaciones que ya devuelven o permiten construir la cuenta resultante.
+ */
+const upsertLocalCuenta = (cuenta: Cuenta): Cuenta[] => {
+  const safe = sanitizeCuentaForClient(cuenta);
+  const current = memoryCuentasCache.length > 0 ? memoryCuentasCache : [];
+  const exists = current.some((c) => c.uid === safe.uid);
+  const next = exists
+    ? current.map((c) => (c.uid === safe.uid ? { ...c, ...safe } : c))
+    : [...current, safe];
+  saveLocalCuentas(next);
+  return next;
+};
+
+const removeLocalCuenta = (uid: string): Cuenta[] => {
+  const next = memoryCuentasCache.map((c) =>
+    c.uid === uid ? ({ ...c, activo: false, eliminadoLogico: true } as Cuenta) : c
+  );
+  saveLocalCuentas(next);
+  return next;
+};
+
+const readLocalCuentasSnapshot = (): Cuenta[] => {
+  if (memoryCuentasCache.length > 0) return memoryCuentasCache;
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_CUENTAS);
+      if (raw) {
+        const parsed = (JSON.parse(raw) as Cuenta[]).map(sanitizeCuentaForClient);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          memoryCuentasCache = parsed;
+          return parsed;
+        }
+      }
+    } catch {
+      // Ignorado: se reconstruirá con una lectura remota si procede.
+    }
+  }
+  return [];
+};
+
+/** Obtiene el censo local para reconciliar; sólo lee Firestore si no hay caché. */
+const resolveCuentasForMutation = async (): Promise<Cuenta[]> => {
+  const local = readLocalCuentasSnapshot();
+  if (local.length > 0) return local;
+  return getCuentas();
+};
+
 export const clearCuentasMemoryCache = () => {
   memoryCuentasCache = [];
 };
@@ -261,7 +310,7 @@ export const modificarCuenta = async (
   uid: string,
   updates: Partial<Cuenta>,
   adminInfo: { uid: string; nombre: string }
-): Promise<void> => {
+): Promise<Cuenta> => {
   assertNotImpersonating('modificarCuenta');
   const existing = await getCuentaByUid(uid);
   if (!existing) throw new Error('Cuenta no encontrada');
@@ -289,10 +338,11 @@ export const modificarCuenta = async (
     console.warn('Modificación de cuenta en Firestore diferida:', error);
   }
 
-  const actuales = await getCuentas();
-  const merged = actuales.map((c) =>
-    c.uid === uid ? sanitizeCuentaForClient({ ...c, ...safeUpdates }) : c
-  );
+  const actuales = await resolveCuentasForMutation();
+  const mergedCuenta = sanitizeCuentaForClient({ ...existing, ...safeUpdates });
+  const merged = actuales.some((c) => c.uid === uid)
+    ? actuales.map((c) => (c.uid === uid ? mergedCuenta : c))
+    : [...actuales, mergedCuenta];
   saveLocalCuentas(merged);
 
   await registrarAuditLog({
@@ -303,6 +353,7 @@ export const modificarCuenta = async (
     personaNombre: existing.nombre,
     detalles: `Cuenta ${uid} actualizada por ${adminInfo.nombre}.`,
   });
+  return mergedCuenta;
 };
 
 export const actualizarRolCuenta = async (
@@ -317,7 +368,7 @@ export const toggleEstadoCuenta = async (
   uid: string,
   activar: boolean,
   adminInfo: { uid: string; nombre: string }
-): Promise<void> => {
+): Promise<Cuenta> => {
   assertNotImpersonating('toggleEstadoCuenta');
   const existing = await getCuentaByUid(uid);
   if (!existing) throw new Error('Cuenta no encontrada');
@@ -328,8 +379,12 @@ export const toggleEstadoCuenta = async (
     console.warn('Error actualizando estado en Firestore:', error);
   }
 
-  const actuales = await getCuentas();
-  saveLocalCuentas(actuales.map((c) => (c.uid === uid ? { ...c, activo: activar } : c)));
+  const actuales = await resolveCuentasForMutation();
+  const mergedCuenta = sanitizeCuentaForClient({ ...existing, activo: activar });
+  const merged = actuales.some((c) => c.uid === uid)
+    ? actuales.map((c) => (c.uid === uid ? mergedCuenta : c))
+    : [...actuales, mergedCuenta];
+  saveLocalCuentas(merged);
 
   await registrarAuditLog({
     adminUid: adminInfo.uid,
@@ -339,12 +394,13 @@ export const toggleEstadoCuenta = async (
     personaNombre: existing.nombre,
     detalles: `Cuenta de ${existing.nombre} ${activar ? 'activada' : 'desactivada'}`,
   });
+  return mergedCuenta;
 };
 
 export const eliminarCuenta = async (
   uid: string,
   adminInfo: { uid: string; nombre: string }
-): Promise<void> => {
+): Promise<Cuenta> => {
   assertNotImpersonating('eliminarCuenta');
   const existing = await getCuentaByUid(uid);
   // NC-10 + PRESERVACIÓN DE DATOS: baja lógica alineada con firestore.rules (allow delete: if false)
@@ -359,8 +415,17 @@ export const eliminarCuenta = async (
     console.warn('Error desactivando cuenta en Firestore:', error);
   }
 
-  const actuales = await getCuentas();
-  saveLocalCuentas(actuales.map((c) => (c.uid === uid ? { ...c, activo: false } : c)));
+  const actuales = await resolveCuentasForMutation();
+  const mergedCuenta = sanitizeCuentaForClient({
+    ...existing,
+    activo: false,
+    ...({ eliminadoLogico: true, eliminadoEn: now } as Partial<Cuenta>),
+  } as Cuenta);
+  saveLocalCuentas(
+    actuales.some((c) => c.uid === uid)
+      ? actuales.map((c) => (c.uid === uid ? mergedCuenta : c))
+      : [...actuales, mergedCuenta]
+  );
 
   await registrarAuditLog({
     adminUid: adminInfo.uid,
@@ -370,6 +435,7 @@ export const eliminarCuenta = async (
     personaNombre: existing?.nombre || uid,
     detalles: `Cuenta ${uid} desactivada preservando trazabilidad histórica.`,
   });
+  return mergedCuenta;
 };
 
 export const registrarAccesoCuenta = async (uid: string): Promise<void> => {
@@ -397,8 +463,12 @@ export const actualizarPersonaCuenta = async (
   } catch {
     // Deferred
   }
-  const actuales = await getCuentas();
-  saveLocalCuentas(actuales.map((c) => (c.uid === uid ? { ...c, ...updates } : c)));
+  const actuales = await resolveCuentasForMutation();
+  saveLocalCuentas(
+    actuales.some((c) => c.uid === uid)
+      ? actuales.map((c) => (c.uid === uid ? sanitizeCuentaForClient({ ...c, ...updates }) : c))
+      : actuales
+  );
 
   if (adminInfo) {
     await registrarAuditLog({
@@ -449,9 +519,12 @@ export const actualizarNombreCuentaPorPersonaId = async (
   } catch {
     // Deferred
   }
-  const actuales = await getCuentas();
+  const actuales = await resolveCuentasForMutation();
+  const mergedCuenta = sanitizeCuentaForClient({ ...cuenta, nombre: nuevoNombre });
   saveLocalCuentas(
-    actuales.map((c) => (c.uid === cuenta.uid ? { ...c, nombre: nuevoNombre } : c))
+    actuales.some((c) => c.uid === cuenta.uid)
+      ? actuales.map((c) => (c.uid === cuenta.uid ? mergedCuenta : c))
+      : [...actuales, mergedCuenta]
   );
 };
 
@@ -557,10 +630,13 @@ export const actualizarCredencialesUsuario = async (
     if (!serverRes.success || !serverRes.cuenta) {
       throw new Error(serverRes.error || 'No se pudieron actualizar las credenciales en el servidor.');
     }
-    const actuales = await getCuentas();
-    const updated = actuales.map((c) => (c.uid === uid ? sanitizeCuentaForClient(serverRes.cuenta!) : c));
+    const actuales = await resolveCuentasForMutation();
+    const updatedCuenta = sanitizeCuentaForClient(serverRes.cuenta);
+    const updated = actuales.some((c) => c.uid === uid)
+      ? actuales.map((c) => (c.uid === uid ? updatedCuenta : c))
+      : [...actuales, updatedCuenta];
     saveLocalCuentas(updated);
-    return sanitizeCuentaForClient(serverRes.cuenta);
+    return updatedCuenta;
   }
 
   const existing = await getCuentaByUid(uid);
@@ -588,8 +664,12 @@ export const actualizarCredencialesUsuario = async (
   }
 
   const safeUpdated = sanitizeCuentaForClient({ ...existing, ...updates });
-  const actuales = await getCuentas();
-  saveLocalCuentas(actuales.map((c) => (c.uid === uid ? safeUpdated : c)));
+  const actuales = await resolveCuentasForMutation();
+  saveLocalCuentas(
+    actuales.some((c) => c.uid === uid)
+      ? actuales.map((c) => (c.uid === uid ? safeUpdated : c))
+      : [...actuales, safeUpdated]
+  );
 
   await registrarAuditLog({
     adminUid: uid,

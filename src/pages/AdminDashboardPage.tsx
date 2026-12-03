@@ -186,6 +186,12 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       // siempre; sólo se colapsan si ya hay otra recarga en vuelo.
       cargarDatosOperativos({ force: true });
     };
+    const handleAusenciasActualizadas = () => {
+      // La suscripción de ausencias_us ya actualiza `solicitudesUS` en memoria.
+      // No se relanza la carga operativa completa (cuadrantes + servicios +
+      // cambios + ausencias + incidencias) por cada evento interno del servicio.
+      setSolicitudesUS((prev) => [...prev]);
+    };
     const handleFocus = () => {
       // El foco sólo refresca si los datos tienen más de 60 segundos.
       if (Date.now() - operationalLoadRef.current.lastStartedAt >= 60_000) {
@@ -194,14 +200,14 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     };
 
     window.addEventListener('cambios_updated', handleActualizacion);
-    window.addEventListener('ausencias_us_updated', handleActualizacion);
+    window.addEventListener('ausencias_us_updated', handleAusenciasActualizadas);
     window.addEventListener('focus', handleFocus);
 
     return () => {
       unsubscribeSolicitudes();
       unsubscribeAusenciasUS();
       window.removeEventListener('cambios_updated', handleActualizacion);
-      window.removeEventListener('ausencias_us_updated', handleActualizacion);
+      window.removeEventListener('ausencias_us_updated', handleAusenciasActualizadas);
       window.removeEventListener('focus', handleFocus);
     };
   }, []);

@@ -329,7 +329,7 @@ export const crearPersona = async (
 
   try {
     await setDoc(personaRef, nuevaPersona);
-    sincronizarIndicesZeroIamAdmin().catch(() => {});
+    sincronizarIndicesZeroIamAdmin({ force: true }).catch(() => {});
   } catch (error) {
     console.warn('Error guardando persona en Firestore:', error);
   }
@@ -383,7 +383,7 @@ export const actualizarPersona = async (
   try {
     const docRef = doc(db, PERSONAS_COLLECTION, id);
     await setDoc(docRef, updates, { merge: true });
-    sincronizarIndicesZeroIamAdmin().catch(() => {});
+    sincronizarIndicesZeroIamAdmin({ force: true }).catch(() => {});
   } catch (error) {
     console.warn('Error actualizando persona en Firestore:', error);
   }

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Notificacion, TipoNotificacion, TipoServicio } from '../../types';
+import { useAuth } from '../../firebase/context';
 import {
-  getNotificaciones,
   marcarNotificacionLeida,
   marcarTodasNotificacionesLeidas,
 } from '../../services/notificacionesService';
@@ -41,6 +41,7 @@ export const NotificacionesModal: React.FC<NotificacionesModalProps> = ({
   tipoServicio,
   onNavigateTab,
 }) => {
+  const { notificaciones: sharedNotificaciones } = useAuth();
   const [notificaciones, setNotificaciones] = useState<Notificacion[]>([]);
   const [filtro, setFiltro] = useState<'todas' | 'no_leidas'>('todas');
   const [cargando, setCargando] = useState(false);
@@ -48,29 +49,16 @@ export const NotificacionesModal: React.FC<NotificacionesModalProps> = ({
 
   const readerKey = uid || (personaId ? `user-${personaId}` : isAdmin ? 'ADMIN_GLOBAL' : 'user');
 
-  const cargar = async (showLoading: boolean = true) => {
-    if (showLoading) setCargando(true);
-    try {
-      const data = await getNotificaciones(personaId, uid, isAdmin, tipoServicio);
-      setNotificaciones(data);
-    } catch (err) {
-      console.error('Error cargando notificaciones:', err);
-    } finally {
-      if (showLoading) setCargando(false);
-    }
-  };
+  // El canal en tiempo real de AuthContext ya mantiene la lista de la sesión.
+  // El modal la refleja sin lanzar otra lectura completa al abrirse.
+  useEffect(() => {
+    setNotificaciones(Array.isArray(sharedNotificaciones) ? sharedNotificaciones : []);
+  }, [sharedNotificaciones]);
 
   useEffect(() => {
     if (isOpen) {
       setSelectedNotif(null);
-      cargar(true);
-      const handleUpdate = () => {
-        cargar(false);
-      };
-      window.addEventListener('notificaciones_updated', handleUpdate);
-      return () => {
-        window.removeEventListener('notificaciones_updated', handleUpdate);
-      };
+      setCargando(false);
     }
   }, [isOpen, personaId, uid, isAdmin, tipoServicio]);
 

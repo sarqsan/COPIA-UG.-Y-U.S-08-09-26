@@ -103,7 +103,8 @@ export const AdminAusenciasUSModal: FC<AdminAusenciasUSModalProps> = ({
   };
 
   useEffect(() => {
-    cargarSolicitudes();
+    // El canal compartido entrega la lista inicial: no se repite una lectura
+    // completa de ausencias_us además del listener al abrir el modal.
     const unsubscribe = subscribeAusenciasUS((data) => {
       setSolicitudes(data);
       setLoading(false);

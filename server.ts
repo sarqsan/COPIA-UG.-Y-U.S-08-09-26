@@ -4213,6 +4213,64 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
   }
 
   /**
+   * Estado real de acceso Zero-IAM de UNA cuenta. Se usa tras mutaciones para
+   * evitar releer `/cuentas`, `/personas` y `/auth_links` completos.
+   */
+  app.get(
+    '/api/admin/cuentas/estado-auth/:cuentaUid',
+    requireAuth,
+    requireAdmin,
+    requireDataProtection,
+    rejectIfImpersonating,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        setNoStoreSensitiveHeaders(res);
+        const cuentaUid = String(req.params.cuentaUid || '').trim();
+        if (!cuentaUid) {
+          return res.status(400).json({ success: false, error: 'Cuenta no válida.' });
+        }
+        const account = await store.getAccountByUid(cuentaUid);
+        if (!account) {
+          return res.status(404).json({ success: false, error: 'Cuenta no encontrada.' });
+        }
+        const [persona, links] = await Promise.all([
+          readAccountPersona(account),
+          readAccountAuthLinks(account.uid),
+        ]);
+        const accountState = buildSingleAccountAuthState({
+          account,
+          persona,
+          links,
+          adminCtx: {
+            firebaseUid: req.authUser?.firebaseUid,
+            signInProvider: req.authUser?.signInProvider,
+            firebaseEmail: req.authUser?.firebaseEmail,
+          },
+          currentAuthUid: req.authUser?.uid,
+        });
+        return res.status(200).json({
+          success: true,
+          currentAdminSession: {
+            cuentaUid: req.authUser!.uid,
+            signInProvider: req.authUser?.signInProvider ?? null,
+            isGoogleRecoverySession: isExternalOrGoogleAuthSession({
+              firebaseEmail: req.authUser?.firebaseEmail ?? null,
+              signInProvider: req.authUser?.signInProvider ?? null,
+            }),
+          },
+          cuenta: accountState,
+        });
+      } catch (err: any) {
+        console.error('[Admin Estado Auth Cuenta] Error:', err?.message || err);
+        return res.status(500).json({
+          success: false,
+          error: 'No se pudo consultar el estado de acceso de la cuenta.',
+        });
+      }
+    }
+  );
+
+  /**
    * Estado real de acceso Zero-IAM de todas las cuentas históricas (ADMIN, Rol 1, Rol 2),
    * cruzando `/cuentas`, `/personas` y `/auth_links` sin exponer secretos ni contraseñas.
    */

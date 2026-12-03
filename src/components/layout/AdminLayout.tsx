@@ -165,7 +165,13 @@ export const AdminLayout: React.FC = () => {
         auditLogsRequestRef.current = request;
         const clearRequest = () => {
           if (auditLogsRequestRef.current?.promise === promise) {
-            auditLogsRequestRef.current = null;
+            // Conserva el resultado resuelto un breve periodo para evitar
+            // releer el mismo historial en remontajes inmediatos.
+            setTimeout(() => {
+              if (auditLogsRequestRef.current?.promise === promise) {
+                auditLogsRequestRef.current = null;
+              }
+            }, 15_000);
           }
         };
         // `.then(ok, error)` evita un rechazo derivado sin manejar si la lectura falla.
@@ -226,6 +232,20 @@ export const AdminLayout: React.FC = () => {
     } finally {
       setLoading(false);
     }
+  };
+
+  /**
+   * Inserta/actualiza una cuenta ya devuelta por una mutación sin recargar
+   * /cuentas, /personas ni auditoría. Las lecturas dirigidas evitan tormentas
+   * de lecturas tras operaciones administrativas habituales.
+   */
+  const onCuentaActualizadaLocal = (updated: Cuenta | null | undefined) => {
+    if (!updated?.uid) return;
+    setCuentas((prev) =>
+      prev.some((c) => c.uid === updated.uid)
+        ? prev.map((c) => (c.uid === updated.uid ? { ...c, ...updated } : c))
+        : [...prev, updated]
+    );
   };
 
   const verificarAvisoProgramado = async () => {
@@ -359,7 +379,7 @@ export const AdminLayout: React.FC = () => {
         );
       }
 
-      await fetchAllData();
+      onCuentaActualizadaLocal(provAdminRes.cuenta);
       return {
         temporaryPassword: provAdminRes.temporaryPassword,
         cuenta: provAdminRes.cuenta,
@@ -387,7 +407,7 @@ export const AdminLayout: React.FC = () => {
         );
       }
 
-      await fetchAllData();
+      onCuentaActualizadaLocal(provRes.cuenta);
       return {
         temporaryPassword: provRes.temporaryPassword,
         cuenta: provRes.cuenta,
@@ -396,7 +416,7 @@ export const AdminLayout: React.FC = () => {
     }
 
     const generatedUid = `user-${Date.now()}`;
-    await crearCuenta(
+    const nuevaCuenta = await crearCuenta(
       {
         ...data,
         email: cleanUsername ? buildCanonicalTechnicalEmail(cleanUsername) : data.email,
@@ -404,22 +424,22 @@ export const AdminLayout: React.FC = () => {
       },
       adminInfo
     );
-    await fetchAllData();
+    onCuentaActualizadaLocal(nuevaCuenta);
   };
 
   const handleUpdateCuenta = async (uid: string, data: CuentaModalSaveData) => {
-    await modificarCuenta(uid, data, adminInfo);
-    await fetchAllData();
+    const updated = await modificarCuenta(uid, data, adminInfo);
+    onCuentaActualizadaLocal(updated);
   };
 
   const handleDeleteCuenta = async (cuenta: Cuenta) => {
-    await eliminarCuenta(cuenta.uid, adminInfo);
-    await fetchAllData();
+    const updated = await eliminarCuenta(cuenta.uid, adminInfo);
+    onCuentaActualizadaLocal(updated);
   };
 
   const handleToggleCuentaActive = async (cuenta: Cuenta) => {
-    await toggleEstadoCuenta(cuenta.uid, !cuenta.activo, adminInfo);
-    await fetchAllData();
+    const updated = await toggleEstadoCuenta(cuenta.uid, !cuenta.activo, adminInfo);
+    onCuentaActualizadaLocal(updated);
   };
 
   const handleCreateCuentaForPersona = async (persona: Persona) => {
@@ -442,7 +462,7 @@ export const AdminLayout: React.FC = () => {
       );
     }
 
-    await fetchAllData();
+    onCuentaActualizadaLocal(provRes.cuenta);
     if (provRes.temporaryPassword) {
       setPersonaCredentialDelivery({
         cuentaUid: provRes.cuenta.uid,

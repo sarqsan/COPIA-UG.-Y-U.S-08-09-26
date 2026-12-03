@@ -799,7 +799,7 @@ export const confirmarCuadrante = async (
   }
 
   // Sincronización idempotente exclusiva ADMIN de proyecciones /directorio_operativo
-  sincronizarIndicesZeroIamAdmin().catch(() => {});
+  sincronizarIndicesZeroIamAdmin({ force: true }).catch(() => {});
 
   // Registrar auditoría inmutable
   await registrarAuditLog({

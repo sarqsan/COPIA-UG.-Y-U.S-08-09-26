@@ -67,7 +67,7 @@ export const RevisionAliasAdminPanel: React.FC = () => {
       setError(res.error || 'No se pudo aprobar la propuesta.');
     } else {
       setFeedback(res.message || 'Propuesta de alias aprobada correctamente.');
-      sincronizarIndicesZeroIamAdmin().catch(() => {});
+      sincronizarIndicesZeroIamAdmin({ force: true }).catch(() => {});
       await cargarPropuestas();
     }
     setProcessingId(null);
