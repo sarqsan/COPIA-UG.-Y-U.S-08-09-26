@@ -210,6 +210,18 @@ async function main() {
     assert.ok(panel.includes('isEstimate'));
   });
 
+  await test('V-16 el contador también es visible desde el panel principal', () => {
+    const dashboard = readRepoFile('src/pages/AdminDashboardPage.tsx');
+    assert.ok(dashboard.includes('ConsumoLecturasPanel'));
+    assert.ok(dashboard.includes('compact'));
+    const panel = readRepoFile('src/components/configuracion/ConsumoLecturasPanel.tsx');
+    assert.ok(panel.includes('compact?: boolean'));
+    assert.ok(panel.includes('onOpenDetail'));
+    assert.ok(panel.includes('Ver desglose completo en Ajustes'));
+    assert.ok(panel.includes('Estimación local del navegador'));
+    assert.ok(panel.includes('no es consumo oficial'));
+  });
+
   await test('V-12 el portal ya no descarga todos los cuadrantes confirmados en cada arranque', () => {
     const portal = readRepoFile('src/pages/UserPortalPage.tsx');
     assert.ok(portal.includes('cargarServiciosCuadrante'));

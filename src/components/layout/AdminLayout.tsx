@@ -643,7 +643,11 @@ export const AdminLayout: React.FC = () => {
               />
             ) : (
               <>
-                {activeTab === 'inicio' && (
+                {/* El panel se mantiene montado (oculto) al cambiar de pestaña.
+                    Así sus suscripciones y datos no se descargan de nuevo en cada
+                    vuelta a «Panel Principal», que era la principal fuente de
+                    lecturas repetidas de notificaciones, solicitudes y servicios. */}
+                <div className={activeTab === 'inicio' ? '' : 'hidden'}>
                   <AdminDashboardPage
                     personas={personasFiltradas}
                     todasLasPersonas={personas}
@@ -657,7 +661,7 @@ export const AdminLayout: React.FC = () => {
                     pendingSolicitudId={pendingSolicitudIdToOpen}
                     onClearPendingSolicitud={() => setPendingSolicitudIdToOpen(null)}
                   />
-                )}
+                </div>
 
                 {activeTab === 'cuadrantes' && (
                   <CuadrantesPage

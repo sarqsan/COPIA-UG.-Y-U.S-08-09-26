@@ -229,6 +229,12 @@ async function main() {
   await test('Q-05 el portal lee incidencias una vez por carga y filtra por cuadrante en memoria', () => {
     const src = readRepoFile('src/pages/UserPortalPage.tsx');
     assert.ok(src.includes('incidenciasCargadas = await getIncidenciasAusencia()'));
+    // La lectura se hace una sola vez por carga y filtra por cuadrante en memoria.
+    const cargarInicio = src.indexOf('const cargarDatos = async () => {');
+    const cargarFin = src.indexOf('// Al cambiar de cuadrante visible', cargarInicio);
+    const cargarBody = src.slice(cargarInicio, cargarFin);
+    assert.equal((cargarBody.match(/await getIncidenciasAusencia\(/g) || []).length, 1);
+    assert.ok(!cargarBody.includes("from '../services/ausenciasService'"));
     assert.ok(src.includes('incidenciasCargadas.filter((i) => i.cuadranteId === c.id)'));
     assert.equal(
       countMatches(src, /await getIncidenciasAusencia\(/g),
@@ -478,6 +484,59 @@ async function main() {
     }
   });
 
+  await test('Q-18 estado-auth completo se deduplica/cachea y el estado distingue carga/error/ausencia', async () => {
+    const svc = await import('../src/services/authClientService');
+    svc.resetEstadoAuthClientStateForTests();
+    let calls = 0;
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      await new Promise((r) => setTimeout(r, 20));
+      return new Response(
+        JSON.stringify({
+          success: true,
+          cuentas: [{ cuentaUid: 'cuenta-1', username: 'admin1', passwordAuthStatus: 'ACTIVE' }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+    try {
+      svc.setAuthSessionToken('token-test');
+      const [a, b] = await Promise.all([
+        svc.obtenerEstadoAuthCuentasAdmin(),
+        svc.obtenerEstadoAuthCuentasAdmin(),
+      ]);
+      assert.equal(calls, 1, 'las peticiones concurrentes comparten una sola lectura');
+      assert.equal(a.success && b.success, true);
+      const fresh = await svc.obtenerEstadoAuthCuentasAdmin();
+      assert.equal(fresh.success, true);
+      assert.equal(calls, 2, 'la consulta directa siempre obtiene datos frescos del servidor');
+      svc.cacheEstadoAuthCuentasAdmin(fresh);
+      assert.equal(svc.getCachedEstadoAuthCuentasAdmin()?.cuentas?.[0]?.cuentaUid, 'cuenta-1');
+      svc.invalidateEstadoAuthCuentasCache();
+      assert.equal(svc.getCachedEstadoAuthCuentasAdmin(), null);
+      const afterInvalidate = await svc.obtenerEstadoAuthCuentasAdmin();
+      assert.equal(afterInvalidate.success, true);
+      assert.equal(calls, 3, 'invalidar la caché de UI no bloquea la consulta explícita');
+    } finally {
+      globalThis.fetch = originalFetch;
+      svc.setAuthSessionToken(null);
+      svc.resetEstadoAuthClientStateForTests();
+    }
+
+    const table = readRepoFile('src/components/cuentas/CuentaTable.tsx');
+    assert.ok(table.includes("authStatusState === 'loading'"));
+    assert.ok(table.includes("authStatusState === 'error'"));
+    assert.ok(table.includes('Estado no disponible'));
+    assert.ok(table.includes('Sin datos de acceso'));
+    assert.ok(table.includes('Boolean(authStatus)'));
+    const page = readRepoFile('src/pages/CuentasPage.tsx');
+    assert.ok(page.includes('getCachedEstadoAuthCuentasAdmin'));
+    assert.ok(page.includes('authStatusState={'));
+    assert.ok(page.includes('loadAuthStatus({ force: true })'));
+    assert.ok(page.includes('patchCachedEstadoAuthCuenta'));
+  });
+
   await test('Q-16 el modal de notificaciones consume el canal compartido sin lecturas directas', () => {
     const modal = readRepoFile('src/components/notificaciones/NotificacionesModal.tsx');
     assert.ok(modal.includes('const { notificaciones: sharedNotificaciones } = useAuth()'));
@@ -489,6 +548,57 @@ async function main() {
     assert.ok(!header.includes('refreshNotificaciones'));
     const portal = readRepoFile('src/pages/UserPortalPage.tsx');
     assert.ok(!portal.includes('refreshNotificaciones'));
+  });
+
+  await test('Q-19 el panel permanece montado al cambiar de pestaña para no repetir descargas', () => {
+    const src = readRepoFile('src/components/layout/AdminLayout.tsx');
+    // El panel se oculta con CSS en vez de desmontarse: así sus suscripciones
+    // no vuelven a descargar notificaciones, solicitudes y servicios al volver.
+    assert.ok(src.includes("className={activeTab === 'inicio' ? '' : 'hidden'}"));
+    const dashStart = src.indexOf('<AdminDashboardPage');
+    const dashEnd = src.indexOf('/>', dashStart);
+    assert.ok(dashStart > 0 && dashEnd > dashStart);
+    const beforeDash = src.slice(Math.max(0, dashStart - 260), dashStart);
+    assert.ok(beforeDash.includes("activeTab === 'inicio' ? '' : 'hidden'"));
+    assert.ok(!src.includes("{activeTab === 'inicio' && (\n                  <AdminDashboardPage"));
+  });
+
+  await test('Q-20 el panel de administración sólo se suscribe a solicitudes pendientes', () => {
+    const dash = readRepoFile('src/pages/AdminDashboardPage.tsx');
+    assert.ok(dash.includes('onlyPendingAdmin: true'));
+    const service = readRepoFile('src/services/cambiosService.ts');
+    assert.ok(service.includes("where('estado', '==', 'PENDIENTE_ADMIN')"));
+    // En modo pendientes el snapshot es autoritativo: lo aprobado/rechazado sale
+    // del panel en lugar de quedar perpetuado por la caché local.
+    assert.ok(service.includes("s.estado !== 'PENDIENTE_ADMIN'"));
+    assert.ok(service.includes('const mergeAndEmitSnapshot'));
+  });
+
+  await test('Q-21 las lecturas completas de ausencias U.S. comparten caché e invalidan en mutaciones', () => {
+    const src = readRepoFile('src/services/ausenciasUSService.ts');
+    assert.ok(src.includes('AUSENCIAS_US_READ_CACHE_TTL_MS'));
+    assert.ok(src.includes('export const invalidateSolicitudesAusenciaUSCache'));
+    const invalidaciones = src.match(/invalidateSolicitudesAusenciaUSCache\(\)/g) || [];
+    assert.ok(invalidaciones.length >= 7, `invalidaciones esperadas >=7, hay ${invalidaciones.length}`);
+    // Las decisiones de administración no se toman sobre una caché de 15 s.
+    assert.ok(src.includes('getSolicitudesAusenciaUS({ force: true })'));
+    assert.ok(src.includes('ausenciasUsReadInFlight'));
+  });
+
+  await test('Q-22 incidencias limita histórico y comparte lecturas simultáneas', () => {
+    const src = readRepoFile('src/services/ausenciasService.ts');
+    assert.ok(src.includes('INCIDENCIAS_MAX_RECIENTES = 500'));
+    assert.ok(src.includes('inFlightIncidenciasRead'));
+    assert.ok(src.includes('limit(INCIDENCIAS_MAX_RECIENTES)'));
+  });
+
+  await test('Q-23 el estimador distingue consultas directas de avisos de listeners', () => {
+    const src = readRepoFile('src/services/firestoreReadUsage.ts');
+    assert.ok(src.includes('billableOperationsEstimate'));
+    assert.ok(src.includes('listenerEvents'));
+    assert.ok(src.includes('listenerDocuments'));
+    // Los documentos de un snapshot no se suman como consultas directas.
+    assert.ok(src.includes("e.kind === 'onSnapshot'"));
   });
 
   await test('Q-17 reconstrucción U.S. limita auditoría, no reescribe ni realimenta sin novedades', () => {

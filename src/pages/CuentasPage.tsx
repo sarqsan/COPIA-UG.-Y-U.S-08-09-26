@@ -29,8 +29,12 @@ import { asegurarCuentasParaPersonas } from '../services/cuentasService';
 import {
   activarAccesoCuentaAdmin,
   activarAccesoLoteAdmin,
+  cacheEstadoAuthCuentasAdmin,
+  getCachedEstadoAuthCuentasAdmin,
+  invalidateEstadoAuthCuentasCache,
   obtenerEstadoAuthCuentaAdmin,
   obtenerEstadoAuthCuentasAdmin,
+  patchCachedEstadoAuthCuenta,
   restablecerPasswordCuentaAdmin,
   activacionInicialCuentaAdmin,
   suspenderAccesoCuentaAdmin,
@@ -86,8 +90,12 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
   >('TODOS');
 
   // Estado real Zero-IAM desde /api/admin/cuentas/estado-auth
-  const [authStatusData, setAuthStatusData] = useState<EstadoAuthCuentasResponse | null>(null);
-  const [loadingAuthStatus, setLoadingAuthStatus] = useState(false);
+  const [authStatusData, setAuthStatusData] = useState<EstadoAuthCuentasResponse | null>(
+    () => getCachedEstadoAuthCuentasAdmin()
+  );
+  const [loadingAuthStatus, setLoadingAuthStatus] = useState(
+    () => getCachedEstadoAuthCuentasAdmin() === null
+  );
   const [authStatusError, setAuthStatusError] = useState<string | null>(null);
 
   // Selección de lote
@@ -151,7 +159,18 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
   const [initialManualPassword, setInitialManualPassword] = useState('');
   const [initialConfirmPassword, setInitialConfirmPassword] = useState('');
 
-  const loadAuthStatus = useCallback(async () => {
+  const loadAuthStatus = useCallback(async (options?: { force?: boolean }) => {
+    // La caché de UI evita releer las tres colecciones al cambiar de pestaña.
+    // La petición de red siempre obtiene datos frescos del servidor.
+    if (!options?.force) {
+      const cached = getCachedEstadoAuthCuentasAdmin();
+      if (cached) {
+        setAuthStatusData(cached);
+        setLoadingAuthStatus(false);
+        setAuthStatusError(null);
+        return;
+      }
+    }
     setLoadingAuthStatus(true);
     setAuthStatusError(null);
     try {
@@ -159,6 +178,7 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
       if (!res.success) {
         setAuthStatusError(res.error || 'No se pudo cargar el estado real de acceso.');
       } else {
+        cacheEstadoAuthCuentasAdmin(res);
         setAuthStatusData(res);
       }
     } finally {
@@ -235,6 +255,7 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
     async (cuentaUid: string) => {
       const res = await obtenerEstadoAuthCuentaAdmin(cuentaUid);
       if (res.success && res.cuenta) {
+        patchCachedEstadoAuthCuenta(res.cuenta);
         applyAccountState(res.cuenta);
       } else if (res.error) {
         setAuthStatusError(res.error);
@@ -310,7 +331,8 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
       if (onRefreshCuentas) {
         await onRefreshCuentas();
       }
-      await loadAuthStatus();
+      invalidateEstadoAuthCuentasCache();
+      await loadAuthStatus({ force: true });
       setSyncFeedback('Cuentas sincronizadas con el personal actual y estado Zero-IAM actualizado.');
       setTimeout(() => setSyncFeedback(null), 5000);
     } catch (e: any) {
@@ -938,7 +960,7 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
           <span>{authStatusError}</span>
           <button
             type="button"
-            onClick={loadAuthStatus}
+            onClick={() => loadAuthStatus({ force: true })}
             className="underline font-bold ml-3 cursor-pointer"
           >
             Reintentar
@@ -1038,7 +1060,7 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
 
           <button
             type="button"
-            onClick={loadAuthStatus}
+            onClick={() => loadAuthStatus({ force: true })}
             disabled={loadingAuthStatus}
             className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
           >
@@ -1090,6 +1112,13 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
         cuentas={cuentasFiltradas}
         personas={personas}
         authStatusByUid={authStatusByUid}
+        authStatusState={
+          loadingAuthStatus && !authStatusData
+            ? 'loading'
+            : authStatusError
+              ? 'error'
+              : 'ready'
+        }
         selectedForBatch={selectedBatchUids}
         onToggleSelectForBatch={handleToggleSelectBatch}
         onToggleActive={async (cuenta) => {

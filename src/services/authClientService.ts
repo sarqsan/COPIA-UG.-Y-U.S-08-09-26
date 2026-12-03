@@ -24,6 +24,7 @@ import {
   type AliasProposalRecord,
   type DataProtectionStatus,
 } from '../constants/proteccionDatosAviso';
+import { recordFirestoreRead } from './firestoreReadUsage';
 
 export interface AuthSessionInfo {
   signInProvider: string | null;
@@ -1843,33 +1844,110 @@ export async function obtenerEstadoAuthCuentaAdmin(cuentaUid: string): Promise<{
         error: data?.error || 'No se pudo consultar el estado de acceso de la cuenta.',
       };
     }
+    recordFirestoreRead('estado-auth-cuenta', 'server-query', 1);
     return { success: true, cuenta: data.cuenta as CuentaAuthStatusItem };
   } catch {
     return { success: false, error: 'Error de conexión al consultar el estado de la cuenta.' };
   }
 }
 
+// El estado de acceso es una proyección cara en el servidor (lee cuentas,
+// vínculos y personas). La consulta se deduplica mientras hay una petición en
+// vuelo. La caché de interfaz evita releer las tres colecciones cada vez que se
+// vuelve a abrir «Cuentas de Acceso» y se actualiza puntualmente tras mutaciones.
+const AUTH_STATUS_UI_CACHE_TTL_MS = 5 * 60 * 1000;
+let authStatusUiCache: EstadoAuthCuentasResponse | null = null;
+let authStatusUiCacheAt = 0;
+let authStatusUiCacheSession = '';
+let authStatusInFlight: Promise<EstadoAuthCuentasResponse> | null = null;
+
+const currentAuthCacheScope = (): string => {
+  const token = getAuthSessionToken();
+  if (!token) return '';
+  // No se guarda el token; basta una huella para aislar administradores.
+  let hash = 0;
+  for (let i = 0; i < token.length; i += 1) {
+    hash = (hash * 31 + token.charCodeAt(i)) | 0;
+  }
+  return String(hash);
+};
+
+export function getCachedEstadoAuthCuentasAdmin(): EstadoAuthCuentasResponse | null {
+  if (!authStatusUiCache?.success) return null;
+  if (authStatusUiCacheSession !== currentAuthCacheScope()) return null;
+  if (Date.now() - authStatusUiCacheAt >= AUTH_STATUS_UI_CACHE_TTL_MS) return null;
+  return authStatusUiCache;
+}
+
+export function cacheEstadoAuthCuentasAdmin(result: EstadoAuthCuentasResponse): void {
+  if (!result?.success) return;
+  authStatusUiCache = result;
+  authStatusUiCacheAt = Date.now();
+  authStatusUiCacheSession = currentAuthCacheScope();
+}
+
+export function invalidateEstadoAuthCuentasCache(): void {
+  authStatusUiCache = null;
+  authStatusUiCacheAt = 0;
+  authStatusUiCacheSession = '';
+}
+
+/** Solo para pruebas: limpia caché y promesas compartidas. */
+export function resetEstadoAuthClientStateForTests(): void {
+  authStatusUiCache = null;
+  authStatusUiCacheAt = 0;
+  authStatusUiCacheSession = '';
+  authStatusInFlight = null;
+}
+
 export async function obtenerEstadoAuthCuentasAdmin(): Promise<EstadoAuthCuentasResponse> {
   if (!getAuthSessionToken()) {
     return { success: false, error: 'Sesión no autenticada.' };
   }
-  try {
-    const res = await fetch('/api/admin/cuentas/estado-auth', {
-      method: 'GET',
-      headers: buildAuthenticatedHeaders(),
-      cache: 'no-store',
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data?.success) {
-      return {
-        success: false,
-        error: data?.error || 'No se pudo consultar el estado de acceso de las cuentas.',
-      };
+  if (authStatusInFlight) return authStatusInFlight;
+
+  authStatusInFlight = (async (): Promise<EstadoAuthCuentasResponse> => {
+    try {
+      const res = await fetch('/api/admin/cuentas/estado-auth', {
+        method: 'GET',
+        headers: buildAuthenticatedHeaders(),
+        cache: 'no-store',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        return {
+          success: false,
+          error: data?.error || 'No se pudo consultar el estado de acceso de las cuentas.',
+        };
+      }
+      const result = data as EstadoAuthCuentasResponse;
+      recordFirestoreRead(
+        'estado-auth-cuentas',
+        'server-query',
+        Array.isArray(result.cuentas) ? result.cuentas.length : null
+      );
+      return result;
+    } catch {
+      return { success: false, error: 'Error de conexión al consultar el estado de acceso.' };
     }
-    return data as EstadoAuthCuentasResponse;
-  } catch {
-    return { success: false, error: 'Error de conexión al consultar el estado de acceso.' };
-  }
+  })().finally(() => {
+    authStatusInFlight = null;
+  });
+
+  return authStatusInFlight;
+}
+
+/** Actualiza la caché de interfaz tras una operación que devuelve estado puntual. */
+export function patchCachedEstadoAuthCuenta(cuenta: CuentaAuthStatusItem): void {
+  if (!authStatusUiCache?.success || !cuenta?.cuentaUid) return;
+  if (authStatusUiCacheSession !== currentAuthCacheScope()) return;
+  const current = authStatusUiCache.cuentas || [];
+  const exists = current.some((c) => c.cuentaUid === cuenta.cuentaUid);
+  const next = exists
+    ? current.map((c) => (c.cuentaUid === cuenta.cuentaUid ? cuenta : c))
+    : [...current, cuenta];
+  authStatusUiCache = { ...authStatusUiCache, cuentas: next };
+  authStatusUiCacheAt = Date.now();
 }
 
 export interface ActivarAccesoCuentaResult {

@@ -10,6 +10,7 @@ import {
   IncidenciaAusencia,
 } from '../types';
 import { StatCard } from '../components/common/StatCard';
+import { ConsumoLecturasPanel } from '../components/configuracion/ConsumoLecturasPanel';
 import { formatFecha, formatAccionAudit } from '../utils/formatters';
 import { getCuadrantes, getServiciosByCuadranteId } from '../services/cuadranteService';
 import {
@@ -121,13 +122,18 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     lastStartedAt: number;
   }>({ inFlight: null, lastStartedAt: 0 });
 
-  const cargarDatosOperativos = async (options?: { force?: boolean }) => {
+  const cargarDatosOperativos = async (options?: {
+    force?: boolean;
+    /** En el montaje inicial las suscripciones ya entregan el estado vigente. */
+    includeRealtimeCollections?: boolean;
+  }) => {
     const now = Date.now();
     // Deduplica ráfagas concurrentes (montaje + eventos) compartiendo la promesa.
     if (operationalLoadRef.current.inFlight) {
       return operationalLoadRef.current.inFlight;
     }
     operationalLoadRef.current.lastStartedAt = now;
+    const includeRealtimeCollections = options?.includeRealtimeCollections !== false;
 
     const run = (async () => {
     setLoadingAcciones(true);
@@ -143,16 +149,23 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
         setServicios(srvs);
       }
 
-      // Solicitudes de ambas unidades (U.G. y U.S. unificadas)
-      const sols = await getSolicitudesCambio();
-      setSolicitudes(sols);
+      if (includeRealtimeCollections) {
+        // Solicitudes de ambas unidades (U.G. y U.S. unificadas). En el montaje
+        // inicial se omiten porque subscribeSolicitudesCambio/subscribeAusenciasUS
+        // ya entregan su snapshot inicial: evita descargar lo mismo dos veces.
+        const sols = await getSolicitudesCambio(undefined, undefined, undefined, {
+          onlyPendingAdmin: true,
+        });
+        setSolicitudes(sols);
 
-      // Solicitudes de Permisos / Ausencias U.S.
-      const solsUS = await getSolicitudesAusenciaUS();
-      setSolicitudesUS(solsUS);
+        const solsUS = await getSolicitudesAusenciaUS();
+        setSolicitudesUS(solsUS);
 
-      const incs = activo ? await getIncidenciasAusencia(activo.id) : await getIncidenciasAusencia();
-      setIncidencias(incs);
+        const incs = activo
+          ? await getIncidenciasAusencia(activo.id)
+          : await getIncidenciasAusencia();
+        setIncidencias(incs);
+      }
     } catch (err) {
       console.error('Error cargando acciones pendientes admin:', err);
     } finally {
@@ -171,20 +184,31 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   };
 
   useEffect(() => {
-    cargarDatosOperativos({ force: true });
+    // Las suscripciones de este mismo efecto entregan el snapshot inicial:
+    // sólo se cargan aquí cuadrante y servicios, evitando duplicar lecturas.
+    cargarDatosOperativos({ force: true, includeRealtimeCollections: false });
 
-    const unsubscribeSolicitudes = subscribeSolicitudesCambio((sols) => {
-      setSolicitudes(sols);
-    });
+    const unsubscribeSolicitudes = subscribeSolicitudesCambio(
+      (sols) => {
+        setSolicitudes(sols);
+      },
+      undefined,
+      undefined,
+      undefined,
+      { onlyPendingAdmin: true }
+    );
 
     const unsubscribeAusenciasUS = subscribeAusenciasUS((aus) => {
       setSolicitudesUS(aus);
     });
 
     const handleActualizacion = () => {
-      // Los eventos de cambios/ausencias representan escrituras reales: refrescan
-      // siempre; sólo se colapsan si ya hay otra recarga en vuelo.
-      cargarDatosOperativos({ force: true });
+      // Evento de una escritura real: sólo refrescan las solicitudes pendientes.
+      // La suscripción ya trae el snapshot actualizado, así que esta lectura
+      // dirigida evita recargar cuadrantes, servicios, ausencias e incidencias.
+      getSolicitudesCambio(undefined, undefined, undefined, { onlyPendingAdmin: true })
+        .then((sols) => setSolicitudes(sols))
+        .catch(() => undefined);
     };
     const handleAusenciasActualizadas = () => {
       // La suscripción de ausencias_us ya actualiza `solicitudesUS` en memoria.
@@ -896,6 +920,9 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
           )}
         </div>
       </div>
+
+      {/* Contador de lecturas visible en el panel principal (estimación local) */}
+      <ConsumoLecturasPanel compact onOpenDetail={() => onSelectTab('config')} />
 
       {/* Grid de Tarjetas de Métricas */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
