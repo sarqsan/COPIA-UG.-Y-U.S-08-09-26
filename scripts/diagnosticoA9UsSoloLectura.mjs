@@ -42,6 +42,14 @@
  *      # localiza US-A9-1 e imprime LOS VALORES (uid, correos, username) ÚNICAMENTE
  *      # en el terminal del administrador ejecutor. NUNCA pegar la salida en
  *      # chats, tickets, informes ni Git. Uso único: ejecutar Opción B autorizada.
+ * Diagnóstico individual de los seis casos comunicados (sin imprimir identidad):
+ *   node diagnosticoA9UsSoloLectura.mjs --afectados
+ *   node diagnosticoA9UsSoloLectura.mjs --afectados --app-url=https://copia-ug-y-us.vercel.app
+ *   Evalúa PARRES, GALLEGO, LEON_SALAS, MIRA, GIMENEZ y RAMOS en el censo y
+ *   devuelve SÓLO booleanos/conteos por índice (afectado_1..afectado_6), estado
+ *   de suspensión y disponibilidad del endpoint público. Nunca imprime nombres,
+ *   correos, UIDs, usernames ni tokens.
+ *
  * Validación offline SIN producción (fixture sintética embebida):
  *   node diagnosticoA9UsSoloLectura.mjs --selftest
  */
@@ -55,6 +63,9 @@ const PROJECT_CONFIG_FILE = 'firebase-applet-config.json';
 const NETWORK_TIMEOUT_MS = 20000;
 const FIRESTORE_V1 = 'https://firestore.googleapis.com/v1';
 const IDENTITY_TOOLKIT_V1 = 'https://identitytoolkit.googleapis.com/v1';
+const DEFAULT_APP_URL = 'https://copia-ug-y-us.vercel.app';
+const AFECTADOS = ['PARRES', 'GALLEGO', 'LEON_SALAS', 'MIRA', 'GIMENEZ', 'RAMOS'];
+const AVAILABILITY_MODES = ['ACTIVA', 'MANTENIMIENTO', 'CONTINGENCIA_CUOTA'];
 
 const FORBIDDEN_ENDPOINT_FRAGMENTS = [
   ':batchCreate', ':signUp', ':signInWithPassword', ':signInWithCustomToken',
@@ -279,6 +290,12 @@ function probeCandidate(cuenta, persona, authUser, authLinks) {
     q5_authDisabled: Boolean(authUser?.disabled === true),
     q5_vinculoAuthLinkActivo: link ? link.data?.activo !== false : 'n/a',
     q5_vinculoApuntaAEstaCuenta: link ? linkCuentaUid === String(cuenta?.uid || cuenta?.id || '').trim() : 'n/a',
+    q5_accesoSuspendido: cuenta?.accesoSuspendido === true,
+    q5_requiereCambioCredenciales: cuenta?.requiereCambioCredenciales === true,
+    q5_tokenValidAfterPresente:
+      cuenta?.tokenValidAfter !== undefined &&
+      cuenta?.tokenValidAfter !== null &&
+      cuenta?.tokenValidAfter !== '',
     cuentaActivo: cuenta?.activo !== false,
   };
 }
@@ -302,6 +319,258 @@ function assertAnonymized(text, sensitiveNeedles) {
       throw new Error('PUERTA DE ANONIMIZACIÓN: la salida contiene un identificador real. Salida suprimida.');
     }
   }
+}
+
+// --------------------------------------------------------------------------
+// AFECTADOS — seis apellidos comunicados por el propietario
+// Salida exclusivamente anónima: índice, conteos, booleanos y enumeraciones.
+// --------------------------------------------------------------------------
+function normalizePersonName(raw) {
+  return String(raw ?? '')
+    .trim()
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function targetNameTokens(target) {
+  return normalizePersonName(target).split(' ').filter(Boolean);
+}
+
+function personMatchesTarget(persona, target) {
+  const needle = targetNameTokens(target);
+  if (needle.length === 0) return false;
+  const haystacks = [
+    normalizePersonName(persona?.nombre),
+    normalizePersonName(persona?.nombreCompleto),
+    normalizePersonName(persona?.displayName),
+    normalizePersonName(persona?.apellidos),
+  ].filter(Boolean);
+  return haystacks.some((h) => {
+    const tokens = new Set(h.split(' ').filter(Boolean));
+    return needle.every((t) => tokens.has(t));
+  });
+}
+
+function resolveAuthUserForAccount(cuenta, authLinks, fbUsers) {
+  const cuentaUid = String(cuenta?.uid || cuenta?.id || '').trim();
+  const byLocalId = new Map(
+    fbUsers.map((u) => [String(u?.localId || '').trim(), u]).filter(([uid]) => Boolean(uid))
+  );
+  const direct = byLocalId.get(cuentaUid);
+  if (direct) return { authUser: direct, via: 'directo' };
+  const link = authLinks.find(
+    (l) => String(l?.data?.cuentaUid || '').trim() === cuentaUid
+  );
+  if (!link) return { authUser: null, via: 'ninguna' };
+  const linked = byLocalId.get(String(link.id || '').trim());
+  return { authUser: linked || null, via: linked ? 'auth_link' : 'ninguna' };
+}
+
+function candidateMatchesAccountTarget(cuenta, persona, target) {
+  if (personMatchesTarget(persona, target)) return true;
+  const normalized = normalizePersonName(target);
+  const compactTarget = normalized.replace(/\s+/g, '');
+  const accountValues = [
+    normalizePersonName(cuenta?.nombre),
+    normalizePersonName(cuenta?.username),
+    normalizePersonName(cuenta?.email),
+  ].filter(Boolean);
+  return accountValues.some((value) => {
+    const compact = value.replace(/\s+/g, '');
+    return compact === compactTarget || compact.startsWith(`${compactTarget}ROL`);
+  });
+}
+
+function buildAfectadoProbe(target, index, cuentas, personas, authLinks, fbUsers) {
+  const personasById = new Map(personas.map((p) => [String(p.id), p.data]));
+  const authLinkByFirebaseUid = new Map(authLinks.map((l) => [String(l.id), l]));
+  const matched = [];
+  for (const c of cuentas) {
+    const persona = c.data?.personaId ? personasById.get(String(c.data.personaId)) : undefined;
+    if (candidateMatchesAccountTarget(c.data, persona, target)) {
+      matched.push({ cuenta: c.data, persona });
+    }
+  }
+  const linePrefix = `afectado_${index + 1}`;
+  if (matched.length !== 1) {
+    return {
+      lines: [
+        `${linePrefix}: caso_${index + 1}`,
+        `  coincidenciasCenso: ${matched.length}`,
+        `  diagnostico: ${
+          matched.length === 0 ? 'SIN_COINCIDENCIA_UNICA' : 'COINCIDENCIAS_MULTIPLES'
+        }`,
+      ],
+      sensitive: [],
+    };
+  }
+
+  const { cuenta, persona } = matched[0];
+  const { authUser, via } = resolveAuthUserForAccount(cuenta, authLinks, fbUsers);
+  const link = authUser
+    ? authLinkByFirebaseUid.get(String(authUser.localId || '').trim())
+    : null;
+  const cuentaUid = String(cuenta?.uid || cuenta?.id || '').trim();
+  const authLocalId = String(authUser?.localId || '').trim();
+  const canonical = buildCanonicalTechnicalEmailForAccount(cuenta).toLowerCase();
+  const authEmail = String(authUser?.email || '').trim().toLowerCase();
+  const fallbacks = buildLegacyTechnicalEmailCandidates(
+    resolveHistoricalAccountUsername(cuenta)
+  ).map((f) => f.toLowerCase());
+  const fallbackMatches = fallbacks.map((f) => f === authEmail);
+  const authLocal = authEmail.includes('@') ? authEmail.split('@')[0] : '';
+  const authDomain = authEmail.includes('@') ? authEmail.split('@')[1] : '';
+  const canonLocal = canonical.split('@')[0] || '';
+  const nfdStrip = (v) => String(v ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  const linkCuentaUid =
+    link && typeof link.data?.cuentaUid === 'string' ? link.data.cuentaUid : null;
+  const cuentaActivo = cuenta?.activo !== false;
+  const accesoSuspendido = cuenta?.accesoSuspendido === true;
+  const tokenValidAfterPresente =
+    cuenta?.tokenValidAfter !== undefined &&
+    cuenta?.tokenValidAfter !== null &&
+    cuenta?.tokenValidAfter !== '';
+
+  const sensitive = [
+    cuenta?.id,
+    cuenta?.uid,
+    cuenta?.username,
+    cuenta?.email,
+    cuenta?.nombre,
+    authUser?.localId,
+    authUser?.email,
+    authUser?.displayName,
+    persona?.nombre,
+    canonical,
+    authEmail,
+    link?.id,
+    link?.data?.cuentaUid,
+    link?.data?.technicalEmail,
+  ];
+
+  const lines = [
+    `${linePrefix}: caso_${index + 1}`,
+    `  coincidenciasCenso: 1`,
+    `  unidad: ${isUsCuenta(cuenta, personasById).isUs ? 'US' : 'UG'}`,
+    `  identidadAuthResuelta: ${Boolean(authUser)}`,
+    `  q5_viaResolucion: ${via}`,
+    `  q1_authEmailCoincideCanonico: ${Boolean(authUser) && authEmail === canonical}`,
+    `  qX_ningunCandidatoCoincide: ${
+      Boolean(authUser) && authEmail !== canonical && !fallbackMatches.some(Boolean)
+    }`,
+    `  q2_mismaLocalPartDominioDistinto: ${
+      Boolean(authUser) && authLocal === canonLocal && authDomain !== CANONICAL_DOMAIN
+    }`,
+    `  q2_dominioBucket: ${
+      !authUser
+        ? 'sin_identidad'
+        : authDomain === CANONICAL_DOMAIN
+          ? 'grupo.local'
+          : authDomain === 'portal.local'
+            ? 'portal.local'
+            : authDomain === 'portal.es'
+              ? 'portal.es'
+              : authDomain
+                ? 'otro'
+                : 'sin_dominio'
+    }`,
+    `  q3_coincideTrasNfdSinDiacriticos: ${
+      Boolean(authUser) &&
+      ((nfdStrip(authLocal) === canonLocal && authLocal !== canonLocal) ||
+        nfdStrip(String(authUser?.email || '').trim()) === canonical)
+    }`,
+    `  q3_coincideTrasQuitarPuntos: ${
+      Boolean(authUser) && authLocal.replace(/\./g, '') === canonLocal && authLocal !== canonLocal
+    }`,
+    `  q4_fallbacksCoinciden: [${fallbackMatches.map(Boolean).join(',')}]`,
+    `  q4_fallbackCoincidenteIndex: ${fallbackMatches.findIndex(Boolean)}`,
+    `  q5_passwordConfigurada: ${authUser ? authUserHasPasswordCredential(authUser) : false}`,
+    `  q5_googleVinculado: ${authUser ? authUserHasGoogleProvider(authUser) : false}`,
+    `  q5_authDisabled: ${Boolean(authUser?.disabled === true)}`,
+    `  q5_vinculoAuthLinkActivo: ${link ? link.data?.activo !== false : 'n/a'}`,
+    `  q5_vinculoApuntaAEstaCuenta: ${link ? linkCuentaUid === cuentaUid : 'n/a'}`,
+    `  cuentaActivo: ${cuentaActivo}`,
+    `  accesoSuspendido: ${accesoSuspendido}`,
+    `  requiereCambioCredenciales: ${cuenta?.requiereCambioCredenciales === true}`,
+    `  tokenValidAfterPresente: ${tokenValidAfterPresente}`,
+    `  bloqueoAcceso: ${
+      !cuentaActivo || accesoSuspendido || Boolean(authUser?.disabled === true)
+        ? 'SI'
+        : 'NO'
+    }`,
+  ];
+  return { lines, sensitive };
+}
+
+async function fetchAvailability(readOnly, appUrl) {
+  const base = String(appUrl || DEFAULT_APP_URL).replace(/\/+$/, '');
+  const safeUrl = /^https:\/\/[^\s]+$/i.test(base) ? `${base}/api/availability` : '';
+  if (!safeUrl) {
+    return {
+      lines: [
+        'disponibilidad_consulta: false',
+        'disponibilidad_modo: n/d',
+        'disponibilidad_readOnly: n/d',
+      ],
+      sensitive: [],
+    };
+  }
+  try {
+    const resp = await readOnly(safeUrl, { method: 'GET' });
+    if (!resp.ok) {
+      return {
+        lines: [
+          'disponibilidad_consulta: false',
+          `disponibilidad_http: ${resp.status}`,
+          'disponibilidad_modo: n/d',
+          'disponibilidad_readOnly: n/d',
+        ],
+        sensitive: [],
+      };
+    }
+    const json = await resp.json();
+    const mode = String(json?.availability?.mode || '').trim().toUpperCase();
+    const safeMode = AVAILABILITY_MODES.includes(mode) ? mode : 'DESCONOCIDO';
+    return {
+      lines: [
+        'disponibilidad_consulta: true',
+        `disponibilidad_modo: ${safeMode}`,
+        `disponibilidad_readOnly: ${Boolean(json?.readOnly)}`,
+      ],
+      sensitive: [],
+    };
+  } catch {
+    return {
+      lines: [
+        'disponibilidad_consulta: false',
+        'disponibilidad_modo: n/d',
+        'disponibilidad_readOnly: n/d',
+      ],
+      sensitive: [],
+    };
+  }
+}
+
+async function affectedAnalysis({ cuentas, personas, authLinks, fbUsers }, options = {}) {
+  const readOnly = options.readOnly || readOnlyFetch;
+  const availability = await fetchAvailability(readOnly, options.appUrl);
+  const lines = [
+    'DIAGNÓSTICO DE AFECTADOS — 6 casos comunicados (identidad anónima por índice)',
+    'MODO: SOLO LECTURA · SALIDA ANONIMIZADA (sin nombres, correos, UIDs ni usernames)',
+    ...availability.lines,
+    `afectados_total: ${AFECTADOS.length}`,
+  ];
+  const sensitive = [...availability.sensitive];
+  AFECTADOS.forEach((target, index) => {
+    const probe = buildAfectadoProbe(target, index, cuentas, personas, authLinks, fbUsers);
+    lines.push(...probe.lines);
+    sensitive.push(...probe.sensitive);
+  });
+  return { text: lines.join('\n'), sensible: sensitive };
 }
 
 // --------------------------------------------------------------------------
@@ -396,6 +665,13 @@ function analyze({ cuentas, personas, authLinks, fbUsers }, unit = 'us') {
       lines.push('q4_fallbacksCoinciden: n/d');
       lines.push('q5_viaResolucion: ninguna');
       lines.push('q5_passwordConfigurada: false');
+      lines.push(`q5_accesoSuspendido: ${cand.row.cuenta?.accesoSuspendido === true}`);
+      lines.push(`q5_requiereCambioCredenciales: ${cand.row.cuenta?.requiereCambioCredenciales === true}`);
+      lines.push(`q5_tokenValidAfterPresente: ${
+        cand.row.cuenta?.tokenValidAfter !== undefined &&
+        cand.row.cuenta?.tokenValidAfter !== null &&
+        cand.row.cuenta?.tokenValidAfter !== ''
+      }`);
       return;
     }
     const p = probeCandidate(cand.row.cuenta, cand.row.persona, cand.row.authUser, authLinkByFirebaseUid);
@@ -422,6 +698,9 @@ function analyze({ cuentas, personas, authLinks, fbUsers }, unit = 'us') {
     lines.push(`q5_authDisabled: ${p.q5_authDisabled}`);
     lines.push(`q5_vinculoAuthLinkActivo: ${p.q5_vinculoAuthLinkActivo}`);
     lines.push(`q5_vinculoApuntaAEstaCuenta: ${p.q5_vinculoApuntaAEstaCuenta}`);
+    lines.push(`q5_accesoSuspendido: ${p.q5_accesoSuspendido}`);
+    lines.push(`q5_requiereCambioCredenciales: ${p.q5_requiereCambioCredenciales}`);
+    lines.push(`q5_tokenValidAfterPresente: ${p.q5_tokenValidAfterPresente}`);
     lines.push(`cuentaActivo: ${p.cuentaActivo}`);
   });
   return { text: lines.join('\n'), sensible };
@@ -515,8 +794,13 @@ function precheckB({ cuentas, personas, authLinks, fbUsers }) {
   const vinculoAuthLinkApuntaAEstaCuenta = Boolean(link) && linkCuentaUid === cuentaUid;
 
   const cuentaActiva = cuenta?.activo !== false;
+  const accesoSuspendido = cuenta?.accesoSuspendido === true;
   const authDisabled = authUser?.disabled === true;
   const requiereCambioCredenciales = cuenta?.requiereCambioCredenciales === true;
+  const tokenValidAfterPresente =
+    cuenta?.tokenValidAfter !== undefined &&
+    cuenta?.tokenValidAfter !== null &&
+    cuenta?.tokenValidAfter !== '';
   const destinoDominioGrupoLocal = canonicalLower.endsWith(`@${CANONICAL_DOMAIN}`);
   // buildUsRows solo devuelve filas ya clasificadas como U.S.; estas líneas se
   // imprimen por transparencia y siempre serán true en esta ruta.
@@ -528,6 +812,7 @@ function precheckB({ cuentas, personas, authLinks, fbUsers }) {
   if (proveedorGoogle || proveedorTelefono || proveedorFederadoOtro) blockers.push('PROVEEDOR_ADICIONAL_PRESENTE');
   if (authDisabled) blockers.push('AUTH_DESHABILITADA');
   if (!cuentaActiva) blockers.push('CUENTA_INACTIVA');
+  if (accesoSuspendido) blockers.push('ACCESO_SUSPENDIDO');
   if (!vinculoDirecto && !vinculoAuthLinkApuntaAEstaCuenta) blockers.push('SIN_VINCULO_RESOLUBLE');
   if (!destinoDominioGrupoLocal) blockers.push('DESTINO_DOMINIO_INESPERADO');
   if (!tipoUS) blockers.push('NO_ES_UNIDAD_US');
@@ -548,6 +833,8 @@ function precheckB({ cuentas, personas, authLinks, fbUsers }) {
   lines.push(`precheck_q14_cuentaActiva: ${cuentaActiva}`);
   lines.push(`precheck_q15_authNoDeshabilitada: ${!authDisabled}`);
   lines.push(`precheck_q16_destinoDominioGrupoLocal: ${destinoDominioGrupoLocal}`);
+  lines.push(`precheck_q17_accesoNoSuspendido: ${!accesoSuspendido}`);
+  lines.push(`precheck_q18_tokenValidAfterPresente: ${tokenValidAfterPresente}`);
   for (const b of blockers) lines.push(`bloqueo: ${b}`);
   lines.push(`resumen: ${blockers.length === 0 ? 'LISTO' : 'BLOQUEADO'}`);
   return { text: lines.join('\n'), sensible, exitCode: blockers.length === 0 ? 0 : 4 };
@@ -594,7 +881,7 @@ function operadorFlow({ cuentas, personas, authLinks, fbUsers }) {
 // --------------------------------------------------------------------------
 // Selftest offline (fixture sintética; NO toca red ni producción)
 // --------------------------------------------------------------------------
-function selftest() {
+async function selftest() {
   const expect = (cond, label) => {
     if (!cond) { console.error(`SELFTEST FAIL: ${label}`); process.exit(1); }
   };
@@ -665,21 +952,67 @@ function selftest() {
   expect(ug.text.includes('cuentasUGEvaluadas: 1'), 'selftest ug evalúa 1');
 
   console.log(text);
-  console.log('SELFTEST OK (fixture sintética, sin red; incluye PRECHECK y MODO OPERADOR)');
+
+  // AFECTADOS — resolución anónima, suspensión/disponibilidad
+  const cuentasAfectadas = [
+    { id: 'uid-parres', data: { uid: 'uid-parres', username: 'parresrol1', nombre: 'PARRES', tipoServicio: 'GUARDIA', activo: true } },
+    { id: 'uid-gallego', data: { uid: 'uid-gallego', username: 'gallegorol2', nombre: 'GALLEGO', tipoServicio: 'US', activo: true, accesoSuspendido: true } },
+    { id: 'uid-leon', data: { uid: 'uid-leon', username: 'leonsalasrol1', nombre: 'LEON SALAS', tipoServicio: 'GUARDIA', activo: true } },
+    { id: 'uid-mira', data: { uid: 'uid-mira', username: 'mirarol1', nombre: 'MIRA', tipoServicio: 'GUARDIA', activo: true } },
+    { id: 'uid-gimenez', data: { uid: 'uid-gimenez', username: 'gimenezrol2', nombre: 'GIMENEZ', tipoServicio: 'US', activo: true } },
+    { id: 'uid-ramos', data: { uid: 'uid-ramos', username: 'ramosrol1', nombre: 'RAMOS', tipoServicio: 'US', activo: true } },
+  ];
+  const fbAfectados = [
+    { localId: 'uid-parres', email: 'parres.rol1@portal.es', providerUserInfo: [{ providerId: 'password' }], passwordHash: 'P'.repeat(20) },
+    { localId: 'uid-gallego', email: 'gallegorol2@grupo.local', providerUserInfo: [{ providerId: 'password' }], passwordHash: 'G'.repeat(20), disabled: true },
+    { localId: 'uid-leon', email: 'leonsalasrol1@grupo.local', providerUserInfo: [{ providerId: 'password' }], passwordHash: 'L'.repeat(20) },
+    { localId: 'uid-mira', email: 'mirarol1@grupo.local', providerUserInfo: [{ providerId: 'google.com' }] },
+    { localId: 'uid-gimenez', email: 'gimenez.rol2@portal.local', providerUserInfo: [{ providerId: 'password' }], passwordHash: 'J'.repeat(20) },
+    { localId: 'uid-ramos', email: 'ramosrol1@grupo.local', providerUserInfo: [{ providerId: 'password' }], passwordHash: 'R'.repeat(20) },
+  ];
+  const availabilityReadOnly = async (url) => {
+    if (String(url).endsWith('/api/availability')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ availability: { mode: 'ACTIVA' }, readOnly: false }),
+      };
+    }
+    throw new Error('red bloqueada en selftest');
+  };
+  const af = await affectedAnalysis(
+    { cuentas: cuentasAfectadas, personas: [], authLinks: [], fbUsers: fbAfectados },
+    { readOnly: availabilityReadOnly, appUrl: 'https://ejemplo.invalid' }
+  );
+  assertAnonymized(af.text, af.sensible);
+  expect(af.text.includes('afectados_total: 6'), 'afectados total 6');
+  expect(af.text.includes('disponibilidad_modo: ACTIVA'), 'afectados disponibilidad ACTIVA');
+  expect(af.text.includes('afectado_1: caso_1'), 'afectado 1 anónimo');
+  expect(af.text.includes('afectado_4: caso_4'), 'afectado 4 anónimo');
+  expect(af.text.includes('accesoSuspendido: true'), 'afectados detectan suspensión');
+  expect(af.text.includes('q5_authDisabled: true'), 'afectados detectan Auth deshabilitado');
+  expect(af.text.includes('q2_dominioBucket: portal.es'), 'afectados clasifican dominio');
+  expect(af.text.includes('q4_fallbackCoincidenteIndex: 3'), 'afectados detectan fallback');
+  expect(af.text.includes('q5_passwordConfigurada: false'), 'afectados detectan Google-only');
+
+  console.log('SELFTEST OK (fixture sintética, sin red; incluye PRECHECK, MODO OPERADOR y AFECTADOS)');
 }
 
 // --------------------------------------------------------------------------
 // Main
 // --------------------------------------------------------------------------
 async function main() {
-  if (process.argv.includes('--selftest')) return selftest();
+  if (process.argv.includes('--selftest')) return await selftest();
 
   const precheckMode = process.argv.includes('--precheck-b');
   const operadorMode = process.argv.includes('--modo-operador');
+  const afectadosMode = process.argv.includes('--afectados');
   const unit = normalizeUnitArg(process.argv);
-  if (unit !== 'us' && (precheckMode || operadorMode)) {
-    throw new Error('--unidad solo aplica al sondeo A9; --precheck-b y --modo-operador operan sobre la única candidata U.S.');
+  if (unit !== 'us' && (precheckMode || operadorMode || afectadosMode)) {
+    throw new Error('--unidad solo aplica al sondeo A9; --precheck-b, --modo-operador y --afectados operan sobre el censo completo.');
   }
+  const appUrlArg = process.argv.find((a) => String(a).startsWith('--app-url='));
+  const appUrl = appUrlArg ? String(appUrlArg).split('=').slice(1).join('=') : DEFAULT_APP_URL;
   if (operadorMode && !process.argv.includes('--confirmo-operador')) {
     throw new Error('--modo-operador requiere también --confirmo-operador. Su salida es CONFIDENCIAL: solo en el terminal del administrador ejecutor; nunca en chats, tickets, informes ni Git.');
   }
@@ -717,6 +1050,17 @@ async function main() {
     const result = operadorFlow({ cuentas, personas, authLinks, fbUsers });
     console.log(result.text);
     process.exitCode = result.exitCode;
+    return;
+  }
+
+  if (afectadosMode) {
+    const { text, sensible } = await affectedAnalysis(
+      { cuentas, personas, authLinks, fbUsers },
+      { readOnly: readOnlyFetch, appUrl }
+    );
+    assertAnonymized(text, [...sensible, accessToken, appUrl]);
+    console.log(text);
+    console.log('PUERTA DE ANONIMIZACIÓN: OK');
     return;
   }
 
