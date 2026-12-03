@@ -33,10 +33,22 @@ export interface ReadUsageSnapshot {
   windowStartIso: string;
   windowEndIso: string;
   windowStartLabel: string;
+  /** Operaciones de lectura/escucha iniciadas por este navegador. */
   operations: number;
+  /** Documentos observados en consultas directas (no incluye listeners). */
   knownDocuments: number;
   operationsWithoutDocumentCount: number;
-  bySource: Array<{ source: string; operations: number; knownDocuments: number }>;
+  /** Eventos de listeners: no equivalen a lecturas facturadas. */
+  listenerEvents: number;
+  listenerDocuments: number;
+  /** Consultas directas + operaciones sin recuento; nunca suma listeners. */
+  billableOperationsEstimate: number;
+  bySource: Array<{
+    source: string;
+    operations: number;
+    knownDocuments: number;
+    listenerEvents: number;
+  }>;
   recent: ReadUsageEntry[];
   isEstimate: true;
   officialBilling: false;
@@ -108,18 +120,35 @@ export const getReadUsageSnapshot = (now: Date = new Date()): ReadUsageSnapshot 
   load();
   pruneToCurrentWindow();
   const window = getReadUsageWindow(now);
-  const bySourceMap = new Map<string, { operations: number; knownDocuments: number }>();
+  const bySourceMap = new Map<
+    string,
+    { operations: number; knownDocuments: number; listenerEvents: number }
+  >();
   let knownDocuments = 0;
   let operationsWithoutDocumentCount = 0;
+  let listenerEvents = 0;
+  let listenerDocuments = 0;
+  let directOperations = 0;
 
   for (const e of entries) {
-    const bucket = bySourceMap.get(e.source) || { operations: 0, knownDocuments: 0 };
+    const bucket = bySourceMap.get(e.source) || {
+      operations: 0,
+      knownDocuments: 0,
+      listenerEvents: 0,
+    };
     bucket.operations += 1;
-    if (e.documents === null) {
-      operationsWithoutDocumentCount += 1;
+    if (e.kind === 'onSnapshot') {
+      listenerEvents += 1;
+      bucket.listenerEvents += 1;
+      if (e.documents !== null) listenerDocuments += e.documents;
     } else {
-      bucket.knownDocuments += e.documents;
-      knownDocuments += e.documents;
+      directOperations += 1;
+      if (e.documents === null) {
+        operationsWithoutDocumentCount += 1;
+      } else {
+        bucket.knownDocuments += e.documents;
+        knownDocuments += e.documents;
+      }
     }
     bySourceMap.set(e.source, bucket);
   }
@@ -132,6 +161,9 @@ export const getReadUsageSnapshot = (now: Date = new Date()): ReadUsageSnapshot 
     operations: entries.length,
     knownDocuments,
     operationsWithoutDocumentCount,
+    listenerEvents,
+    listenerDocuments,
+    billableOperationsEstimate: directOperations,
     bySource: Array.from(bySourceMap.entries())
       .map(([source, v]) => ({ source, ...v }))
       .sort((a, b) => b.operations - a.operations || a.source.localeCompare(b.source)),

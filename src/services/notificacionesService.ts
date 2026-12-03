@@ -9,6 +9,7 @@ import {
   orderBy,
   arrayUnion,
   writeBatch,
+  limit,
   onSnapshot,
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
@@ -21,6 +22,11 @@ import { recordFirestoreRead } from './firestoreReadUsage';
 
 const NOTIFICACIONES_COLLECTION = 'notificaciones';
 const NOTIFICACIONES_STORAGE_KEY = 'notificaciones_cache_v3';
+// El histórico completo de notificaciones no es necesario para operar. Se
+// limita la descarga inicial y cada listener; la caché local conserva lo ya
+// recibido y las notificaciones dirigidas/no leídas siguen llegando por sus
+// consultas específicas en el caso de usuarios ordinarios.
+const NOTIFICACIONES_MAX_RECIENTES = 300;
 
 const INITIAL_NOTIFICATIONS: Notificacion[] = [
   {
@@ -198,7 +204,11 @@ const fetchNotificaciones = async (
     const firestoreNotifs: Notificacion[] = [];
 
     if (isAdmin) {
-      const q = query(colRef, orderBy('fechaCreacion', 'desc'));
+      const q = query(
+        colRef,
+        orderBy('fechaCreacion', 'desc'),
+        limit(NOTIFICACIONES_MAX_RECIENTES)
+      );
       const snapshot = await getDocs(q);
       recordFirestoreRead('notificaciones', 'getDocs', snapshot.size);
 
@@ -221,17 +231,26 @@ const fetchNotificaciones = async (
     } else {
       const userQueries = [];
       if (personaId) {
-        userQueries.push(query(colRef, where('destinatarioPersonaId', '==', personaId)));
+        userQueries.push(
+          query(
+            colRef,
+            where('destinatarioPersonaId', '==', personaId),
+            limit(NOTIFICACIONES_MAX_RECIENTES)
+          )
+        );
       }
       if (uid) {
-        userQueries.push(query(colRef, where('destinatarioUid', '==', uid)));
+        userQueries.push(
+          query(colRef, where('destinatarioUid', '==', uid), limit(NOTIFICACIONES_MAX_RECIENTES))
+        );
       }
       if (tipoServicio) {
         userQueries.push(
           query(
             colRef,
             where('esParaTodos', '==', true),
-            where('tipoServicio', '==', tipoServicio)
+            where('tipoServicio', '==', tipoServicio),
+            limit(NOTIFICACIONES_MAX_RECIENTES)
           )
         );
       }
@@ -427,16 +446,39 @@ export const subscribeNotificaciones = (
   try {
     const colRef = collection(db, NOTIFICACIONES_COLLECTION);
     const targetQueries = isAdmin
-      ? [query(colRef, orderBy('fechaCreacion', 'desc'))]
+      ? [
+          query(
+            colRef,
+            orderBy('fechaCreacion', 'desc'),
+            limit(NOTIFICACIONES_MAX_RECIENTES)
+          ),
+        ]
       : [
-          ...(personaId ? [query(colRef, where('destinatarioPersonaId', '==', personaId))] : []),
-          ...(uid ? [query(colRef, where('destinatarioUid', '==', uid))] : []),
+          ...(personaId
+            ? [
+                query(
+                  colRef,
+                  where('destinatarioPersonaId', '==', personaId),
+                  limit(NOTIFICACIONES_MAX_RECIENTES)
+                ),
+              ]
+            : []),
+          ...(uid
+            ? [
+                query(
+                  colRef,
+                  where('destinatarioUid', '==', uid),
+                  limit(NOTIFICACIONES_MAX_RECIENTES)
+                ),
+              ]
+            : []),
           ...(tipoServicio
             ? [
                 query(
                   colRef,
                   where('esParaTodos', '==', true),
-                  where('tipoServicio', '==', tipoServicio)
+                  where('tipoServicio', '==', tipoServicio),
+                  limit(NOTIFICACIONES_MAX_RECIENTES)
                 ),
               ]
             : []),

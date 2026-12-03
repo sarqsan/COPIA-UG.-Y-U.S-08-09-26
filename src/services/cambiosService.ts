@@ -1965,7 +1965,8 @@ const getStatusRank = (st: string) => {
 export const getSolicitudesCambio = async (
   cuadranteId?: string,
   tipoServicio?: TipoServicio,
-  personaId?: string | null
+  personaId?: string | null,
+  options?: { onlyPendingAdmin?: boolean }
 ): Promise<SolicitudCambio[]> => {
   loadLocalCache();
 
@@ -1973,7 +1974,16 @@ export const getSolicitudesCambio = async (
     const colRef = collection(db, SOLICITUDES_COLLECTION);
     const byId = new Map<string, SolicitudCambio>();
 
-    if (tipoServicio || personaId) {
+    if (options?.onlyPendingAdmin) {
+      const q = query(colRef, where('estado', '==', 'PENDIENTE_ADMIN'));
+      const snapshot = await getDocs(q);
+      recordFirestoreRead('solicitudes_cambio', 'getDocs', snapshot.size);
+      snapshot.forEach((docSnap) => {
+        const d = docSnap.data() as SolicitudCambio;
+        const id = d.id || docSnap.id;
+        byId.set(id, { ...d, id });
+      });
+    } else if (tipoServicio || personaId) {
       // C-02: Consultas filtradas compatibles con firestore.rules ("Rules are not filters")
       // sin orderBy en Firestore para evitar requerir índices compuestos; se ordena en memoria.
       const queries = [];
@@ -2011,7 +2021,11 @@ export const getSolicitudesCambio = async (
         throw firstErr?.reason || new Error('Error consultando solicitudes filtradas.');
       }
     } else {
-      const q = query(colRef, orderBy('fechaSolicitud', 'desc'));
+      const q = query(
+        colRef,
+        orderBy('fechaSolicitud', 'desc'),
+        limit(500)
+      );
       const snapshot = await getDocs(q);
       recordFirestoreRead('solicitudes_cambio', 'getDocs', snapshot.size);
       snapshot.forEach((docSnap) => {
@@ -2061,6 +2075,7 @@ export const getSolicitudesCambio = async (
       if (cuadranteId && s.cuadranteId && s.cuadranteId !== cuadranteId) return false;
       const sTipo = s.tipoServicio || (s.solicitanteGrupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA');
       if (tipoServicio && sTipo !== tipoServicio) return false;
+      if (options?.onlyPendingAdmin && s.estado !== 'PENDIENTE_ADMIN') return false;
       return true;
     })
     .sort((a, b) => new Date(b.fechaSolicitud).getTime() - new Date(a.fechaSolicitud).getTime());
@@ -2073,7 +2088,8 @@ export const subscribeSolicitudesCambio = (
   callback: (solicitudes: SolicitudCambio[]) => void,
   cuadranteId?: string,
   tipoServicio?: TipoServicio,
-  personaId?: string | null
+  personaId?: string | null,
+  options?: { onlyPendingAdmin?: boolean }
 ): (() => void) => {
   const emitCached = () => {
     loadLocalCache();
@@ -2082,6 +2098,7 @@ export const subscribeSolicitudesCambio = (
         if (cuadranteId && s.cuadranteId && s.cuadranteId !== cuadranteId) return false;
         const sTipo = s.tipoServicio || (s.solicitanteGrupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA');
         if (tipoServicio && sTipo !== tipoServicio) return false;
+        if (options?.onlyPendingAdmin && s.estado !== 'PENDIENTE_ADMIN') return false;
         return true;
       })
       .sort((a, b) => new Date(b.fechaSolicitud).getTime() - new Date(a.fechaSolicitud).getTime());
@@ -2104,7 +2121,9 @@ export const subscribeSolicitudesCambio = (
 
     // C-02: Suscripciones filtradas compatibles con firestore.rules (sin orderBy compuesto)
     const targetQueries =
-      tipoServicio || personaId
+      options?.onlyPendingAdmin
+        ? [query(colRef, where('estado', '==', 'PENDIENTE_ADMIN'))]
+        : tipoServicio || personaId
         ? [
             ...(tipoServicio
               ? [
@@ -2126,13 +2145,21 @@ export const subscribeSolicitudesCambio = (
                 ]
               : []),
           ]
-        : [query(colRef, orderBy('fechaSolicitud', 'desc'))];
+        : [query(colRef, orderBy('fechaSolicitud', 'desc'), limit(500))];
 
     const mergeAndEmitSnapshot = (firestoreItems: SolicitudCambio[]) => {
       const mergedMap = new Map<string, SolicitudCambio>();
-      memorySolicitudesCache.forEach((s) => {
-        if (s && s.id) mergedMap.set(s.id, s);
-      });
+      if (options?.onlyPendingAdmin) {
+        // La consulta de pendientes es autoritativa: lo que ya no está en el
+        // snapshot ha sido aprobado/rechazado y no debe seguir en el panel.
+        memorySolicitudesCache.forEach((s) => {
+          if (s && s.id && s.estado !== 'PENDIENTE_ADMIN') mergedMap.set(s.id, s);
+        });
+      } else {
+        memorySolicitudesCache.forEach((s) => {
+          if (s && s.id) mergedMap.set(s.id, s);
+        });
+      }
       firestoreItems.forEach((f) => {
         if (f && f.id) {
           const local = mergedMap.get(f.id);

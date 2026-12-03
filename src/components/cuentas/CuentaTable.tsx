@@ -23,6 +23,8 @@ interface CuentaTableProps {
   cuentas: Cuenta[];
   personas: Persona[];
   authStatusByUid?: Record<string, CuentaAuthStatusItem>;
+  /** Distingue carga real, error de consulta y respuesta sin esa cuenta. */
+  authStatusState?: 'loading' | 'error' | 'ready';
   selectedForBatch?: Set<string>;
   onToggleSelectForBatch?: (cuentaUid: string) => void;
   onToggleActive: (cuenta: Cuenta) => void;
@@ -38,6 +40,7 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
   cuentas,
   personas,
   authStatusByUid = {},
+  authStatusState = 'ready',
   selectedForBatch,
   onToggleSelectForBatch,
   onToggleActive,
@@ -84,11 +87,42 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
     }
 
     if (!authStatus) {
+      if (authStatusState === 'loading') {
+        return (
+          <div className="flex flex-wrap items-center gap-1">
+            {suspensionBadge}
+            <span
+              role="status"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400"
+            >
+              <Clock className="w-3 h-3 animate-pulse" />
+              Consultando estado...
+            </span>
+          </div>
+        );
+      }
+      if (authStatusState === 'error') {
+        return (
+          <div className="flex flex-wrap items-center gap-1">
+            {suspensionBadge}
+            <span
+              title="No se pudo consultar el estado real de acceso. Usa «Actualizar estado» para reintentar."
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
+            >
+              <AlertTriangle className="w-3 h-3" />
+              Estado no disponible
+            </span>
+          </div>
+        );
+      }
       return (
         <div className="flex flex-wrap items-center gap-1">
           {suspensionBadge}
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-            Consultando estado...
+          <span
+            title="La respuesta del servidor no incluyó esta cuenta. Actualiza el estado para reintentarlo."
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400"
+          >
+            Sin datos de acceso
           </span>
         </div>
       );
@@ -173,8 +207,12 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
                 authStatus &&
                 authStatus.passwordAuthStatus !== 'ACTIVE';
               const isSelected = Boolean(selectedForBatch?.has(cuenta.uid));
+              // Sin estado conocido no se ofrecen acciones de activación: la
+              // cuenta podría estar activa y duplicar credenciales o vínculos.
               const needsActivation =
-                cuenta.activo && (!authStatus || authStatus.passwordAuthStatus !== 'ACTIVE');
+                cuenta.activo &&
+                Boolean(authStatus) &&
+                authStatus!.passwordAuthStatus !== 'ACTIVE';
 
               return (
                 <tr
@@ -378,7 +416,9 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
           const authStatus = authStatusByUid[cuenta.uid];
           const userHandle = authStatus?.username || cuenta.username || cuenta.uid;
           const needsActivation =
-            cuenta.activo && (!authStatus || authStatus.passwordAuthStatus !== 'ACTIVE');
+            cuenta.activo &&
+            Boolean(authStatus) &&
+            authStatus!.passwordAuthStatus !== 'ACTIVE';
 
           return (
             <div

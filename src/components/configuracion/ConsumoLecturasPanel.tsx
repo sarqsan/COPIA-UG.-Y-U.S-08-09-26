@@ -21,7 +21,10 @@ const formatNumber = (n: number) => new Intl.NumberFormat('es-ES').format(n);
  * Muestra una ESTIMACIÓN propia de la aplicación, nunca una lectura oficial de
  * Cloud Monitoring ni un dato de facturación. No requiere credenciales ni IAM.
  */
-export const ConsumoLecturasPanel: React.FC = () => {
+export const ConsumoLecturasPanel: React.FC<{
+  compact?: boolean;
+  onOpenDetail?: () => void;
+}> = ({ compact = false, onOpenDetail }) => {
   const [snapshot, setSnapshot] = useState<ReadUsageSnapshot>(() => getReadUsageSnapshot());
   const [autoRefresh, setAutoRefresh] = useState(true);
 
@@ -35,7 +38,10 @@ export const ConsumoLecturasPanel: React.FC = () => {
     return () => window.clearInterval(id);
   }, [autoRefresh, refresh]);
 
-  const totalAprox = snapshot.knownDocuments + snapshot.operationsWithoutDocumentCount;
+  // Nunca se suman documentos de listeners como si fueran lecturas nuevas:
+  // Firestore factura principalmente cambios/documentos leídos, no cada aviso
+  // de snapshot. El panel distingue consultas directas y actividad de escucha.
+  const totalAprox = snapshot.billableOperationsEstimate;
 
   return (
     <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900 space-y-4 lg:col-span-2">
@@ -83,12 +89,19 @@ export const ConsumoLecturasPanel: React.FC = () => {
             <strong>{snapshot.windowStartLabel}</strong>. El día operativo actual es{' '}
             <strong className="font-mono">{snapshot.dayKey}</strong>.
           </p>
-          <p>
-            Las cifras son una <strong>estimación del navegador</strong>: no incluyen otros
-            dispositivos, el servidor, la consola de Firebase ni la facturación de Google. La
-            cuota gratuita oficial (50.000 lecturas/día) se renueva alrededor de medianoche del
-            Pacífico, no a las 09:00 de Madrid.
-          </p>
+          {!compact && (
+            <p>
+              Las cifras son una <strong>estimación del navegador</strong>: no incluyen otros
+              dispositivos, el servidor, la consola de Firebase ni la facturación de Google. La
+              cuota gratuita oficial (50.000 lecturas/día) se renueva alrededor de medianoche del
+              Pacífico, no a las 09:00 de Madrid.
+            </p>
+          )}
+          {compact && (
+            <p>
+              Estimación local del navegador; no es consumo oficial ni facturación de Firestore.
+            </p>
+          )}
         </div>
       </div>
 
@@ -103,27 +116,31 @@ export const ConsumoLecturasPanel: React.FC = () => {
           </span>
         </div>
         <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-2xl border border-slate-200 dark:border-slate-700">
-          <span className="text-[11px] text-slate-500 block">Documentos observados</span>
+          <span className="text-[11px] text-slate-500 block">
+            Documentos de consultas directas
+          </span>
           <span className="text-lg font-black text-slate-900 dark:text-white">
             {formatNumber(snapshot.knownDocuments)}
           </span>
           <span className="text-[10px] text-slate-500 block mt-0.5">
-            {formatNumber(snapshot.operationsWithoutDocumentCount)} operaciones sin recuento de documentos
+            {formatNumber(snapshot.operationsWithoutDocumentCount)} consultas sin recuento ·{' '}
+            {formatNumber(snapshot.listenerDocuments)} documentos vistos en listeners (no sumados)
           </span>
         </div>
         <div className="p-3 bg-amber-50 dark:bg-amber-950/30 rounded-2xl border border-amber-200 dark:border-amber-800">
           <span className="text-[11px] text-amber-800 dark:text-amber-300 block">
-            Lecturas aproximadas
+            Consultas directas estimadas
           </span>
           <span className="text-lg font-black text-amber-950 dark:text-amber-100">
             {formatNumber(totalAprox)}
           </span>
           <span className="text-[10px] text-amber-800/80 dark:text-amber-300/80 block mt-0.5">
-            Documentos conocidos + operaciones sin recuento (orientativo)
+            getDocs/getDoc de este navegador · no incluye listeners
           </span>
         </div>
       </div>
 
+      {!compact && (
       <div className="space-y-2">
         <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-200">
           <ListOrdered className="w-4 h-4 text-slate-500" />
@@ -140,7 +157,8 @@ export const ConsumoLecturasPanel: React.FC = () => {
                 <tr className="text-left text-[10px] uppercase tracking-wider text-slate-500 border-b border-slate-200 dark:border-slate-700">
                   <th className="py-2 pr-3">Fuente</th>
                   <th className="py-2 pr-3">Operaciones</th>
-                  <th className="py-2">Documentos conocidos</th>
+                  <th className="py-2 pr-3">Documentos (consultas directas)</th>
+                  <th className="py-2">Avisos listener</th>
                 </tr>
               </thead>
               <tbody>
@@ -155,8 +173,11 @@ export const ConsumoLecturasPanel: React.FC = () => {
                     <td className="py-2 pr-3 font-bold text-slate-900 dark:text-white">
                       {formatNumber(row.operations)}
                     </td>
-                    <td className="py-2 text-slate-700 dark:text-slate-300">
+                    <td className="py-2 pr-3 text-slate-700 dark:text-slate-300">
                       {formatNumber(row.knownDocuments)}
+                    </td>
+                    <td className="py-2 text-slate-700 dark:text-slate-300">
+                      {formatNumber(row.listenerEvents)}
                     </td>
                   </tr>
                 ))}
@@ -165,6 +186,18 @@ export const ConsumoLecturasPanel: React.FC = () => {
           </div>
         )}
       </div>
+      )}
+
+      {compact && onOpenDetail && (
+        <button
+          type="button"
+          onClick={onOpenDetail}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 px-3 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+        >
+          <ListOrdered className="w-3.5 h-3.5" />
+          Ver desglose completo en Ajustes
+        </button>
+      )}
 
       <div className="p-3 rounded-2xl border border-slate-200 bg-slate-50 text-[11px] text-slate-600 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300 flex items-start gap-2">
         <Database className="w-4 h-4 shrink-0 mt-0.5 text-slate-500" />
@@ -180,7 +213,8 @@ export const ConsumoLecturasPanel: React.FC = () => {
           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
           <p>
             El número de operaciones registradas en esta ventana es elevado para una aplicación
-            pequeña. Revisa las fuentes principales antes de seguir navegando.
+            pequeña. Revisa las fuentes principales antes de seguir navegando. Los avisos de
+            listeners no equivalen a lecturas facturadas: no los sumes a las consultas directas.
           </p>
         </div>
       )}

@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   getDocs,
+  limit,
   setDoc,
   updateDoc,
   writeBatch,
@@ -38,9 +39,13 @@ const INCIDENCIAS_STORAGE_KEY = 'incidencias_ausencia_cache_v2';
 
 // Caché en memoria para entorno de desarrollo / fallback
 let memoryIncidenciasCache: IncidenciaAusencia[] = [];
+// Lecturas simultáneas de incidencias comparten una sola descarga.
+let inFlightIncidenciasRead: Promise<void> | null = null;
+const INCIDENCIAS_MAX_RECIENTES = 500;
 
 const loadIncidenciasLocalCache = () => {
   try {
+    if (typeof localStorage === 'undefined') return;
     const rawI = localStorage.getItem(INCIDENCIAS_STORAGE_KEY);
     if (rawI) {
       const parsed = JSON.parse(rawI);
@@ -55,6 +60,7 @@ const loadIncidenciasLocalCache = () => {
 
 const saveIncidenciasLocalCache = () => {
   try {
+    if (typeof localStorage === 'undefined') return;
     localStorage.setItem(INCIDENCIAS_STORAGE_KEY, JSON.stringify(memoryIncidenciasCache));
   } catch (e) {
     console.warn('Error guardando incidencias en localStorage:', e);
@@ -421,25 +427,38 @@ export const confirmarRecepcionAvisoImaginaria = async (params: {
 export const getIncidenciasAusencia = async (cuadranteId?: string): Promise<IncidenciaAusencia[]> => {
   loadIncidenciasLocalCache();
 
-  try {
-    const colRef = collection(db, INCIDENCIAS_COLLECTION);
-    const q = query(colRef, orderBy('fechaComunicacion', 'desc'));
-    const snapshot = await getDocs(q);
-    recordFirestoreRead('incidencias_ausencia', 'getDocs', snapshot.size);
-    const items: IncidenciaAusencia[] = [];
-    snapshot.forEach((docSnap) => {
-      const d = docSnap.data() as IncidenciaAusencia & { eliminadoLogico?: boolean };
-      if (!d.eliminadoLogico) {
-        items.push(d);
+  const descargar = async (): Promise<void> => {
+    try {
+      const colRef = collection(db, INCIDENCIAS_COLLECTION);
+      const q = query(
+        colRef,
+        orderBy('fechaComunicacion', 'desc'),
+        limit(INCIDENCIAS_MAX_RECIENTES)
+      );
+      const snapshot = await getDocs(q);
+      recordFirestoreRead('incidencias_ausencia', 'getDocs', snapshot.size);
+      const items: IncidenciaAusencia[] = [];
+      snapshot.forEach((docSnap) => {
+        const d = docSnap.data() as IncidenciaAusencia & { eliminadoLogico?: boolean };
+        if (!d.eliminadoLogico) {
+          items.push(d);
+        }
+      });
+      if (items.length > 0) {
+        memoryIncidenciasCache = items;
+        saveIncidenciasLocalCache();
       }
-    });
-    if (items.length > 0) {
-      memoryIncidenciasCache = items;
-      saveIncidenciasLocalCache();
+    } catch (err: any) {
+      console.warn('Lectura de incidencias de Firestore diferida:', err.message || err);
     }
-  } catch (err: any) {
-    console.warn('Lectura de incidencias de Firestore diferida:', err.message || err);
+  };
+
+  if (!inFlightIncidenciasRead) {
+    inFlightIncidenciasRead = descargar().finally(() => {
+      inFlightIncidenciasRead = null;
+    });
   }
+  await inFlightIncidenciasRead;
 
   return memoryIncidenciasCache
     .filter((i) => !cuadranteId || i.cuadranteId === cuadranteId)

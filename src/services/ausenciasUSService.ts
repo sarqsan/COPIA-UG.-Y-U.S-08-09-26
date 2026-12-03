@@ -504,6 +504,7 @@ const reconstruirAusenciasUSDesdeCuadrantesInternal = async (options?: {
     saveAusenciasCache();
 
     if (hasNewRecords) {
+      invalidateSolicitudesAusenciaUSCache();
       notifyAusenciasUSListeners();
     }
 
@@ -554,11 +555,36 @@ export const reconstruirAusenciasUSDesdeCuadrantes = async (options?: {
  * (para cálculo de cupo diario sin exponer motivos ni nombres históricos ajenos) complementado
  * con la consulta filtrada `where('personaId', '==', personaId)` compatible con firestore.rules.
  */
+const AUSENCIAS_US_READ_CACHE_TTL_MS = 15_000;
+let ausenciasUsReadInFlight: Promise<SolicitudAusenciaUS[]> | null = null;
+let ausenciasUsReadCache: { at: number; items: SolicitudAusenciaUS[] } | null = null;
+
+/** Invalida la caché de lectura compartida tras una mutación de ausencias. */
+export const invalidateSolicitudesAusenciaUSCache = (): void => {
+  ausenciasUsReadCache = null;
+};
+
 export const getSolicitudesAusenciaUS = async (options?: {
   personaId?: string | null;
   isAdmin?: boolean;
+  /** Fuerza lectura fresca; por defecto se reutiliza una lectura reciente. */
+  force?: boolean;
 }): Promise<SolicitudAusenciaUS[]> => {
   const isOrdinaryUserScope = options?.isAdmin === false;
+  // El ámbito ADMIN completo es el costoso. Se comparte durante unos segundos
+  // entre el panel, la suscripción y los modales; las mutaciones invalidan.
+  const canShareAdminRead = !isOrdinaryUserScope && !options?.personaId;
+  if (canShareAdminRead && !options?.force) {
+    if (
+      ausenciasUsReadCache &&
+      Date.now() - ausenciasUsReadCache.at < AUSENCIAS_US_READ_CACHE_TTL_MS
+    ) {
+      return ausenciasUsReadCache.items;
+    }
+    if (ausenciasUsReadInFlight) return ausenciasUsReadInFlight;
+  }
+
+  const run = (async (): Promise<SolicitudAusenciaUS[]> => {
   let firestoreItems: SolicitudAusenciaUS[] = [];
 
   if (isOrdinaryUserScope) {
@@ -658,7 +684,19 @@ export const getSolicitudesAusenciaUS = async (options?: {
     b.fechaInicio.localeCompare(a.fechaInicio)
   );
   saveAusenciasCache();
+  if (canShareAdminRead) {
+    ausenciasUsReadCache = { at: Date.now(), items: memoryAusenciasUS };
+  }
   return memoryAusenciasUS;
+  })();
+
+  if (!canShareAdminRead) return run;
+  ausenciasUsReadInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (ausenciasUsReadInFlight === run) ausenciasUsReadInFlight = null;
+  }
 };
 
 /**
@@ -841,6 +879,7 @@ export const solicitarAusenciaUS = async (params: {
 
   memoryAusenciasUS.unshift(nuevaSolicitud);
   saveAusenciasCache();
+  invalidateSolicitudesAusenciaUSCache();
   notifyAusenciasUSListeners();
 
   try {
@@ -918,7 +957,7 @@ export const resolverSolicitudAusenciaUS = async (params: {
     };
   }
 
-  const todas = await getSolicitudesAusenciaUS();
+  const todas = await getSolicitudesAusenciaUS({ force: true });
   const solIndex = todas.findIndex((s) => s.id === solicitudId);
   if (solIndex === -1) {
     return { success: false, message: 'No se encontró la solicitud de ausencia.' };
@@ -942,6 +981,7 @@ export const resolverSolicitudAusenciaUS = async (params: {
 
   memoryAusenciasUS[solIndex] = sol;
   saveAusenciasCache();
+  invalidateSolicitudesAusenciaUSCache();
   notifyAusenciasUSListeners();
 
   try {
@@ -1057,7 +1097,7 @@ export const modificarSolicitudAusenciaUS = async (params: {
     };
   }
 
-  const todas = await getSolicitudesAusenciaUS();
+  const todas = await getSolicitudesAusenciaUS({ force: true });
   const solOriginal = todas.find((s) => s.id === solicitudId);
 
   if (!solOriginal) {
@@ -1093,6 +1133,7 @@ export const modificarSolicitudAusenciaUS = async (params: {
     memoryAusenciasUS.push(solActualizada);
   }
   saveAusenciasCache();
+  invalidateSolicitudesAusenciaUSCache();
   notifyAusenciasUSListeners();
 
   // 4. Persistir en Firestore
@@ -1162,11 +1203,12 @@ export const eliminarSolicitudAusenciaUS = async (params: {
   }
 
   assertNotImpersonating('eliminarAusenciaUS');
-  const todas = await getSolicitudesAusenciaUS();
+  const todas = await getSolicitudesAusenciaUS({ force: true });
   const sol = todas.find((s) => s.id === solicitudId);
 
   memoryAusenciasUS = memoryAusenciasUS.filter((s) => s.id !== solicitudId);
   saveAusenciasCache();
+  invalidateSolicitudesAusenciaUSCache();
   notifyAusenciasUSListeners();
 
   try {
@@ -1354,6 +1396,7 @@ export const limpiarTodasSolicitudesAusenciaUS = async (adminInfo?: { uid: strin
     if (typeof localStorage !== 'undefined') {
       localStorage.removeItem(AUSENCIAS_US_STORAGE_KEY);
     }
+    invalidateSolicitudesAusenciaUSCache();
     notifyAusenciasUSListeners();
 
     if (adminInfo) {
@@ -1376,6 +1419,7 @@ export const limpiarTodasSolicitudesAusenciaUS = async (adminInfo?: { uid: strin
     if (typeof localStorage !== 'undefined') {
       localStorage.removeItem(AUSENCIAS_US_STORAGE_KEY);
     }
+    invalidateSolicitudesAusenciaUSCache();
     notifyAusenciasUSListeners();
     return {
       success: false,
