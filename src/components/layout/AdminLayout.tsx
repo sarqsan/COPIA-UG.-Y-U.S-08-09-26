@@ -56,6 +56,12 @@ import {
 } from 'lucide-react';
 import { RevisionAliasAdminPanel } from '../admin/RevisionAliasAdminPanel';
 import { DataAccessIssueBanner } from './DataAccessIssueBanner';
+import {
+  ADMIN_INDICES_SYNC_OPERATION,
+  clearAdminMaintenanceIssue,
+  reportAdminMaintenanceIssue,
+  useAdminMaintenanceDiagnostics,
+} from '../../services/adminMaintenanceDiagnostics';
 
 // Pages
 import { AdminDashboardPage } from '../../pages/AdminDashboardPage';
@@ -124,6 +130,8 @@ export const AdminLayout: React.FC = () => {
   const [cuentas, setCuentas] = useState<Cuenta[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [loading, setLoading] = useState(true);
+  const maintenanceIssues = useAdminMaintenanceDiagnostics();
+  const [retryingIndices, setRetryingIndices] = useState(false);
 
   // Modal for new persona from top action
   const [isNewPersonaModalOpen, setIsNewPersonaModalOpen] = useState(false);
@@ -195,9 +203,26 @@ export const AdminLayout: React.FC = () => {
       const syncKey = `${ADMIN_SESSION_FLAG_PREFIX}indices:${adminUid}`;
       if (!hasAdminSessionFlag(syncKey)) {
         setAdminSessionFlag(syncKey);
-        sincronizarIndicesZeroIamAdmin().catch(() => {
-          clearAdminSessionFlag(syncKey);
-        });
+        sincronizarIndicesZeroIamAdmin()
+          .then((result) => {
+            if (result.success) {
+              clearAdminMaintenanceIssue(ADMIN_INDICES_SYNC_OPERATION);
+            } else {
+              reportAdminMaintenanceIssue(
+                ADMIN_INDICES_SYNC_OPERATION,
+                result.error || 'No se pudieron sincronizar las proyecciones operativas.',
+                result.code
+              );
+            }
+          })
+          .catch(() => {
+            clearAdminSessionFlag(syncKey);
+            reportAdminMaintenanceIssue(
+              ADMIN_INDICES_SYNC_OPERATION,
+              'No se pudieron sincronizar las proyecciones operativas. Los usuarios podrían ver datos incompletos.',
+              'NETWORK_ERROR'
+            );
+          });
       }
     }
 
@@ -216,6 +241,24 @@ export const AdminLayout: React.FC = () => {
         clearAdminSessionFlag(backupKey);
       });
     });
+  };
+
+  const reintentarSincronizacionIndices = async () => {
+    setRetryingIndices(true);
+    try {
+      const result = await sincronizarIndicesZeroIamAdmin({ force: true });
+      if (result.success) {
+        clearAdminMaintenanceIssue(ADMIN_INDICES_SYNC_OPERATION);
+      } else {
+        reportAdminMaintenanceIssue(
+          ADMIN_INDICES_SYNC_OPERATION,
+          result.error || 'No se pudieron sincronizar las proyecciones operativas.',
+          result.code
+        );
+      }
+    } finally {
+      setRetryingIndices(false);
+    }
   };
 
   const fetchAllData = async () => {
@@ -564,6 +607,36 @@ export const AdminLayout: React.FC = () => {
         <main className="flex-1 overflow-y-auto p-4 pb-24 sm:p-6 lg:p-8 md:pb-8">
           <div className="mx-auto max-w-6xl space-y-4">
             {!loading && <DataAccessIssueBanner empty={personas.length === 0} />}
+            {!loading && maintenanceIssues.length > 0 && (
+              <div
+                role="alert"
+                className="p-4 rounded-2xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-xs leading-relaxed space-y-2 shadow-xs"
+              >
+                <p className="font-black uppercase tracking-wide flex items-center gap-2">
+                  <Database className="w-4 h-4 shrink-0" />
+                  Mantenimiento de datos incompleto
+                </p>
+                {maintenanceIssues.map((issue) => (
+                  <p key={issue.operation}>
+                    {issue.message}
+                    {issue.code ? ` (${issue.code})` : ''}
+                  </p>
+                ))}
+                <p>
+                  Los usuarios ordinarios podrían seguir viendo datos antiguos o incompletos hasta que la
+                  sincronización finalice correctamente.
+                </p>
+                <button
+                  type="button"
+                  onClick={reintentarSincronizacionIndices}
+                  disabled={retryingIndices}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                >
+                  <Database className={`w-3.5 h-3.5 ${retryingIndices ? 'animate-pulse' : ''}`} />
+                  <span>{retryingIndices ? 'Sincronizando…' : 'Reintentar sincronización'}</span>
+                </button>
+              </div>
+            )}
             {/* SELECTOR DE GRUPO OPERATIVO (Administración) */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs">
               <div className="flex items-center gap-3">

@@ -137,6 +137,9 @@ import {
 } from './server/suspensionAccesoService.js';
 import { readConfiguredFirestoreDatabaseId } from './server/firestoreRestClient.js';
 import {
+  mapFirestoreReadError,
+} from './server/firestoreAccessError.js';
+import {
   FIRESTORE_QUOTA_EXHAUSTED_CODE,
   FIRESTORE_QUOTA_EXHAUSTED_PUBLIC_MESSAGE,
   isFirestoreQuotaExhaustedError,
@@ -2355,9 +2358,17 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           personas: proyectadas,
         });
       } catch (err: any) {
-        return res.status(500).json({
+        const failure = mapFirestoreReadError(
+          err,
+          'No se pudo obtener el directorio operativo.'
+        );
+        if (failure.httpStatus !== 403) {
+          console.error('[Directorio operativo] Error de lectura:', err?.message || err);
+        }
+        return res.status(failure.httpStatus).json({
           success: false,
-          error: 'No se pudo obtener el directorio operativo.',
+          code: failure.code,
+          error: failure.error,
         });
       }
     }
@@ -7118,9 +7129,17 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           ...summary,
         });
       } catch (err: any) {
-        return res.status(500).json({
+        const failure = mapFirestoreReadError(
+          err,
+          'No se pudieron sincronizar las proyecciones operativas.'
+        );
+        if (failure.httpStatus !== 403) {
+          console.error('[Sync proyecciones] Error:', err?.message || err);
+        }
+        return res.status(failure.httpStatus).json({
           success: false,
-          error: 'No se pudieron sincronizar las proyecciones operativas.',
+          code: failure.code,
+          error: failure.error,
         });
       }
     }

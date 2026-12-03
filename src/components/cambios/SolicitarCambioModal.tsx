@@ -659,7 +659,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (datosNoFiables && (personas.length === 0 || servicios.length === 0)) {
+    if (datosNoFiables) {
       setErrorMsg(
         'No se puede enviar la solicitud hasta que se carguen correctamente el personal y los servicios.'
       );
@@ -918,7 +918,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
               <Calendar className="w-4 h-4 text-slate-500" />
               1. Tu Servicio o Imaginaria a {modalidad === 'PERMUTA' ? 'Permutar' : 'Ceder'}
             </label>
-            {datosNoFiables && servicios.length === 0 ? (
+            {datosNoFiables ? (
               bloqueoDatos
             ) : misServiciosFuturos.length === 0 ? (
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-500 text-center">
@@ -944,7 +944,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
             <>
               {isUS ? (
                 /* Selector Transparente para U.S. */
-                datosNoFiables && personas.length === 0 ? (
+                datosNoFiables ? (
                   bloqueoDatos
                 ) : coberturaNoFiable && candidatosPermuta.length === 0 ? (
                   bloqueoCobertura
@@ -973,7 +973,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
                       </span>
                     </div>
 
-                    {datosNoFiables && personas.length === 0 ? (
+                    {datosNoFiables ? (
                       bloqueoDatos
                     ) : coberturaNoFiable && candidatosPermuta.length === 0 ? (
                       bloqueoCobertura
@@ -1064,7 +1064,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
             <>
               {isUS ? (
                 /* Selector Transparente para U.S. */
-                datosNoFiables && personas.length === 0 ? (
+                datosNoFiables ? (
                   bloqueoDatos
                 ) : coberturaNoFiable && candidatosCompatibles.length === 0 ? (
                   bloqueoCobertura
@@ -1089,7 +1089,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
                     </span>
                   </div>
 
-                  {datosNoFiables && personas.length === 0 ? (
+                  {datosNoFiables ? (
                     bloqueoDatos
                   ) : coberturaNoFiable && candidatosCompatibles.length === 0 ? (
                     bloqueoCobertura
@@ -1225,7 +1225,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
             <button
               type="submit"
               disabled={
-                (datosNoFiables && (personas.length === 0 || servicios.length === 0)) ||
+                datosNoFiables ||
                 coberturaNoFiable ||
                 !itemSeleccionado ||
                 !destinatarioSeleccionado ||

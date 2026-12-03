@@ -158,10 +158,12 @@ async function main() {
     const modal = readRepoFile('src/components/cambios/SolicitarCambioModal.tsx');
     assert.ok(modal.includes('dataLoadNotice'));
     assert.ok(modal.includes('No se puede comprobar la disponibilidad de compañeros'));
-    assert.ok(modal.includes('datosNoFiables && personas.length === 0'));
+    assert.ok(modal.includes('datosNoFiables ||'));
+    assert.ok(modal.includes('datosNoFiables ? ('));
     assert.ok(modal.includes('onRetryData'));
     assert.ok(modal.includes('No se puede enviar la solicitud hasta que se carguen correctamente'));
-    assert.ok(modal.includes('datosNoFiables && (personas.length === 0 || servicios.length === 0)'));
+    assert.ok(!modal.includes('datosNoFiables && personas.length === 0'));
+    assert.ok(!modal.includes('datosNoFiables && (personas.length === 0 || servicios.length === 0)'));
     const portal = readRepoFile('src/pages/UserPortalPage.tsx');
     assert.ok(portal.includes('personasLoad'));
     assert.ok(portal.includes('refreshPersonas'));
