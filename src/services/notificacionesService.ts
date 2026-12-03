@@ -17,6 +17,7 @@ import { enviarPushParaNotificacion } from './pushNotificationService';
 import { registrarDispositivoFCM } from './fcmTokenService';
 import { sanitizeForFirestore } from '../utils/firestoreSanitizer';
 import { assertNotImpersonating, isImpersonating } from '../utils/impersonationGuard';
+import { recordFirestoreRead } from './firestoreReadUsage';
 
 const NOTIFICACIONES_COLLECTION = 'notificaciones';
 const NOTIFICACIONES_STORAGE_KEY = 'notificaciones_cache_v3';
@@ -199,6 +200,7 @@ const fetchNotificaciones = async (
     if (isAdmin) {
       const q = query(colRef, orderBy('fechaCreacion', 'desc'));
       const snapshot = await getDocs(q);
+      recordFirestoreRead('notificaciones', 'getDocs', snapshot.size);
 
       if (snapshot.empty) {
         if (memoryNotificacionesCache.length === 0 && !isImpersonating()) {
@@ -236,6 +238,9 @@ const fetchNotificaciones = async (
 
       if (userQueries.length > 0) {
         const settled = await Promise.allSettled(userQueries.map((uq) => getDocs(uq)));
+        for (const res of settled) {
+          if (res.status === 'fulfilled') recordFirestoreRead('notificaciones', 'getDocs', res.value.size);
+        }
         const byId = new Map<string, Notificacion>();
         for (const res of settled) {
           if (res.status === 'fulfilled') {
@@ -529,6 +534,7 @@ export const subscribeNotificaciones = (
       onSnapshot(
         qItem,
         (snapshot) => {
+          recordFirestoreRead('notificaciones', 'onSnapshot', snapshot.size);
           const firestoreNotifs: Notificacion[] = [];
           snapshot.forEach((docSnap) => {
             const d = docSnap.data() as Notificacion;

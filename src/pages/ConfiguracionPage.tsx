@@ -5,6 +5,7 @@ import { seedDatabaseInitial, isDevSeedAllowed } from '../services/seedService';
 import { getCiclos, eliminarCiclo } from '../services/ciclosService';
 import { CicloPersonal } from '../types';
 import { EmailPersonalConfigPanel } from '../components/configuracion/EmailPersonalConfigPanel';
+import { ConsumoLecturasPanel } from '../components/configuracion/ConsumoLecturasPanel';
 import {
   Settings,
   Database,
@@ -111,6 +112,9 @@ export const ConfiguracionPage: React.FC<ConfiguracionPageProps> = ({
 
       {/* Módulo Principal: Envío de Correos a Personal */}
       <EmailPersonalConfigPanel />
+
+      {/* Visor propio de consumo de lecturas (estimación, no oficial) */}
+      <ConsumoLecturasPanel />
 
       {/* Grid of config modules */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">

@@ -1774,7 +1774,12 @@ export async function obtenerEstadoAuthCuentasAdmin(): Promise<EstadoAuthCuentas
 }
 
 export interface ActivarAccesoCuentaResult {
-  success: boolean;
+  /** Respuesta de activación individual: `success`; en lote cada item usa `ok`. */
+  success?: boolean;
+  ok?: boolean;
+  httpStatus?: number;
+  accountState?: CuentaAuthStatusItem;
+  cuenta?: Cuenta;
   status?:
     | 'ACTIVATED'
     | 'LINKED_EXISTING'
@@ -1828,6 +1833,8 @@ export async function activarAccesoCuentaAdmin(params: {
 
 export interface RestablecerPasswordCuentaResult {
   success: boolean;
+  accountState?: CuentaAuthStatusItem;
+  cuenta?: Cuenta;
   code?: string;
   cuentaUid?: string;
   username?: string;
@@ -1881,6 +1888,8 @@ export async function restablecerPasswordCuentaAdmin(params: {
 
 export interface ActivacionInicialCuentaResult {
   success: boolean;
+  accountState?: CuentaAuthStatusItem;
+  cuenta?: Cuenta;
   code?: string;
   cuentaUid?: string;
   username?: string;
@@ -1899,6 +1908,8 @@ export interface ActivacionInicialCuentaResult {
 export async function activacionInicialCuentaAdmin(params: {
   cuentaUid: string;
   confirm: true;
+  mode?: 'GENERATE' | 'MANUAL';
+  temporaryPassword?: string;
 }): Promise<ActivacionInicialCuentaResult> {
   if (!getAuthSessionToken()) {
     return { success: false, error: 'Sesión no autenticada.' };
@@ -2200,6 +2211,8 @@ export interface SuspensionAccesoResult {
   suspensionFecha?: string;
   reactivacionFecha?: string;
   sesionesAnterioresInvalidadas?: boolean;
+  accountState?: CuentaAuthStatusItem;
+  cuenta?: Cuenta;
   message?: string;
   error?: string;
 }

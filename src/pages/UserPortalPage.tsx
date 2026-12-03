@@ -9,7 +9,12 @@ import {
   Notificacion,
   TipoServicio,
 } from '../types';
-import { getCuadrantes, getServiciosByCuadranteId } from '../services/cuadranteService';
+import {
+  getCuadrantes,
+  getCuadrantesLoadState,
+  getServiciosByCuadranteId,
+  getServiciosLoadState,
+} from '../services/cuadranteService';
 import {
   getSolicitudesCambio,
   subscribeSolicitudesCambio,
@@ -100,6 +105,8 @@ export const UserPortalPage: React.FC = () => {
     exitReadOnlyImpersonation,
     notificaciones,
     refreshNotificaciones,
+    personasLoad,
+    refreshPersonas,
   } = useAuth();
 
   // Modo Simulación estrictamente en memoria y de SOLO LECTURA (R-07)
@@ -143,6 +150,10 @@ export const UserPortalPage: React.FC = () => {
   const [isAusenciaUSModalOpen, setIsAusenciaUSModalOpen] = useState(false);
   const [isDetalleDiasModalOpen, setIsDetalleDiasModalOpen] = useState(false);
   const [solicitudesAusenciaUS, setSolicitudesAusenciaUS] = useState<SolicitudAusenciaUS[]>([]);
+  const [dataLoadNotice, setDataLoadNotice] = useState<string | null>(null);
+  const [retryingData, setRetryingData] = useState(false);
+  const serviciosEnCargaRef = React.useRef<Set<string>>(new Set());
+  const incidenciasCargadasRef = React.useRef<IncidenciaAusencia[]>([]);
   const [isNotificacionesOpen, setIsNotificacionesOpen] = useState(false);
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
   const [isPerfilAliasModalOpen, setIsPerfilAliasModalOpen] = useState(false);
@@ -150,9 +161,60 @@ export const UserPortalPage: React.FC = () => {
 
   const userTipoServicio: TipoServicio = currentPersona?.tipoServicio || (currentPersona?.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA');
 
+  // Normaliza los servicios de un cuadrante concreto (U.S. añade calendario).
+  const normalizarServiciosCuadrante = (
+    c: CuadranteMaestro,
+    srvsRaw: ServicioDia[]
+  ): ServicioDia[] =>
+    userTipoServicio === 'US' || (c as any).configuracionUS
+      ? srvsRaw.map((s) => {
+          const infoDia = clasificarDiaUS(s.fecha);
+          return {
+            ...s,
+            cuadranteId: c.id,
+            cuadranteNombre: c.nombre,
+            esLaborable: infoDia.esLaborable,
+            esFestivo: infoDia.esFestivo,
+            esFinDeSemana: infoDia.esFinDeSemana,
+            esSabado: infoDia.esSabado,
+            esDomingo: infoDia.esDomingo,
+          };
+        })
+      : srvsRaw.map((s) => ({ ...s, cuadranteId: c.id, cuadranteNombre: c.nombre }));
+
+  // Carga bajo demanda los servicios del cuadrante que se va a mostrar.
+  // Ya no se descargan todos los cuadrantes confirmados en cada arranque.
+  const cargarServiciosCuadrante = async (
+    c: CuadranteMaestro | null,
+    incidenciasCargadas: IncidenciaAusencia[]
+  ) => {
+    if (!c || serviciosEnCargaRef.current.has(c.id)) return;
+    serviciosEnCargaRef.current.add(c.id);
+    try {
+      const srvsRaw = await getServiciosByCuadranteId(c.id);
+    const srvs = normalizarServiciosCuadrante(c, srvsRaw);
+    setServiciosPorCuadrante((prev) => ({ ...prev, [c.id]: srvs }));
+    setServicios((prev) => {
+      const otros = prev.filter((s) => (s as any).cuadranteId !== c.id);
+      return [...otros, ...srvs].sort((a, b) => a.fecha.localeCompare(b.fecha));
+    });
+      setIncidencias((prev) => {
+        const otras = prev.filter((i) => i.cuadranteId !== c.id);
+        const incs = incidenciasCargadas.filter((i) => i.cuadranteId === c.id);
+        return [...otras, ...incs];
+      });
+    } finally {
+      serviciosEnCargaRef.current.delete(c.id);
+    }
+  };
+
   // Cargar datos (Soporte Dual Cuadrante: En Vigor + Siguiente)
   const cargarDatos = async () => {
     try {
+      // Invalida servicios ya cargados: una recarga tras permuta/cambio debe
+      // reflejarse también en los demás cuadrantes al volver a seleccionarlos.
+      setServiciosPorCuadrante({});
+      setServicios([]);
       const cuadrantes = await getCuadrantes({ tipoServicio: userTipoServicio });
       const confirmados = cuadrantes
         .filter((c) => c.estado === 'CONFIRMADO' || c.estado === 'SIMULACION')
@@ -189,19 +251,13 @@ export const UserPortalPage: React.FC = () => {
 
       const cuadranteDefault = vigor || confirmados[0] || null;
       setCuadranteActivo(cuadranteDefault);
-      setCuadranteSeleccionadoVista((prev) => {
-        if (prev && confirmados.some((c) => c.id === prev.id)) {
-          return confirmados.find((c) => c.id === prev.id) || prev;
-        }
-        return cuadranteDefault;
-      });
+      const seleccionado =
+        cuadranteSeleccionadoVista && confirmados.some((c) => c.id === cuadranteSeleccionadoVista.id)
+          ? confirmados.find((c) => c.id === cuadranteSeleccionadoVista.id) || cuadranteSeleccionadoVista
+          : cuadranteDefault;
+      setCuadranteSeleccionadoVista(seleccionado);
 
-      // Cargar servicios de AMBOS cuadrantes para unificar la visualización de todos los servicios.
-      // Las incidencias se leen una sola vez y se reparten por cuadrante en memoria:
-      // antes se repetía la misma consulta completa una vez por cada cuadrante confirmado.
-      const srvMap: Record<string, ServicioDia[]> = {};
-      let todosServicios: ServicioDia[] = [];
-      let todasIncidencias: IncidenciaAusencia[] = [];
+      // Las incidencias se leen una sola vez y se reparten por cuadrante en memoria.
       let incidenciasCargadas: IncidenciaAusencia[] = [];
       if (confirmados.length > 0) {
         try {
@@ -210,44 +266,18 @@ export const UserPortalPage: React.FC = () => {
           incidenciasCargadas = [];
         }
       }
+      incidenciasCargadasRef.current = incidenciasCargadas;
 
-      for (const c of confirmados) {
-        const srvsRaw = await getServiciosByCuadranteId(c.id);
-        const srvs = (userTipoServicio === 'US' || (c as any).configuracionUS)
-          ? srvsRaw.map((s) => {
-              const infoDia = clasificarDiaUS(s.fecha);
-              return {
-                ...s,
-                cuadranteId: c.id,
-                cuadranteNombre: c.nombre,
-                esLaborable: infoDia.esLaborable,
-                esFestivo: infoDia.esFestivo,
-                esFinDeSemana: infoDia.esFinDeSemana,
-                esSabado: infoDia.esSabado,
-                esDomingo: infoDia.esDomingo,
-              };
-            })
-          : srvsRaw.map((s) => ({ ...s, cuadranteId: c.id, cuadranteNombre: c.nombre }));
-
-        srvMap[c.id] = srvs;
-        todosServicios = todosServicios.concat(srvs);
-
-        const incs = incidenciasCargadas.filter((i) => i.cuadranteId === c.id);
-        if (incs.length > 0) {
-          todasIncidencias = todasIncidencias.concat(incs);
-        }
+      // Solo el cuadrante activo por defecto; los demás se cargan al seleccionarlos.
+      await cargarServiciosCuadrante(seleccionado, incidenciasCargadas);
+      if (siguiente && siguiente.id !== seleccionado?.id) {
+        // Precarga del siguiente únicamente si es el periodo que se va a mostrar
+        // en la vista de próximos (evita descargar históricos sin uso).
+        await cargarServiciosCuadrante(siguiente, incidenciasCargadas);
       }
 
-      // Ordenar cronológicamente
-      todosServicios.sort((a, b) => a.fecha.localeCompare(b.fecha));
-      setServiciosPorCuadrante(srvMap);
-      setServicios(todosServicios);
-      setIncidencias(todasIncidencias);
-
-      // Solicitudes de cambio del grupo activo del usuario (C-02: consultas filtradas por unidad y personaId)
-      const sols = await getSolicitudesCambio(undefined, userTipoServicio, currentPersona?.id);
-      setSolicitudes(sols);
-
+      // Solicitudes y ausencias se mantienen actualizadas por sus listeners en
+      // tiempo real; no se duplica aquí la misma consulta.
       if (userTipoServicio === 'US') {
         const ausUS = await getSolicitudesAusenciaUS({
           personaId: currentPersona?.id,
@@ -274,9 +304,60 @@ export const UserPortalPage: React.FC = () => {
           )
         );
       }
+
+      // Sólo un fallo de lectura real produce aviso; una consulta correcta y
+      // vacía no debe presentarse como error.
+      const cuadrantesState = getCuadrantesLoadState();
+      const serviciosState = seleccionado
+        ? getServiciosLoadState(seleccionado.id)
+        : { status: 'success' as const, message: null, at: Date.now() };
+      if (cuadrantesState.status === 'error' || serviciosState.status === 'error') {
+        setDataLoadNotice(
+          cuadrantesState.message ||
+            serviciosState.message ||
+            'No se han podido cargar los datos. Reintenta antes de continuar.'
+        );
+      } else if (cuadrantesState.status === 'cached' || serviciosState.status === 'cached') {
+        setDataLoadNotice(
+          'Se muestran datos guardados en este dispositivo; puede que no estén actualizados.'
+        );
+      } else {
+        setDataLoadNotice(null);
+      }
       // Los respaldos automáticos están restringidos exclusivamente a sesiones ADMIN autenticadas (R-10).
     } catch (err) {
       console.error('Error cargando datos de usuario:', err);
+      setDataLoadNotice('No se han podido cargar los datos. Reintenta antes de continuar.');
+    }
+  };
+
+  // Al cambiar de cuadrante visible se cargan sus servicios si aún no están.
+  useEffect(() => {
+    const c = cuadranteSeleccionadoVista;
+    if (!c) return;
+    if (serviciosPorCuadrante[c.id]) return;
+    let cancelled = false;
+    Promise.resolve()
+      .then(() => {
+        if (!cancelled) {
+          return cargarServiciosCuadrante(c, incidenciasCargadasRef.current);
+        }
+        return undefined;
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cuadranteSeleccionadoVista?.id]);
+
+  const reintentarCargaDatos = async () => {
+    setRetryingData(true);
+    try {
+      await refreshPersonas();
+      await cargarDatos();
+    } finally {
+      setRetryingData(false);
     }
   };
 
@@ -796,6 +877,39 @@ export const UserPortalPage: React.FC = () => {
   return (
     <div id="user-portal-page" className="min-h-screen bg-slate-100 dark:bg-slate-950 p-3 sm:p-6 lg:p-8">
       <div className="mx-auto max-w-4xl space-y-5">
+        {/* Aviso de carga: un fallo de lectura no debe parecer una lista vacía */}
+        {(dataLoadNotice || (personasLoad.status !== 'success' && personasLoad.status !== 'idle')) && (
+          <div
+            role={dataLoadNotice?.includes('guardados') ? 'status' : 'alert'}
+            className={`p-4 rounded-2xl border text-xs leading-relaxed space-y-2 shadow-xs ${
+              dataLoadNotice?.includes('guardados')
+                ? 'border-slate-300 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                : 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200'
+            }`}
+          >
+            <p className="font-black uppercase tracking-wide flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              {dataLoadNotice?.includes('guardados')
+                ? 'Datos pendientes de actualizar'
+                : 'No se han podido cargar todos los datos'}
+            </p>
+            <p>
+              {dataLoadNotice ||
+                personasLoad.message ||
+                'No se ha podido cargar el personal. Reintenta antes de solicitar una permuta o un cambio.'}
+            </p>
+            <button
+              type="button"
+              onClick={reintentarCargaDatos}
+              disabled={retryingData}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${retryingData ? 'animate-spin' : ''}`} />
+              <span>{retryingData ? 'Reintentando…' : 'Reintentar carga'}</span>
+            </button>
+          </div>
+        )}
+
         {/* BANNER MODO SIMULACIÓN ADMINISTRADOR */}
         {impersonatorUid && (
           <div
@@ -2455,6 +2569,8 @@ export const UserPortalPage: React.FC = () => {
             currentUid={currentCuenta?.uid}
             personas={personas}
             servicios={servicios}
+            dataLoadNotice={dataLoadNotice || (personasLoad.status === 'error' || personasLoad.status === 'cached' ? personasLoad.message : null)}
+            onRetryData={reintentarCargaDatos}
             preselectedServicioId={preselectedServicioId}
             preselectedSlotTipo={preselectedSlotTipo}
             onSuccess={cargarDatos}

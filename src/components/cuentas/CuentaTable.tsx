@@ -28,6 +28,7 @@ interface CuentaTableProps {
   onToggleActive: (cuenta: Cuenta) => void;
   onEditCuenta: (cuenta: Cuenta) => void;
   onDeleteCuenta: (cuenta: Cuenta) => void;
+  onAssignPassword?: (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => void;
   onResetPassword?: (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => void;
   onInitialActivation?: (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => void;
   onToggleSuspension?: (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => void;
@@ -42,6 +43,7 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
   onToggleActive,
   onEditCuenta,
   onDeleteCuenta,
+  onAssignPassword,
   onResetPassword,
   onInitialActivation,
   onToggleSuspension,
@@ -256,16 +258,29 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
                   {/* Acciones */}
                   <td className="px-4 py-3.5 text-right">
                     <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                      {onAssignPassword && needsActivation && (
+                        <button
+                          id={`btn-asignar-password-${cuenta.uid}`}
+                          type="button"
+                          onClick={() => onAssignPassword(cuenta, authStatus)}
+                          title="Asignar contraseña temporal: generada automáticamente o elegida por administración. El usuario deberá cambiarla en su primer acceso."
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-emerald-700 transition cursor-pointer shadow-2xs"
+                        >
+                          <KeyRound className="h-3.5 w-3.5" />
+                          <span>Asignar contraseña</span>
+                        </button>
+                      )}
+
                       {onInitialActivation && needsActivation && (
                         <button
                           id={`btn-activacion-inicial-${cuenta.uid}`}
                           type="button"
                           onClick={() => onInitialActivation(cuenta, authStatus)}
-                          title="Primer acceso: identificador y contraseña iniciales (apellido + rol). Solo para cuentas nunca activadas."
-                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-emerald-700 transition cursor-pointer shadow-2xs"
+                          title="Primer acceso histórico: identificador y contraseña iniciales (apellido + rol). Solo para cuentas de plantilla nunca activadas."
+                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300 transition cursor-pointer"
                         >
-                          <KeyRound className="h-3.5 w-3.5" />
-                          <span>Activación inicial</span>
+                          <KeyRound className="h-3 w-3" />
+                          <span>Primer acceso (apellido+rol)</span>
                         </button>
                       )}
 
@@ -400,14 +415,25 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
                   {renderSuspensionBadge(cuenta)}
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
+                  {onAssignPassword && needsActivation && (
+                    <button
+                      type="button"
+                      onClick={() => onAssignPassword(cuenta, authStatus)}
+                      className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-bold text-white flex items-center gap-1"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>Asignar contraseña</span>
+                    </button>
+                  )}
+
                   {onInitialActivation && needsActivation && (
                     <button
                       type="button"
                       onClick={() => onInitialActivation(cuenta, authStatus)}
-                      className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-bold text-white flex items-center gap-1"
+                      className="rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-1.5 text-[11px] font-semibold text-emerald-800 flex items-center gap-1"
                     >
-                      <KeyRound className="w-3.5 h-3.5" />
-                      <span>Activación inicial</span>
+                      <KeyRound className="w-3 h-3" />
+                      <span>Primer acceso (apellido+rol)</span>
                     </button>
                   )}
 

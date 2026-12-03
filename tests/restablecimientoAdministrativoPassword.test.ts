@@ -20,7 +20,87 @@ import {
   PROTECCION_DATOS_AVISO_VERSION,
   PROTECCION_DATOS_TEXTO_ID,
 } from '../src/constants/proteccionDatosAviso.js';
-import { decodeFirestoreFields, encodeFirestoreFields } from '../server/firestoreRestClient.js';
+import {
+  decodeFirestoreFields,
+  decodeFirestoreValue,
+  encodeFirestoreFields,
+} from '../server/firestoreRestClient.js';
+
+type MockReadEntry =
+  | { kind: 'getDocument'; path: string; resultDocs: number }
+  | { kind: 'listCollection'; path: string; resultDocs: number }
+  | {
+      kind: 'runQuery';
+      path: string;
+      resultDocs: number;
+      filters: Array<{ field: string; op: string; value: unknown }>;
+    };
+
+function readFieldPath(data: Record<string, any>, fieldPath: string): any {
+  return fieldPath.split('.').reduce<any>((acc, part) => {
+    if (acc && typeof acc === 'object') return acc[part];
+    return undefined;
+  }, data);
+}
+
+function matchesFieldFilter(data: Record<string, any>, filter: any): boolean {
+  const fieldPath = String(filter?.field?.fieldPath || '');
+  const op = String(filter?.op || 'EQUAL');
+  const expected = decodeFirestoreValue(filter?.value);
+  const actual = readFieldPath(data, fieldPath);
+  switch (op) {
+    case 'EQUAL':
+      return actual === expected;
+    case 'NOT_EQUAL':
+      return actual !== expected;
+    case 'LESS_THAN':
+      return actual < expected;
+    case 'LESS_THAN_OR_EQUAL':
+      return actual <= expected;
+    case 'GREATER_THAN':
+      return actual > expected;
+    case 'GREATER_THAN_OR_EQUAL':
+      return actual >= expected;
+    case 'IN':
+      return Array.isArray(expected) && expected.some((v) => v === actual);
+    case 'ARRAY_CONTAINS':
+      return Array.isArray(actual) && actual.some((v) => v === expected);
+    default:
+      return true;
+  }
+}
+
+function matchesStructuredWhere(data: Record<string, any>, where: any): boolean {
+  if (!where) return true;
+  if (where.fieldFilter) return matchesFieldFilter(data, where.fieldFilter);
+  if (where.compositeFilter) {
+    const filters = Array.isArray(where.compositeFilter.filters)
+      ? where.compositeFilter.filters
+      : [];
+    if (String(where.compositeFilter.op || 'AND').toUpperCase() === 'OR') {
+      return filters.some((f: any) => matchesStructuredWhere(data, f));
+    }
+    return filters.every((f: any) => matchesStructuredWhere(data, f));
+  }
+  return true;
+}
+
+function extractQueryFilters(where: any): Array<{ field: string; op: string; value: unknown }> {
+  if (!where) return [];
+  if (where.fieldFilter) {
+    return [
+      {
+        field: String(where.fieldFilter.field?.fieldPath || ''),
+        op: String(where.fieldFilter.op || 'EQUAL'),
+        value: decodeFirestoreValue(where.fieldFilter.value),
+      },
+    ];
+  }
+  if (where.compositeFilter) {
+    return (where.compositeFilter.filters || []).flatMap((f: any) => extractQueryFilters(f));
+  }
+  return [];
+}
 
 /**
  * SUITE SINTÉTICA — RESTABLECIMIENTO ADMINISTRATIVO DE CONTRASEÑAS (A)
@@ -76,8 +156,21 @@ function signTestFirebaseIdToken(params: {
 
 class MockFirestoreRestServer {
   readonly docs = new Map<string, Record<string, any>>();
+  readonly readLog: MockReadEntry[] = [];
+  documentReads = 0;
   private server: http.Server | null = null;
   baseUrl = '';
+
+  resetReadMetrics(): void {
+    this.readLog.length = 0;
+    this.documentReads = 0;
+  }
+
+  fullCollectionReads(): string[] {
+    return this.readLog
+      .filter((entry) => entry.kind === 'listCollection')
+      .map((entry) => entry.path);
+  }
 
   async start(): Promise<void> {
     this.server = http.createServer(async (req, res) => {
@@ -114,17 +207,29 @@ class MockFirestoreRestServer {
         }
 
         if (req.method === 'POST' && url.pathname === `${prefix}:runQuery`) {
-          const col = body?.structuredQuery?.from?.[0]?.collectionId;
+          const structuredQuery = body?.structuredQuery || {};
+          const col = structuredQuery?.from?.[0]?.collectionId;
+          const where = structuredQuery?.where;
+          const limit = Number(structuredQuery?.limit || 0);
           const matches: any[] = [];
           for (const [k, v] of this.docs.entries()) {
             if (!k.startsWith(`${col}/`) || k.slice(col.length + 1).includes('/')) continue;
+            if (!matchesStructuredWhere(v, where)) continue;
             matches.push({
               document: {
                 name: `projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents/${k}`,
                 fields: encodeFirestoreFields(v),
               },
             });
+            if (limit > 0 && matches.length >= limit) break;
           }
+          this.readLog.push({
+            kind: 'runQuery',
+            path: String(col || ''),
+            resultDocs: matches.length,
+            filters: extractQueryFilters(where),
+          });
+          this.documentReads += matches.length;
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(matches));
           return;
@@ -142,6 +247,8 @@ class MockFirestoreRestServer {
                 });
               }
             }
+            this.readLog.push({ kind: 'listCollection', path: rel, resultDocs: documents.length });
+            this.documentReads += documents.length;
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ documents }));
             return;
@@ -152,6 +259,8 @@ class MockFirestoreRestServer {
             res.end(JSON.stringify({ error: { code: 404, status: 'NOT_FOUND', message: 'Not found' } }));
             return;
           }
+          this.readLog.push({ kind: 'getDocument', path: rel, resultDocs: 1 });
+          this.documentReads += 1;
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(
             JSON.stringify({
@@ -190,6 +299,18 @@ class MockIdentityToolkitAuth {
   readonly usersByEmail = new Map<string, { localId: string; email: string; password: string }>();
   private seq = 1;
 
+  newFirebaseUid(mockFs: MockFirestoreRestServer): string {
+    let candidate = '';
+    do {
+      candidate = `fb-uid-${this.seq++}`;
+    } while (
+      [...this.usersByEmail.values()].some((u) => u.localId === candidate) ||
+      mockFs.docs.has(`cuentas/${candidate}`) ||
+      mockFs.docs.has(`auth_links/${candidate}`)
+    );
+    return candidate;
+  }
+
   seed(email: string, password: string, localId?: string) {
     const clean = email.trim().toLowerCase();
     const uid = localId || `fb-uid-${this.seq++}`;
@@ -197,7 +318,7 @@ class MockIdentityToolkitAuth {
     return uid;
   }
 
-  buildRestFetchImpl(): typeof fetch {
+  buildRestFetchImpl(mockFs: MockFirestoreRestServer): typeof fetch {
     return (async (input: any, init?: any) => {
       const url = String(input);
       const body = init?.body ? JSON.parse(String(init.body)) : {};
@@ -211,7 +332,9 @@ class MockIdentityToolkitAuth {
             headers: { 'Content-Type': 'application/json' },
           });
         }
-        const localId = this.seed(email, password);
+        // Firebase asigna un UID nuevo e impredecible: nunca reutiliza el UID
+        // histórico de una cuenta ni un UID ya presente en /auth_links.
+        const localId = this.seed(email, password, this.newFirebaseUid(mockFs));
         const idToken = signTestFirebaseIdToken({ uid: localId, email, signInProvider: 'password' });
         return new Response(
           JSON.stringify({ localId, email, idToken, refreshToken: `ref-${localId}`, expiresIn: '3600' }),
@@ -633,6 +756,137 @@ async function run() {
   });
   mockAuth.seed('blancorol2@grupo.local', 'AlguienAjeno#Clave2026!', 'fb-blanco-preexistente');
 
+  // LECTURAS (Rol 2 U.G.) — cuenta sin identidad para medir lecturas dirigidas en T-19.
+  mockFs.docs.set('personas/pers-lecturas-11', {
+    id: 'pers-lecturas-11',
+    nombre: 'LECTURAS',
+    empleo: 'ROL 2',
+    grupo: 'U.G.',
+    tipoServicio: 'GUARDIA',
+    activo: true,
+  });
+  mockFs.docs.set('cuentas/user-pers-lecturas-11', {
+    id: 'user-pers-lecturas-11',
+    uid: 'user-pers-lecturas-11',
+    personaId: 'pers-lecturas-11',
+    username: 'lecturasrol2',
+    email: '',
+    nombre: 'LECTURAS',
+    rol: 'USUARIO',
+    tipoServicio: 'GUARDIA',
+    activo: true,
+    requiereCambioCredenciales: false,
+    fechaCreacion: nowIso,
+    ultimoAcceso: nowIso,
+  });
+
+  // MANUAL (Rol 1 U.G.) y LOTE (Rol 1/Rol 2 U.G.) — cobertura T-20.
+  mockFs.docs.set('personas/pers-manual-12', {
+    id: 'pers-manual-12',
+    nombre: 'MANUAL',
+    empleo: 'ROL 1',
+    grupo: 'U.G.',
+    tipoServicio: 'GUARDIA',
+    activo: true,
+  });
+  mockFs.docs.set('cuentas/user-pers-manual-12', {
+    id: 'user-pers-manual-12',
+    uid: 'user-pers-manual-12',
+    personaId: 'pers-manual-12',
+    username: 'manualrol1',
+    email: '',
+    nombre: 'MANUAL',
+    rol: 'USUARIO',
+    tipoServicio: 'GUARDIA',
+    activo: true,
+    requiereCambioCredenciales: false,
+    fechaCreacion: nowIso,
+    ultimoAcceso: nowIso,
+  });
+  for (const [suffix, nombre, empleo] of [
+    ['13', 'LOTEA', 'ROL 1'],
+    ['14', 'LOTEB', 'ROL 2'],
+  ] as const) {
+    mockFs.docs.set(`personas/pers-lote-${suffix}`, {
+      id: `pers-lote-${suffix}`,
+      nombre,
+      empleo,
+      grupo: 'U.G.',
+      tipoServicio: 'GUARDIA',
+      activo: true,
+    });
+    mockFs.docs.set(`cuentas/user-pers-lote-${suffix}`, {
+      id: `user-pers-lote-${suffix}`,
+      uid: `user-pers-lote-${suffix}`,
+      personaId: `pers-lote-${suffix}`,
+      username: `lote${suffix}rol${empleo === 'ROL 1' ? '1' : '2'}`,
+      email: `lote${suffix}rol${empleo === 'ROL 1' ? '1' : '2'}@grupo.local`,
+      nombre,
+      rol: 'USUARIO',
+      tipoServicio: 'GUARDIA',
+      activo: true,
+      requiereCambioCredenciales: false,
+      fechaCreacion: nowIso,
+      ultimoAcceso: nowIso,
+    });
+  }
+
+  // ASIGNAR (Rol 1 U.G.) — pendiente con recuperación Google; cobertura T-23.
+  mockFs.docs.set('personas/pers-asignar-15', {
+    id: 'pers-asignar-15',
+    nombre: 'ASIGNAR',
+    empleo: 'ROL 1',
+    grupo: 'U.G.',
+    tipoServicio: 'GUARDIA',
+    activo: true,
+  });
+  mockFs.docs.set('cuentas/user-pers-asignar-15', {
+    id: 'user-pers-asignar-15',
+    uid: 'user-pers-asignar-15',
+    personaId: 'pers-asignar-15',
+    username: 'asignarrol1',
+    email: 'asignarrol1@grupo.local',
+    nombre: 'ASIGNAR',
+    rol: 'USUARIO',
+    tipoServicio: 'GUARDIA',
+    activo: true,
+    requiereCambioCredenciales: false,
+    fechaCreacion: nowIso,
+    ultimoAcceso: nowIso,
+  });
+  mockFs.docs.set('auth_links/fb-google-asignar-15', {
+    firebaseUid: 'fb-google-asignar-15',
+    cuentaUid: 'user-pers-asignar-15',
+    personaId: 'pers-asignar-15',
+    authMethod: 'GOOGLE_RECOVERY',
+    technicalEmail: 'asignar.google@gmail.invalid',
+    fechaVinculacion: nowIso,
+  });
+
+  // DÉBIL (Rol 1 U.G.) — pendiente para validar política de contraseña manual en T-23.
+  mockFs.docs.set('personas/pers-debil-16', {
+    id: 'pers-debil-16',
+    nombre: 'DEBIL',
+    empleo: 'ROL 1',
+    grupo: 'U.G.',
+    tipoServicio: 'GUARDIA',
+    activo: true,
+  });
+  mockFs.docs.set('cuentas/user-pers-debil-16', {
+    id: 'user-pers-debil-16',
+    uid: 'user-pers-debil-16',
+    personaId: 'pers-debil-16',
+    username: 'debilrol1',
+    email: 'debilrol1@grupo.local',
+    nombre: 'DEBIL',
+    rol: 'USUARIO',
+    tipoServicio: 'GUARDIA',
+    activo: true,
+    requiereCambioCredenciales: false,
+    fechaCreacion: nowIso,
+    ultimoAcceso: nowIso,
+  });
+
   // Cuenta desactivada → A/B rechazados.
   mockFs.docs.set('personas/pers-baja-10', {
     id: 'pers-baja-10',
@@ -701,7 +955,7 @@ async function run() {
       projectId: PROJECT_ID,
       publicKeysOverride: { [KID]: TEST_PUB_KEY },
     },
-    authRestFetchImpl: mockAuth.buildRestFetchImpl(),
+    authRestFetchImpl: mockAuth.buildRestFetchImpl(mockFs),
     privilegedPasswordService: buildPrivilegedStub(mockAuth),
   });
 
@@ -714,8 +968,28 @@ async function run() {
       projectId: PROJECT_ID,
       publicKeysOverride: { [KID]: TEST_PUB_KEY },
     },
-    authRestFetchImpl: mockAuth.buildRestFetchImpl(),
+    authRestFetchImpl: mockAuth.buildRestFetchImpl(mockFs),
     privilegedPasswordService: privilegedStubFailingNotConfigured,
+  });
+
+  // App con lectura de vínculos rota: debe fallar cerrado antes de escribir.
+  const storeAuthLinksUnavailable = {
+    ...store,
+    listAuthLinksByCuentaUid: async () => {
+      throw new Error('fallo sintético de lectura de auth_links');
+    },
+  };
+  const { app: appAuthLinksUnavailable } = await createServerApp({
+    store: storeAuthLinksUnavailable,
+    disableRateLimit: true,
+    enableFrontendMiddleware: false,
+    allowedOrigins: ['https://COPIA-UG-Y-US.vercel.app/'],
+    zeroIamVerifyOptions: {
+      projectId: PROJECT_ID,
+      publicKeysOverride: { [KID]: TEST_PUB_KEY },
+    },
+    authRestFetchImpl: mockAuth.buildRestFetchImpl(mockFs),
+    privilegedPasswordService: buildPrivilegedStub(mockAuth),
   });
 
   const apiServer = http.createServer(app);
@@ -724,6 +998,9 @@ async function run() {
   const failServer = http.createServer(appFailing);
   await new Promise<void>((resolve) => failServer.listen(0, '127.0.0.1', () => resolve()));
   const failBase = `http://127.0.0.1:${(failServer.address() as AddressInfo).port}`;
+  const unavailableServer = http.createServer(appAuthLinksUnavailable);
+  await new Promise<void>((resolve) => unavailableServer.listen(0, '127.0.0.1', () => resolve()));
+  const unavailableBase = `http://127.0.0.1:${(unavailableServer.address() as AddressInfo).port}`;
 
   const adminDirectToken = signTestFirebaseIdToken({
     uid: 'admin-1-uid',
@@ -751,6 +1028,17 @@ async function run() {
       json = null;
     }
     return { status: res.status, json };
+  };
+
+  const getAuthState = async (cuentaUid: string) => {
+    const res = await fetch(`${apiBase}/api/admin/cuentas/estado-auth`, {
+      headers: { Authorization: `Bearer ${adminDirectToken}` },
+    });
+    const json = await res.json();
+    assert.equal(res.status, 200, JSON.stringify(json));
+    const item = (json.cuentas || []).find((c: any) => c.cuentaUid === cuentaUid);
+    assert.ok(item, `estado-auth no devolvió ${cuentaUid}`);
+    return item;
   };
 
   try {
@@ -1384,7 +1672,7 @@ async function run() {
       });
       assert.equal(r1.status, 200, JSON.stringify(r1.json));
       const okAntes = await signInWithEmailPasswordRest('garcia.rol1@portal.es', anterior, {
-        fetchImpl: mockAuth.buildRestFetchImpl(),
+        fetchImpl: mockAuth.buildRestFetchImpl(mockFs),
       });
       assert.ok(okAntes.localId, 'la previa restablecida debe permitir el acceso');
 
@@ -1399,12 +1687,12 @@ async function run() {
       await assert.rejects(
         () =>
           signInWithEmailPasswordRest('garcia.rol1@portal.es', anterior, {
-            fetchImpl: mockAuth.buildRestFetchImpl(),
+            fetchImpl: mockAuth.buildRestFetchImpl(mockFs),
           }),
         (err: any) => /INVALID_CREDENTIALS/.test(String(err?.code || err?.message || ''))
       );
       const okDespues = await signInWithEmailPasswordRest('garcia.rol1@portal.es', posterior, {
-        fetchImpl: mockAuth.buildRestFetchImpl(),
+        fetchImpl: mockAuth.buildRestFetchImpl(mockFs),
       });
       assert.ok(okDespues.localId, 'la nueva temporal debe funcionar');
     });
@@ -1426,6 +1714,324 @@ async function run() {
       // Ninguno de los documentos de personal/unidad fue tocado por B
       assert.equal(pOrtiz.nombre, 'ORTIZ');
       assert.equal(pRamirez.nombre, 'RAMÍREZ');
+    });
+
+    // T-19 — Las mutaciones de credenciales no releen colecciones completas
+    await test('T-19: reset y activación inicial usan lecturas dirigidas y devuelven cuenta/estado sin recargar Firestore', async () => {
+      mockFs.resetReadMetrics();
+      const reset = await postJson(apiBase, '/api/admin/cuentas/restablecer-password', adminDirectToken, {
+        cuentaUid: 'user-pers-garcia-1',
+        mode: 'GENERATE',
+        confirm: true,
+      });
+      assert.equal(reset.status, 200, JSON.stringify(reset.json));
+      const resetReads = [...mockFs.readLog];
+      assert.deepEqual(
+        mockFs.fullCollectionReads(),
+        [],
+        'el restablecimiento no debe descargar /cuentas, /personas ni /auth_links completos'
+      );
+      const resetLinkQueries = resetReads.filter(
+        (entry) => entry.kind === 'runQuery' && entry.path === 'auth_links'
+      );
+      assert.ok(resetLinkQueries.length >= 1, 'debe consultar auth_links');
+      assert.ok(
+        resetLinkQueries.every(
+          (entry) =>
+            entry.kind === 'runQuery' &&
+            entry.filters.some(
+              (f) => f.field === 'cuentaUid' && f.op === 'EQUAL' && f.value === 'user-pers-garcia-1'
+            )
+        ),
+        'la consulta de vínculos debe ir filtrada por cuentaUid'
+      );
+      assert.equal(reset.json.accountState?.cuentaUid, 'user-pers-garcia-1');
+      assert.equal(reset.json.accountState?.passwordAuthStatus, 'ACTIVE');
+      assert.equal(reset.json.cuenta?.uid, 'user-pers-garcia-1');
+      assert.equal(reset.json.cuenta?.requiereCambioCredenciales, true);
+      assert.ok(
+        resetReads.filter((entry) => entry.kind === 'getDocument').length <= 6,
+        `lecturas puntuales excesivas en reset: ${JSON.stringify(resetReads)}`
+      );
+
+      mockFs.resetReadMetrics();
+      const activation = await postJson(apiBase, '/api/admin/cuentas/activacion-inicial', adminDirectToken, {
+        cuentaUid: 'user-pers-lecturas-11',
+        confirm: true,
+      });
+      assert.equal(activation.status, 200, JSON.stringify(activation.json));
+      const activationReads = [...mockFs.readLog];
+      assert.deepEqual(
+        mockFs.fullCollectionReads(),
+        [],
+        'la activación inicial no debe descargar colecciones completas'
+      );
+      const accountQueries = activationReads.filter(
+        (entry) => entry.kind === 'runQuery' && entry.path === 'cuentas'
+      );
+      assert.ok(
+        accountQueries.some(
+          (entry) =>
+            entry.kind === 'runQuery' &&
+            entry.filters.some(
+              (f) => f.field === 'personaId' && f.op === 'EQUAL' && f.value === 'pers-lecturas-11'
+            )
+        ),
+        'la comprobación de duplicados debe filtrar por personaId'
+      );
+      const activationLinkQueries = activationReads.filter(
+        (entry) => entry.kind === 'runQuery' && entry.path === 'auth_links'
+      );
+      assert.ok(
+        activationLinkQueries.some(
+          (entry) =>
+            entry.kind === 'runQuery' &&
+            entry.filters.some(
+              (f) => f.field === 'cuentaUid' && f.op === 'EQUAL' && f.value === 'user-pers-lecturas-11'
+            )
+        ),
+        'debe consultar vínculos por cuentaUid'
+      );
+      assert.ok(
+        activationLinkQueries.some(
+          (entry) =>
+            entry.kind === 'runQuery' &&
+            entry.filters.some(
+              (f) => f.field === 'personaId' && f.op === 'EQUAL' && f.value === 'pers-lecturas-11'
+            )
+        ),
+        'debe consultar vínculos por personaId'
+      );
+      assert.equal(activation.json.accountState?.cuentaUid, 'user-pers-lecturas-11');
+      assert.equal(activation.json.accountState?.passwordAuthStatus, 'ACTIVE');
+      assert.equal(activation.json.cuenta?.uid, 'user-pers-lecturas-11');
+      assert.equal(activation.json.cuenta?.email, 'lecturasrol2@grupo.local');
+      assert.ok(
+        activationReads.filter((entry) => entry.kind === 'getDocument').length <= 10,
+        `lecturas puntuales excesivas en activación: ${JSON.stringify(activationReads)}`
+      );
+    });
+
+    // T-20 — Asignación manual y activación por lote también evitan lecturas globales
+    await test('T-20: MANUAL inicial y lote devuelven cuenta/estado y no descargan colecciones completas', async () => {
+      const manualPassword = 'ClaveManual#Lote2026!';
+      mockFs.resetReadMetrics();
+      const manual = await postJson(apiBase, '/api/admin/cuentas/activacion-inicial', adminDirectToken, {
+        cuentaUid: 'user-pers-manual-12',
+        mode: 'MANUAL',
+        temporaryPassword: manualPassword,
+        confirm: true,
+      });
+      assert.equal(manual.status, 200, JSON.stringify(manual.json));
+      assert.equal(manual.json.initialCredentials?.username, 'manualrol1');
+      assert.equal(manual.json.initialCredentials?.password, manualPassword);
+      assert.equal(manual.json.accountState?.passwordAuthStatus, 'ACTIVE');
+      assert.equal(manual.json.cuenta?.requiereCambioCredenciales, true);
+      assert.deepEqual(mockFs.fullCollectionReads(), []);
+      assert.equal(
+        mockFs.docs.get('cuentas/user-pers-manual-12')!.email,
+        'manualrol1@grupo.local'
+      );
+
+      mockFs.resetReadMetrics();
+      const lote = await postJson(apiBase, '/api/admin/cuentas/activar-acceso-lote', adminDirectToken, {
+        cuentaUids: ['user-pers-lote-13', 'user-pers-lote-14'],
+      });
+      assert.equal(lote.status, 200, JSON.stringify(lote.json));
+      assert.equal(lote.json.summary?.activated, 2);
+      assert.deepEqual(
+        mockFs.fullCollectionReads(),
+        [],
+        'el lote no debe descargar /auth_links completo'
+      );
+      const loteReads = [...mockFs.readLog];
+      for (const uid of ['user-pers-lote-13', 'user-pers-lote-14']) {
+        const item = lote.json.results.find((r: any) => r.cuentaUid === uid);
+        assert.equal(item?.ok, true, JSON.stringify(item));
+        assert.equal(item?.accountState?.cuentaUid, uid);
+        assert.equal(item?.accountState?.passwordAuthStatus, 'ACTIVE');
+        assert.equal(item?.cuenta?.uid, uid);
+        assert.equal(typeof item?.temporaryPassword, 'string');
+        assert.ok(item.temporaryPassword.length >= 16);
+      }
+      const linkQueries = loteReads.filter(
+        (entry) => entry.kind === 'runQuery' && entry.path === 'auth_links'
+      );
+      for (const uid of ['user-pers-lote-13', 'user-pers-lote-14']) {
+        assert.ok(
+          linkQueries.some(
+            (entry) =>
+              entry.kind === 'runQuery' &&
+              entry.filters.some(
+                (f) => f.field === 'cuentaUid' && f.op === 'EQUAL' && f.value === uid
+              )
+          ),
+          `el lote debe consultar auth_links por cuentaUid=${uid}`
+        );
+      }
+    });
+
+    // T-21 — El estado puntual devuelto coincide con el cálculo completo de /estado-auth
+    await test('T-21: accountState de reset/suspensión/reactivación es idéntico al estado global', async () => {
+      const targetUid = 'user-pers-manual-12';
+
+      const reset = await postJson(apiBase, '/api/admin/cuentas/restablecer-password', adminDirectToken, {
+        cuentaUid: targetUid,
+        mode: 'GENERATE',
+        confirm: true,
+      });
+      assert.equal(reset.status, 200, JSON.stringify(reset.json));
+      const stateAfterReset = await getAuthState(targetUid);
+      assert.deepEqual(reset.json.accountState, stateAfterReset);
+      assert.equal(reset.json.accountState.passwordAuthStatus, 'ACTIVE');
+      assert.equal(reset.json.cuenta.uid, targetUid);
+      assert.equal(reset.json.cuenta.email, stateAfterReset.emailAlmacenado);
+
+      const suspend = await postJson(apiBase, '/api/admin/cuentas/suspender-acceso', adminDirectToken, {
+        cuentaUid: targetUid,
+        motivo: 'Prueba sintética de paridad de estado de acceso.',
+        confirm: true,
+      });
+      assert.equal(suspend.status, 200, JSON.stringify(suspend.json));
+      const stateAfterSuspend = await getAuthState(targetUid);
+      assert.deepEqual(suspend.json.accountState, stateAfterSuspend);
+      assert.equal(suspend.json.accountState.accesoSuspendido, true);
+      assert.equal(suspend.json.cuenta.accesoSuspendido, true);
+      assert.equal(suspend.json.cuenta.activo, true, 'suspender no desactiva la cuenta');
+
+      const reactivate = await postJson(apiBase, '/api/admin/cuentas/reactivar-acceso', adminDirectToken, {
+        cuentaUid: targetUid,
+        motivo: 'Fin de la prueba sintética de paridad de estado.',
+        confirm: true,
+      });
+      assert.equal(reactivate.status, 200, JSON.stringify(reactivate.json));
+      const stateAfterReactivate = await getAuthState(targetUid);
+      assert.deepEqual(reactivate.json.accountState, stateAfterReactivate);
+      assert.equal(reactivate.json.accountState.accesoSuspendido, false);
+      assert.equal(reactivate.json.cuenta.accesoSuspendido, false);
+    });
+
+    // T-22 — Fallo de lectura de vínculos: ninguna activación puede asumir «sin vínculos»
+    await test('T-22: si no se pueden leer auth_links, activación individual/lote y reset fallan cerrados sin escrituras', async () => {
+      const targetUid = 'user-pers-lote-13';
+      const accountBefore = JSON.stringify(mockFs.docs.get(`cuentas/${targetUid}`));
+      const usersBefore = JSON.stringify([...mockAuth.usersByEmail.entries()]);
+      const businessDocsSnapshot = () =>
+        JSON.stringify(
+          [...mockFs.docs.entries()].filter(
+            ([key]) => !key.startsWith('auditLogs/') && !key.startsWith('seguridad_auditoria')
+          )
+        );
+      const docsBefore = businessDocsSnapshot();
+
+      const individual = await postJson(
+        unavailableBase,
+        '/api/admin/cuentas/activar-acceso',
+        adminDirectToken,
+        { cuentaUid: targetUid, mode: 'GENERATE_TEMP' }
+      );
+      assert.equal(individual.status, 503, JSON.stringify(individual.json));
+      assert.equal(individual.json.code, 'AUTH_STATE_UNAVAILABLE');
+      assert.equal(JSON.stringify(mockFs.docs.get(`cuentas/${targetUid}`)), accountBefore);
+      assert.equal(JSON.stringify([...mockAuth.usersByEmail.entries()]), usersBefore);
+      assert.equal(businessDocsSnapshot(), docsBefore);
+
+      const batch = await postJson(
+        unavailableBase,
+        '/api/admin/cuentas/activar-acceso-lote',
+        adminDirectToken,
+        { cuentaUids: [targetUid] }
+      );
+      assert.equal(batch.status, 200, JSON.stringify(batch.json));
+      assert.equal(batch.json.summary?.errors, 1);
+      assert.equal(batch.json.results?.[0]?.code, 'AUTH_STATE_UNAVAILABLE');
+      assert.equal(businessDocsSnapshot(), docsBefore);
+
+      const reset = await postJson(
+        unavailableBase,
+        '/api/admin/cuentas/restablecer-password',
+        adminDirectToken,
+        { cuentaUid: 'user-pers-garcia-1', mode: 'GENERATE', confirm: true }
+      );
+      assert.equal(reset.status, 503, JSON.stringify(reset.json));
+      assert.equal(reset.json.code, 'AUTH_STATE_UNAVAILABLE');
+      assert.equal(businessDocsSnapshot(), docsBefore);
+    });
+
+    // T-23 — «Asignar contraseña» para pendientes: MANUAL_TEMP, Google preservado y O(1)
+    await test('T-23: asignar contraseña manual a una cuenta pendiente exige cambio, preserva Google y devuelve cuenta/estado', async () => {
+      const manualPassword = 'ClaveAsignada#Manual2026!';
+      const googleLinkBefore = JSON.stringify(mockFs.docs.get('auth_links/fb-google-asignar-15'));
+      mockFs.resetReadMetrics();
+      const assigned = await postJson(apiBase, '/api/admin/cuentas/activar-acceso', adminDirectToken, {
+        cuentaUid: 'user-pers-asignar-15',
+        mode: 'MANUAL_TEMP',
+        temporaryPassword: manualPassword,
+      });
+      assert.equal(assigned.status, 200, JSON.stringify(assigned.json));
+      assert.equal(assigned.json.success, true);
+      assert.equal(
+        assigned.json.temporaryPassword,
+        manualPassword,
+        'la credencial viaja solo en la respuesta no-store para la entrega efímera en memoria'
+      );
+      assert.equal(assigned.json.status, 'ACTIVATED');
+      assert.equal(assigned.json.preservedGoogleRecovery, true);
+      assert.equal(assigned.json.accountState?.passwordAuthStatus, 'ACTIVE');
+      assert.equal(assigned.json.accountState?.hasGoogleRecoveryLink, true);
+      assert.equal(assigned.json.accountState?.requiereCambioCredenciales, true);
+      assert.equal(assigned.json.cuenta?.uid, 'user-pers-asignar-15');
+      assert.equal(assigned.json.cuenta?.requiereCambioCredenciales, true);
+      assert.deepEqual(
+        mockFs.fullCollectionReads(),
+        [],
+        'asignar contraseña no debe descargar colecciones completas'
+      );
+      assert.equal(
+        JSON.stringify(mockFs.docs.get('auth_links/fb-google-asignar-15')),
+        googleLinkBefore,
+        'el vínculo Google debe quedar intacto'
+      );
+      assert.equal(
+        mockFs.docs.get('cuentas/user-pers-asignar-15')!.requiereCambioCredenciales,
+        true
+      );
+      for (const [key, value] of mockFs.docs.entries()) {
+        assert.ok(
+          !JSON.stringify(value).includes(manualPassword),
+          `la contraseña manual no debe persistirse en ${key}`
+        );
+      }
+      const stateFromGlobal = await getAuthState('user-pers-asignar-15');
+      assert.deepEqual(assigned.json.accountState, stateFromGlobal);
+      assert.ok(
+        mockFs.readLog
+          .filter((entry) => entry.kind === 'runQuery' && entry.path === 'auth_links')
+          .every(
+            (entry) =>
+              entry.kind === 'runQuery' &&
+              entry.filters.some(
+                (f) => f.field === 'cuentaUid' && f.op === 'EQUAL' && f.value === 'user-pers-asignar-15'
+              )
+          ),
+        'la asignación debe resolver los vínculos por cuentaUid'
+      );
+
+      const weak = await postJson(apiBase, '/api/admin/cuentas/activar-acceso', adminDirectToken, {
+        cuentaUid: 'user-pers-asignar-15',
+        mode: 'MANUAL_TEMP',
+        temporaryPassword: 'debil',
+      });
+      assert.equal(weak.status, 409, 'una vez activa no debe permitir otra activación manual');
+      assert.equal(weak.json.code, 'ALREADY_ACTIVATED_PASSWORD');
+
+      const invalid = await postJson(apiBase, '/api/admin/cuentas/activar-acceso', adminDirectToken, {
+        cuentaUid: 'user-pers-debil-16',
+        mode: 'MANUAL_TEMP',
+        temporaryPassword: 'debil',
+      });
+      assert.equal(invalid.status, 400, JSON.stringify(invalid.json));
+      assert.equal(invalid.json.code, 'WEAK_PASSWORD');
     });
 
     // T-15 (extra) — Identidad sin correspondencia → MISMATCH sin tocar nada
@@ -1452,6 +2058,7 @@ async function run() {
   } finally {
     await new Promise<void>((resolve) => apiServer.close(() => resolve()));
     await new Promise<void>((resolve) => failServer.close(() => resolve()));
+    await new Promise<void>((resolve) => unavailableServer.close(() => resolve()));
     await mockFs.stop();
   }
 

@@ -681,6 +681,15 @@ export const AdminLayout: React.FC = () => {
                     onDeleteCuenta={handleDeleteCuenta}
                     onToggleActive={handleToggleCuentaActive}
                     onRefreshCuentas={fetchAllData}
+                    onCuentaActualizada={(updated) => {
+                      // Actualización local O(1): las operaciones de credenciales ya
+                      // devuelven la cuenta y su estado, sin releer /cuentas ni /personas.
+                      setCuentas((prev) =>
+                        prev.some((c) => c.uid === updated.uid)
+                          ? prev.map((c) => (c.uid === updated.uid ? { ...c, ...updated } : c))
+                          : [...prev, updated]
+                      );
+                    }}
                   />
                 )}
 

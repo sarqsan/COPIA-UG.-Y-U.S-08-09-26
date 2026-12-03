@@ -54,6 +54,8 @@ interface CuentasPageProps {
   onDeleteCuenta?: (cuenta: Cuenta) => Promise<void>;
   onToggleActive: (cuenta: Cuenta) => Promise<void>;
   onRefreshCuentas?: () => Promise<void>;
+  /** Aplica en memoria la cuenta devuelta por una operación, sin releer Firestore. */
+  onCuentaActualizada?: (cuenta: Cuenta) => void;
 }
 
 export const CuentasPage: React.FC<CuentasPageProps> = ({
@@ -64,6 +66,7 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
   onDeleteCuenta,
   onToggleActive,
   onRefreshCuentas,
+  onCuentaActualizada,
 }) => {
   const { currentCuenta, isGoogleRecoverySession } = useAuth();
 
@@ -143,6 +146,9 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
   const [initialAcknowledged, setInitialAcknowledged] = useState(false);
   const [activatingInitial, setActivatingInitial] = useState(false);
   const [initialError, setInitialError] = useState<string | null>(null);
+  const [initialMode, setInitialMode] = useState<'GENERATE' | 'MANUAL'>('GENERATE');
+  const [initialManualPassword, setInitialManualPassword] = useState('');
+  const [initialConfirmPassword, setInitialConfirmPassword] = useState('');
 
   const loadAuthStatus = useCallback(async () => {
     setLoadingAuthStatus(true);
@@ -162,6 +168,60 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
   useEffect(() => {
     loadAuthStatus();
   }, [loadAuthStatus, cuentas.length]);
+
+  const recomputeResumen = useCallback((items: CuentaAuthStatusItem[]) => {
+    const blank = () => ({
+      total: 0,
+      activasPassword: 0,
+      pendientes: 0,
+      sinClasificar: 0,
+      deshabilitadas: 0,
+      conGoogle: 0,
+      conFormatoAntiguo: 0,
+    });
+    const next = { TOTAL: blank(), ADMIN: blank(), ROL_1: blank(), ROL_2: blank(), OTRO: blank() };
+    for (const item of items) {
+      const buckets = [next.TOTAL, next[item.grupoAcceso] || next.OTRO];
+      for (const b of buckets) {
+        b.total += 1;
+        if (item.passwordAuthStatus === 'ACTIVE') b.activasPassword += 1;
+        else if (item.passwordAuthStatus === 'PENDING') b.pendientes += 1;
+        else if (item.passwordAuthStatus === 'LEGACY_UNVERIFIED') b.sinClasificar += 1;
+        else if (item.passwordAuthStatus === 'DISABLED') b.deshabilitadas += 1;
+        if (item.hasGoogleRecoveryLink) b.conGoogle += 1;
+        if (item.hasLegacyEmailFormat) b.conFormatoAntiguo += 1;
+      }
+    }
+    return next;
+  }, []);
+
+  /**
+   * Aplica el estado ya calculado por el servidor para UNA cuenta y actualiza el
+   * resumen en memoria. No ejecuta ninguna lectura adicional de Firestore.
+   */
+  const applyAccountState = useCallback(
+    (accountState?: CuentaAuthStatusItem) => {
+      if (!accountState?.cuentaUid) return;
+      setAuthStatusData((prev) => {
+        if (!prev) return prev;
+        const current = prev.cuentas || [];
+        const exists = current.some((c) => c.cuentaUid === accountState.cuentaUid);
+        const nextCuentas = exists
+          ? current.map((c) => (c.cuentaUid === accountState.cuentaUid ? accountState : c))
+          : [...current, accountState];
+        return { ...prev, cuentas: nextCuentas, resumen: recomputeResumen(nextCuentas) };
+      });
+    },
+    [recomputeResumen]
+  );
+
+  const applyCuentaOperacion = useCallback(
+    (res: { cuenta?: Cuenta; accountState?: CuentaAuthStatusItem }) => {
+      if (res.cuenta) onCuentaActualizada?.(res.cuenta);
+      applyAccountState(res.accountState);
+    },
+    [applyAccountState, onCuentaActualizada]
+  );
 
   const authStatusByUid = useMemo(() => {
     const map: Record<string, CuentaAuthStatusItem> = {};
@@ -275,6 +335,17 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
     }
   };
 
+  const handleOpenAssignPasswordModal = (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => {
+    const isSelfAdmin = currentCuenta?.uid === cuenta.uid && cuenta.rol === 'ADMIN';
+    setActivationTarget({ cuenta, authStatus });
+    setActivationMode(isSelfAdmin ? 'ADMIN_SELF_PASSWORD' : 'MANUAL_TEMP');
+    setManualPassword('');
+    setConfirmManualPassword('');
+    setExistingPasswordForLink('');
+    setActivationError(null);
+    setActivationCollisionGuidance(null);
+  };
+
   const handleOpenActivationModal = (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => {
     const isSelfAdmin = currentCuenta?.uid === cuenta.uid && cuenta.rol === 'ADMIN';
     setActivationTarget({ cuenta, authStatus });
@@ -358,10 +429,8 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
         return;
       }
 
-      if (onRefreshCuentas) {
-        await onRefreshCuentas().catch(() => {});
-      }
-      await loadAuthStatus();
+      // La respuesta ya incluye la cuenta y su estado: cero lecturas adicionales.
+      applyCuentaOperacion(res);
 
       const targetEmpleo = authStatus?.empleo || null;
       setActivationTarget(null);
@@ -443,10 +512,24 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
         return;
       }
 
-      if (onRefreshCuentas) {
-        await onRefreshCuentas().catch(() => {});
-      }
-      await loadAuthStatus();
+      const nextSuspended = !isSuspended;
+      // El servidor devuelve la cuenta y su estado puntual; el fallback local solo
+      // cubre almacenes/respuestas heredadas que aún no incluyan esos campos.
+      onCuentaActualizada?.(
+        res.cuenta || {
+          ...cuenta,
+          accesoSuspendido: nextSuspended,
+          accesoSuspensionMotivo: nextSuspended ? motivo : cuenta.accesoSuspensionMotivo,
+          accesoSuspensionFecha: nextSuspended ? new Date().toISOString() : cuenta.accesoSuspensionFecha,
+          accesoReactivacionFecha: nextSuspended ? cuenta.accesoReactivacionFecha : new Date().toISOString(),
+        }
+      );
+      applyAccountState(
+        res.accountState ||
+          (suspensionTarget.authStatus
+            ? { ...suspensionTarget.authStatus, accesoSuspendido: nextSuspended }
+            : undefined)
+      );
 
       const targetUsername = suspensionTarget.authStatus?.username || cuenta.username || cuenta.uid;
       setSuspensionTarget(null);
@@ -512,10 +595,7 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
         return;
       }
 
-      if (onRefreshCuentas) {
-        await onRefreshCuentas().catch(() => {});
-      }
-      await loadAuthStatus();
+      applyCuentaOperacion(res);
 
       const targetEmpleo = authStatus?.empleo || null;
       setResetTarget(null);
@@ -551,10 +631,22 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
     }
   };
 
+  const resetInitialForm = () => {
+    setInitialTarget(null);
+    setInitialAcknowledged(false);
+    setInitialError(null);
+    setInitialMode('GENERATE');
+    setInitialManualPassword('');
+    setInitialConfirmPassword('');
+  };
+
   const handleOpenInitialActivationModal = (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => {
     setInitialTarget({ cuenta, authStatus });
     setInitialAcknowledged(false);
     setInitialError(null);
+    setInitialMode('GENERATE');
+    setInitialManualPassword('');
+    setInitialConfirmPassword('');
   };
 
   const handleSubmitInitialActivation = async (e: React.FormEvent) => {
@@ -564,12 +656,29 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
     const { cuenta, authStatus } = initialTarget;
     const username = authStatus?.username || cuenta.username || cuenta.uid;
 
+    if (initialMode === 'MANUAL') {
+      const policy = validateStrongPassword(initialManualPassword, {
+        username,
+        nombre: cuenta.nombre,
+      });
+      if (!policy.valid) {
+        setInitialError(`Contraseña insuficiente: ${policy.errors.join(' ')}`);
+        return;
+      }
+      if (initialManualPassword !== initialConfirmPassword) {
+        setInitialError('Las contraseñas no coinciden.');
+        return;
+      }
+    }
+
     setActivatingInitial(true);
     setInitialError(null);
     try {
       const res = await activacionInicialCuentaAdmin({
         cuentaUid: cuenta.uid,
         confirm: true,
+        mode: initialMode,
+        temporaryPassword: initialMode === 'MANUAL' ? initialManualPassword : undefined,
       });
 
       if (!res.success) {
@@ -577,14 +686,10 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
         return;
       }
 
-      if (onRefreshCuentas) {
-        await onRefreshCuentas().catch(() => {});
-      }
-      await loadAuthStatus();
+      applyCuentaOperacion(res);
 
       const targetEmpleo = authStatus?.empleo || null;
-      setInitialTarget(null);
-      setInitialAcknowledged(false);
+      resetInitialForm();
 
       if (res.initialCredentials) {
         setEphemeralCredentials([
@@ -650,7 +755,8 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
 
       for (const item of res.results) {
         const st = item.cuentaUid ? authStatusByUid[item.cuentaUid] : undefined;
-        if (item.success && item.temporaryPassword && item.cuentaUid) {
+        const itemOk = item.ok === true || item.success === true;
+        if (itemOk && item.temporaryPassword && item.cuentaUid) {
           activatedCreds.push({
             cuentaUid: item.cuentaUid,
             username: item.username || st?.username || item.cuentaUid,
@@ -675,10 +781,9 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
       }
 
       setSelectedBatchUids(new Set());
-      if (onRefreshCuentas) {
-        await onRefreshCuentas().catch(() => {});
+      for (const item of res.results) {
+        if (item.ok === true || item.success === true) applyCuentaOperacion(item);
       }
-      await loadAuthStatus();
 
       if (activatedCreds.length > 0 || incidents.length > 0) {
         setEphemeralCredentials(activatedCreds);
@@ -958,6 +1063,7 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
         }}
         onEditCuenta={handleOpenEdit}
         onDeleteCuenta={(cuenta) => setCuentaToDelete(cuenta)}
+        onAssignPassword={handleOpenAssignPasswordModal}
         onResetPassword={handleOpenResetPasswordModal}
         onInitialActivation={handleOpenInitialActivationModal}
         onToggleSuspension={handleOpenSuspensionModal}
@@ -1607,9 +1713,9 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
         <Modal
           id="modal-activacion-inicial-cuenta"
           isOpen={Boolean(initialTarget)}
-          onClose={() => setInitialTarget(null)}
+          onClose={resetInitialForm}
           title={`Activación inicial: ${initialTarget.authStatus?.username || initialTarget.cuenta.username || initialTarget.cuenta.uid}`}
-          subtitle="Primer acceso para cuentas NUNCA activadas. Identificador y contraseña iniciales = apellido normalizado + rol1/rol2."
+          subtitle="Primer acceso para cuentas NUNCA activadas. Identificador y contraseña iniciales = apellido normalizado + rol1/rol2, o contraseña temporal elegida por administración."
         >
           <form onSubmit={handleSubmitInitialActivation} className="space-y-4">
             {initialError && (
@@ -1654,6 +1760,81 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
               </p>
             </div>
 
+            <div className="space-y-2">
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                Contraseña inicial:
+              </label>
+              <div className="grid grid-cols-1 gap-2">
+                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                  <input
+                    type="radio"
+                    name="initialMode"
+                    checked={initialMode === 'GENERATE'}
+                    onChange={() => setInitialMode('GENERATE')}
+                    className="mt-0.5"
+                  />
+                  <div className="text-xs">
+                    <p className="font-bold text-slate-900 dark:text-white">
+                      Usar la combinación histórica (apellido + rol)
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Se entrega una sola vez; el usuario deberá cambiarla en su primer acceso.
+                    </p>
+                  </div>
+                </label>
+                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                  <input
+                    type="radio"
+                    name="initialMode"
+                    checked={initialMode === 'MANUAL'}
+                    onChange={() => setInitialMode('MANUAL')}
+                    className="mt-0.5"
+                  />
+                  <div className="text-xs">
+                    <p className="font-bold text-slate-900 dark:text-white">
+                      Definir una contraseña temporal manual (&gt;={MIN_PASSWORD_LENGTH} caracteres)
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      La elige administración, cumple la política del portal y fuerza el cambio en el primer acceso.
+                    </p>
+                  </div>
+                </label>
+              </div>
+            </div>
+
+            {initialMode === 'MANUAL' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Contraseña temporal (mín. {MIN_PASSWORD_LENGTH} caracteres):
+                  </label>
+                  <input
+                    id="input-activacion-inicial-manual"
+                    type="password"
+                    required
+                    value={initialManualPassword}
+                    onChange={(e) => setInitialManualPassword(e.target.value)}
+                    placeholder="Mayús, minús, número y símbolo"
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Confirmar contraseña:
+                  </label>
+                  <input
+                    id="input-activacion-inicial-manual-confirm"
+                    type="password"
+                    required
+                    value={initialConfirmPassword}
+                    onChange={(e) => setInitialConfirmPassword(e.target.value)}
+                    placeholder="Repite la contraseña"
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white"
+                  />
+                </div>
+              </div>
+            )}
+
             <label className="flex items-start gap-2 p-3 rounded-xl border border-amber-200 bg-amber-50/60 dark:border-amber-900 dark:bg-amber-950/30 text-[11px] text-amber-900 dark:text-amber-200 cursor-pointer">
               <input
                 type="checkbox"
@@ -1662,16 +1843,18 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
                 className="mt-0.5"
               />
               <span>
-                <strong>Confirmación expresa.</strong> Entiendo que esta cuenta nunca se ha activado,
-                que la contraseña inicial coincidirá con el identificador inicial y que el usuario
-                deberá establecer su contraseña personal en el primer acceso.
+                <strong>Confirmación expresa.</strong> Entiendo que esta cuenta nunca se ha activado
+                y que el usuario deberá establecer su contraseña personal en el primer acceso.
+                {initialMode === 'GENERATE'
+                  ? ' La contraseña inicial coincidirá con el identificador inicial (apellido + rol).'
+                  : ' La contraseña inicial será la contraseña temporal manual que acabo de definir; no se mostrará de nuevo fuera de la entrega controlada.'}
               </span>
             </label>
 
             <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
               <button
                 type="button"
-                onClick={() => setInitialTarget(null)}
+                onClick={resetInitialForm}
                 disabled={activatingInitial}
                 className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
               >

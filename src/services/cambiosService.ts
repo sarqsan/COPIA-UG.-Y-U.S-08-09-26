@@ -24,6 +24,7 @@ import {
 } from '../types';
 import { registrarAuditLog } from './auditService';
 import { reportDataAccessIssue, clearDataAccessIssue } from './dataAccessDiagnostics';
+import { recordFirestoreRead } from './firestoreReadUsage';
 import { crearNotificacion } from './notificacionesService';
 import { getServiciosByCuadranteId, aplicarCambioServiciosAutorizado, getCuadrantes } from './cuadranteService';
 import { getPersonas } from './personasService';
@@ -1991,6 +1992,9 @@ export const getSolicitudesCambio = async (
       }
 
       const settled = await Promise.allSettled(queries.map((qItem) => getDocs(qItem)));
+      for (const res of settled) {
+        if (res.status === 'fulfilled') recordFirestoreRead('solicitudes_cambio', 'getDocs', res.value.size);
+      }
       let anySuccess = false;
       for (const res of settled) {
         if (res.status === 'fulfilled') {
@@ -2009,6 +2013,7 @@ export const getSolicitudesCambio = async (
     } else {
       const q = query(colRef, orderBy('fechaSolicitud', 'desc'));
       const snapshot = await getDocs(q);
+      recordFirestoreRead('solicitudes_cambio', 'getDocs', snapshot.size);
       snapshot.forEach((docSnap) => {
         const d = docSnap.data() as SolicitudCambio;
         const id = d.id || docSnap.id;
@@ -2157,6 +2162,7 @@ export const subscribeSolicitudesCambio = (
       onSnapshot(
         qItem,
         (snapshot) => {
+          recordFirestoreRead('solicitudes_cambio', 'onSnapshot', snapshot.size);
           const firestoreItems: SolicitudCambio[] = [];
           snapshot.forEach((docSnap) => {
             const d = docSnap.data() as SolicitudCambio;

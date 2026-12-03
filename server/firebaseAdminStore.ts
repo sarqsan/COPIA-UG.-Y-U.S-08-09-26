@@ -597,10 +597,18 @@ export interface ServerDataStore extends PersistentLockoutStore {
     personaId: string | null;
     authMethod?: AuthLinkMethod;
     technicalEmail?: string | null;
+    /** Marca temporal exacta persistida en /auth_links (para estado O(1) coherente). */
+    fechaVinculacion?: string | null;
   }>;
   getAuthLinkByFirebaseUid?(firebaseUid: string): Promise<AuthLinkRecord | null>;
   listAuthLinksAdmin?(): Promise<AuthLinkRecord[]>;
+  /** Lectura dirigida: vínculos de una cuenta (evita descargar toda la colección). */
+  listAuthLinksByCuentaUid?(cuentaUid: string): Promise<AuthLinkRecord[]>;
+  /** Lectura dirigida: vínculos asociados a una persona (activación inicial). */
+  listAuthLinksByPersonaId?(personaId: string): Promise<AuthLinkRecord[]>;
   listAccountsAdmin?(): Promise<StoredAccountRecord[]>;
+  /** Lectura dirigida: cuentas vinculadas a una persona (detección de duplicados). */
+  listAccountsByPersonaId?(personaId: string): Promise<StoredAccountRecord[]>;
   registerWebPushSubscription?(params: {
     uid: string;
     personaId: string | null;
@@ -957,6 +965,24 @@ export function createInMemoryServerStore(initial?: {
 
     async listAuthLinksAdmin() {
       return Array.from(authLinksByFirebaseUid.values()).map((l) => ({ ...l }));
+    },
+
+    async listAuthLinksByCuentaUid(cuentaUid: string) {
+      return Array.from(authLinksByFirebaseUid.values())
+        .filter((l) => l.cuentaUid === cuentaUid)
+        .map((l) => ({ ...l }));
+    },
+
+    async listAuthLinksByPersonaId(personaId: string) {
+      return Array.from(authLinksByFirebaseUid.values())
+        .filter((l) => l.personaId === personaId)
+        .map((l) => ({ ...l }));
+    },
+
+    async listAccountsByPersonaId(personaId: string) {
+      return Array.from(accounts.values())
+        .filter((a) => a.personaId === personaId)
+        .map((a) => ({ ...a }));
     },
 
     async findAccountByIdentifier(identifier: string) {
@@ -1895,6 +1921,7 @@ export function createInMemoryServerStore(initial?: {
         personaId: entry.personaId,
         authMethod: entry.authMethod,
         technicalEmail: entry.technicalEmail,
+        fechaVinculacion: entry.fechaVinculacion ?? null,
       };
     },
 
@@ -2243,6 +2270,33 @@ export async function createFirebaseAdminServerStore(
         if (!snap.exists) return null;
         const data = snap.data() as StoredAccountRecord;
         return { ...data, id: snap.id, uid: data.uid || snap.id };
+      },
+
+      async listAccountsByPersonaId(personaId: string) {
+        const snap = await adminDb
+          .collection('cuentas')
+          .where('personaId', '==', personaId)
+          .get();
+        return snap.docs.map((d) => {
+          const data = d.data() as StoredAccountRecord;
+          return { ...data, id: d.id, uid: data.uid || d.id };
+        });
+      },
+
+      async listAuthLinksByCuentaUid(cuentaUid: string) {
+        const snap = await adminDb
+          .collection('auth_links')
+          .where('cuentaUid', '==', cuentaUid)
+          .get();
+        return snap.docs.map((d) => ({ ...(d.data() as AuthLinkRecord) }));
+      },
+
+      async listAuthLinksByPersonaId(personaId: string) {
+        const snap = await adminDb
+          .collection('auth_links')
+          .where('personaId', '==', personaId)
+          .get();
+        return snap.docs.map((d) => ({ ...(d.data() as AuthLinkRecord) }));
       },
 
       async saveAccount(account: StoredAccountRecord) {

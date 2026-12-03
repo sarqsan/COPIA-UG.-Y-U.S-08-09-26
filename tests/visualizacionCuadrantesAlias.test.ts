@@ -425,6 +425,8 @@ function buildMockAuthContext(params: {
     currentPersona: params.persona,
     currentAlias: params.currentAlias ?? params.persona.alias ?? params.cuenta.alias ?? null,
     personas: params.personas,
+    personasLoad: { status: 'success', message: null, at: Date.now() },
+    refreshPersonas: async () => {},
     rol: params.cuenta.rol,
     isAdmin: esAdmin,
     isUsuario: !esAdmin,

@@ -13,6 +13,7 @@ import { auth, db } from '../firebase/config';
 import { AuditLog, TipoAccionAudit } from '../types';
 import { sanitizeForFirestore } from '../utils/firestoreSanitizer';
 import { assertNotImpersonating } from '../utils/impersonationGuard';
+import { recordFirestoreRead } from './firestoreReadUsage';
 
 const AUDIT_COLLECTION = 'auditLogs';
 
@@ -135,6 +136,7 @@ export const getAuditLogs = async (options?: {
     }
 
     const snapshot = await getDocs(q);
+    recordFirestoreRead('auditoria', 'getDocs', snapshot.size);
     if (!snapshot.empty) {
       const logs: AuditLog[] = [];
       snapshot.forEach((docSnap) => {

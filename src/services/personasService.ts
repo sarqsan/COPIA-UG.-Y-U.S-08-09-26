@@ -22,6 +22,14 @@ import {
   sincronizarIndicesZeroIamAdmin,
 } from './authClientService';
 import { reportDataAccessIssue, clearDataAccessIssue } from './dataAccessDiagnostics';
+import { recordFirestoreRead } from './firestoreReadUsage';
+import {
+  DataLoadState,
+  cachedState,
+  errorState,
+  loadingState,
+  successState,
+} from './dataLoadState';
 import { actualizarNombreCuentaPorPersonaId, eliminarCuentaPorPersonaId, asegurarCuentasParaPersonas } from './cuentasService';
 import { propagarCambioPersonaEnCuadrantes, eliminarPersonaDeCuadrantes } from './cuadranteService';
 
@@ -29,6 +37,12 @@ const PERSONAS_COLLECTION = 'personas';
 
 // In-memory fallback for local development/offline sandbox (synced with localStorage)
 let memoryPersonasCache: Persona[] | null = null;
+
+// Estado de la última carga de personas. No forma parte de los datos devueltos:
+// permite a la UI distinguir consulta correcta, caché y fallo de lectura.
+let lastPersonasLoadState: DataLoadState = { status: 'idle', message: null, at: 0 };
+
+export const getPersonasLoadState = (): DataLoadState => lastPersonasLoadState;
 
 export const guardarPersonasMemoriaYLocal = (nuevasPersonas: Persona[]) => {
   const current = memoryPersonasCache || [];
@@ -41,7 +55,9 @@ export const guardarPersonasMemoriaYLocal = (nuevasPersonas: Persona[]) => {
   });
   memoryPersonasCache = Array.from(map.values());
   try {
-    localStorage.setItem('app_cached_personas', JSON.stringify(memoryPersonasCache));
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('app_cached_personas', JSON.stringify(memoryPersonasCache));
+    }
   } catch (e) {
     console.warn('Error guardando personas en localStorage:', e);
   }
@@ -54,7 +70,8 @@ export const setMemoryPersonasCache = (personas: Persona[]) => {
 export const getSandboxPersonas = (): Persona[] => {
   if (!memoryPersonasCache) {
     try {
-      const cached = localStorage.getItem('app_cached_personas');
+      const cached =
+        typeof localStorage !== 'undefined' ? localStorage.getItem('app_cached_personas') : null;
       if (cached) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed)) {
@@ -146,6 +163,7 @@ export const getPersonas = async (options?: {
   requesterRol?: 'ADMIN' | 'USUARIO';
   requesterPersonaId?: string | null;
 }): Promise<Persona[]> => {
+  lastPersonasLoadState = loadingState();
   const applyFiltersAndSort = (lista: Persona[]): Persona[] => {
     let resultado = lista;
     if (options?.tipoServicio) {
@@ -175,11 +193,13 @@ export const getPersonas = async (options?: {
       tipoServicio: options.tipoServicio,
     });
     if (dirRes.success && Array.isArray(dirRes.personas)) {
+      recordFirestoreRead('personas', 'server-directory', dirRes.personas.length);
       const sanitized = (dirRes.personas as Persona[]).map((p) =>
         sanitizePersonaForUser(p, options.requesterPersonaId, false)
       );
       clearDataAccessIssue('personas');
       guardarPersonasMemoriaYLocal(sanitized);
+      lastPersonasLoadState = successState();
       return applyFiltersAndSort(sanitized);
     }
     // El directorio proyectado falló: vislumbrar el motivo (sin datos personales) y servir caché sanitizada
@@ -188,6 +208,10 @@ export const getPersonas = async (options?: {
     const fallbackSanitized = getSandboxPersonas().map((p) =>
       sanitizePersonaForUser(p, options.requesterPersonaId, false)
     );
+    lastPersonasLoadState =
+      fallbackSanitized.length > 0
+        ? cachedState()
+        : errorState('No se ha podido cargar el personal. Reintenta antes de solicitar una permuta o un cambio.');
     return applyFiltersAndSort(fallbackSanitized);
   }
 
@@ -200,6 +224,7 @@ export const getPersonas = async (options?: {
     }
 
     const snapshot = await getDocs(q);
+    recordFirestoreRead('personas', 'getDocs', snapshot.size);
     if (!snapshot.empty) {
       const personas: Persona[] = [];
       snapshot.forEach((docSnap) => {
@@ -216,10 +241,12 @@ export const getPersonas = async (options?: {
 
       clearDataAccessIssue('personas');
       guardarPersonasMemoriaYLocal(personas);
+      lastPersonasLoadState = successState();
       return applyFiltersAndSort(personas);
     }
     // Consulta correcta pero sin documentos: no es un fallo, se informa como "sin datos" en el panel
     clearDataAccessIssue('personas');
+    lastPersonasLoadState = successState();
   } catch (error: any) {
     // Si Firestore deniega la colección completa (usuario ordinario), recurrir al directorio proyectado
     const dirRes = await fetchOperationalPersonasDirectoryViaServer({
@@ -227,11 +254,13 @@ export const getPersonas = async (options?: {
       tipoServicio: options?.tipoServicio,
     });
     if (dirRes.success && Array.isArray(dirRes.personas)) {
+      recordFirestoreRead('personas', 'server-directory', dirRes.personas.length);
       const sanitized = (dirRes.personas as Persona[]).map((p) =>
         sanitizePersonaForUser(p, options?.requesterPersonaId, options?.requesterRol === 'ADMIN')
       );
       clearDataAccessIssue('personas');
       guardarPersonasMemoriaYLocal(sanitized);
+      lastPersonasLoadState = successState();
       return applyFiltersAndSort(sanitized);
     }
     reportDataAccessIssue('personas', error);
@@ -239,7 +268,12 @@ export const getPersonas = async (options?: {
   }
 
   // Fallback a caché
-  return applyFiltersAndSort(getSandboxPersonas());
+  const fallback = applyFiltersAndSort(getSandboxPersonas());
+  lastPersonasLoadState =
+    fallback.length > 0
+      ? cachedState()
+      : errorState('No se ha podido cargar el personal. Reintenta antes de solicitar una permuta o un cambio.');
+  return fallback;
 };
 
 export const getPersonaById = async (id: string): Promise<Persona | null> => {

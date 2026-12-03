@@ -24,6 +24,7 @@ import {
 import { registrarImaginariaActivadaUS } from './compensacionImaginariasUSService';
 import { getPersonas } from './personasService';
 import { assertNotImpersonating } from '../utils/impersonationGuard';
+import { recordFirestoreRead } from './firestoreReadUsage';
 import { getRolUG, getApellidoUG } from '../utils/ugNomenclatura';
 import {
   CATEGORIA_AUSENCIA_SOBREVENIDA,
@@ -424,6 +425,7 @@ export const getIncidenciasAusencia = async (cuadranteId?: string): Promise<Inci
     const colRef = collection(db, INCIDENCIAS_COLLECTION);
     const q = query(colRef, orderBy('fechaComunicacion', 'desc'));
     const snapshot = await getDocs(q);
+    recordFirestoreRead('incidencias_ausencia', 'getDocs', snapshot.size);
     const items: IncidenciaAusencia[] = [];
     snapshot.forEach((docSnap) => {
       const d = docSnap.data() as IncidenciaAusencia & { eliminadoLogico?: boolean };
