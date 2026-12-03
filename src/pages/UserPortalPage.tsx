@@ -99,6 +99,10 @@ import {
   planificarCoberturaCandidatosPermuta,
   ResultadoCoberturaCandidatos,
 } from '../services/permutaCoverage';
+import {
+  detectDegradedQuadrantIdentities,
+  QUADRANT_IDENTITY_DEGRADED_MESSAGE,
+} from '../utils/quadrantIdentityCoverage';
 
 export const UserPortalPage: React.FC = () => {
   const {
@@ -169,6 +173,18 @@ export const UserPortalPage: React.FC = () => {
   const [isAvisoPrivacidadOpen, setIsAvisoPrivacidadOpen] = useState(false);
 
   const userTipoServicio: TipoServicio = currentPersona?.tipoServicio || (currentPersona?.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA');
+  const quadrantIdentityNotice = useMemo(() => {
+    const cuadranteVisible = cuadranteSeleccionadoVista || cuadranteActivo;
+    if (!cuadranteVisible) return null;
+    const serviciosVisibles = serviciosPorCuadrante[cuadranteVisible.id] || [];
+    if (!serviciosVisibles.length) return null;
+    return detectDegradedQuadrantIdentities(personas, serviciosVisibles).degradedCount > 0
+      ? QUADRANT_IDENTITY_DEGRADED_MESSAGE
+      : null;
+  }, [personas, serviciosPorCuadrante, cuadranteSeleccionadoVista, cuadranteActivo]);
+  // Aviso único que gobierna tanto el banner como el bloqueo de permutas:
+  // carga fallida/caché, directorio degradado o servicios sin identidad fiable.
+  const effectiveDataLoadNotice = dataLoadNotice || quadrantIdentityNotice;
 
   // Normaliza los servicios de un cuadrante concreto (U.S. añade calendario).
   const normalizarServiciosCuadrante = (
@@ -1006,24 +1022,27 @@ export const UserPortalPage: React.FC = () => {
             parecer un listado vacío ni datos neutros de compañeros. */}
         <DataAccessIssueBanner empty={false} />
 
-        {/* Aviso de carga: un fallo de lectura no debe parecer una lista vacía */}
-        {(dataLoadNotice || (personasLoad.status !== 'success' && personasLoad.status !== 'idle')) && (
+        {/* Aviso de carga: un fallo de lectura o un directorio con identidades
+            degradadas no debe parecer una lista correcta. */}
+        {(effectiveDataLoadNotice ||
+          (personasLoad.status !== 'success' && personasLoad.status !== 'idle') ||
+          (personasLoad.degradedCount ?? 0) > 0) && (
           <div
-            role={dataLoadNotice?.includes('guardados') ? 'status' : 'alert'}
+            role={effectiveDataLoadNotice?.includes('guardados') ? 'status' : 'alert'}
             className={`p-4 rounded-2xl border text-xs leading-relaxed space-y-2 shadow-xs ${
-              dataLoadNotice?.includes('guardados')
+              effectiveDataLoadNotice?.includes('guardados')
                 ? 'border-slate-300 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
                 : 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200'
             }`}
           >
             <p className="font-black uppercase tracking-wide flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0" />
-              {dataLoadNotice?.includes('guardados')
+              {effectiveDataLoadNotice?.includes('guardados')
                 ? 'Datos pendientes de actualizar'
                 : 'No se han podido cargar todos los datos'}
             </p>
             <p>
-              {dataLoadNotice ||
+              {effectiveDataLoadNotice ||
                 personasLoad.message ||
                 'No se ha podido cargar el personal. Reintenta antes de solicitar una permuta o un cambio.'}
             </p>
@@ -2701,7 +2720,14 @@ export const UserPortalPage: React.FC = () => {
             currentUid={currentCuenta?.uid}
             personas={personas}
             servicios={servicios}
-            dataLoadNotice={dataLoadNotice || (personasLoad.status === 'error' || personasLoad.status === 'cached' ? personasLoad.message : null)}
+            dataLoadNotice={
+              effectiveDataLoadNotice ||
+              (personasLoad.status === 'error' ||
+              personasLoad.status === 'cached' ||
+              (personasLoad.degradedCount ?? 0) > 0
+                ? personasLoad.message
+                : null)
+            }
             candidateCoverageNotice={
               coverageLoading
                 ? 'Comprobando la disponibilidad de compañeros en los cuadrantes necesarios…'

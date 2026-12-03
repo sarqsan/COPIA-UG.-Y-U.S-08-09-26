@@ -1290,6 +1290,10 @@ export async function fetchOperationalPersonasDirectoryViaServer(options?: {
   /** Código estable del servidor para diagnóstico sin PII (p. ej. FIRESTORE_PERMISSION_DENIED). */
   code?: string;
   httpStatus?: number;
+  /** Fichas del directorio con identidad visible degradada (sin alias ni nombre). */
+  directorioDegradadoCount?: number;
+  /** Mensaje seguro cuando el directorio es legible pero está degradado. */
+  warning?: string;
 }> {
   try {
     const params = new URLSearchParams();
@@ -1314,6 +1318,12 @@ export async function fetchOperationalPersonasDirectoryViaServer(options?: {
       success: true,
       proyeccionMinima: Boolean(data.proyeccionMinima),
       personas: data.personas,
+      code: typeof data.code === 'string' ? data.code : undefined,
+      directorioDegradadoCount:
+        typeof data.directorioDegradadoCount === 'number'
+          ? data.directorioDegradadoCount
+          : undefined,
+      warning: typeof data.warning === 'string' ? data.warning : undefined,
     };
   } catch {
     return {
@@ -1614,6 +1624,9 @@ export async function unregisterWebPushSubscriptionViaServer(
 export interface SincronizarIndicesResult {
   success: boolean;
   directorioCount?: number;
+  directorioActualizadosCount?: number;
+  /** Proyecciones que siguen sin identidad utilizable tras sincronizar. */
+  directorioDegradadoCount?: number;
   ausenciasCuposCount?: number;
   error?: string;
   /** Código HTTP y código estable para diagnóstico de mantenimiento ADMIN. */
@@ -1652,6 +1665,8 @@ async function ejecutarSincronizacionIndices(): Promise<SincronizarIndicesResult
     const result: SincronizarIndicesResult = {
       success: true,
       directorioCount: data.directorioCount,
+      directorioActualizadosCount: data.directorioActualizadosCount,
+      directorioDegradadoCount: data.directorioDegradadoCount,
       ausenciasCuposCount: data.ausenciasCuposCount,
     };
     indicesSyncLastSuccessAt = Date.now();

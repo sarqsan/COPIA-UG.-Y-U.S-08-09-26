@@ -153,6 +153,14 @@ import {
   validateFreeAlias,
 } from './src/utils/aliasHelper.js';
 import {
+  countDegradedProjectedIdentities,
+  hasUsableProjectedIdentity,
+} from './src/utils/projectedIdentity.js';
+import {
+  DIRECTORY_DEGRADED_CODE,
+  DIRECTORY_DEGRADED_MESSAGE,
+} from './src/constants/dataIntegrity.js';
+import {
   ALIAS_PENDING_REVIEW_MESSAGE,
   ALIAS_POLICY_NEUTRAL_REJECTION_MESSAGE,
   ALIAS_POLICY_VERSION,
@@ -2321,15 +2329,37 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
                 p,
                 isSelf && ownAccountApprovedAlias ? { alias: ownAccountApprovedAlias } : null
               ) || undefined;
-            const visibleLabel = getApprovedVisibleAlias(
-              approvedAlias ? { alias: approvedAlias } : p,
-              pUnit
-            );
+            // En Zero-IAM `listPersonasByUnit` ya devuelve la proyección mínima
+            // segura (alias o nombre enmascarado): hay que conservarla. En el
+            // resto de stores se reciben fichas completas y corresponde
+            // enmascarar aquí. En ambos casos se mantiene el alias aprobado.
+            const projectedLabel =
+              typeof p.nombre === 'string' && p.nombre.trim() ? p.nombre.trim() : '';
+            const visibleLabel = approvedAlias
+              ? getApprovedVisibleAlias({ alias: approvedAlias }, pUnit)
+              : isZeroIamMode
+                ? projectedLabel || getNeutralTemporaryAlias(pUnit)
+                : getApprovedVisibleAlias(p, pUnit);
 
+            const projectedIdentityState =
+              (p as any).identidadEstado === 'ok' ||
+              (p as any).identidadEstado === 'sin_datos'
+                ? (p as any).identidadEstado
+                : undefined;
+            const visibleAlias = approvedAlias
+              ? getApprovedVisibleAlias({ alias: approvedAlias }, pUnit)
+              : typeof (p as any).aliasVisible === 'string' &&
+                  (p as any).aliasVisible.trim()
+                ? (p as any).aliasVisible.trim()
+                : visibleLabel;
             return {
               id: p.id,
               ...(approvedAlias ? { alias: approvedAlias } : {}),
               nombre: visibleLabel,
+              aliasVisible: visibleAlias,
+              ...(projectedIdentityState
+                ? { identidadEstado: projectedIdentityState }
+                : {}),
               empleo: p.empleo,
               grupo: p.grupo,
               tipoServicio: pUnit,
@@ -2352,10 +2382,18 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             };
           });
 
+        const directorioDegradadoCount = countDegradedProjectedIdentities(proyectadas);
         return res.status(200).json({
           success: true,
           proyeccionMinima: true,
           personas: proyectadas,
+          directorioDegradadoCount,
+          ...(directorioDegradadoCount > 0
+            ? {
+                code: DIRECTORY_DEGRADED_CODE,
+                warning: DIRECTORY_DEGRADED_MESSAGE,
+              }
+            : {}),
         });
       } catch (err: any) {
         const failure = mapFirestoreReadError(

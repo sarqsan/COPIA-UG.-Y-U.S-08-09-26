@@ -18,6 +18,10 @@ export interface Persona {
   nombre: string;
   alias?: string; // Único dato identificativo visible elegible y modificable libremente por el usuario
   aliasActualizadoEn?: string; // ISO string de última actualización del alias libre
+  /** Etiqueta visible ya resuelta por el servidor (solo proyección mínima). */
+  aliasVisible?: string;
+  /** Verificación de identidad registrada por la sincronización Zero-IAM. */
+  identidadEstado?: 'ok' | 'sin_datos';
   empleo: Empleo;
   grupo: Grupo;
   telefono: string; // Teléfono de contacto operativo (no editable desde perfil ordinario)
