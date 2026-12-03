@@ -180,6 +180,7 @@ class MockIdentityToolkitAdmin {
   batchCreateCalls = 0;
   batchGetCalls = 0;
   lookupCalls = 0;
+  failureMode: 'none' | 'forbidden' | 'network' | 'lookup-500' = 'none';
 
   seedPassword(localId: string, email: string, password: string, displayName?: string) {
     const salt = crypto.randomBytes(16);
@@ -227,6 +228,13 @@ class MockIdentityToolkitAdmin {
       if (url.startsWith('https://identitytoolkit.googleapis.com/')) {
         if (auth !== `Bearer ${OWNER_TOKEN}`) {
           return okJson({ error: { code: 401, status: 'UNAUTHENTICATED', message: 'ACCESS_TOKEN_INVALID' } }, 401);
+        }
+        if (this.failureMode === 'network') throw new TypeError('fetch failed');
+        if (this.failureMode === 'forbidden') {
+          return okJson({ error: { code: 403, status: 'PERMISSION_DENIED' } }, 403);
+        }
+        if (this.failureMode === 'lookup-500' && url.includes('accounts:lookup')) {
+          return okJson({ error: { code: 500, status: 'INTERNAL' } }, 500);
         }
         if (method === 'GET' && url.includes('accounts:batchGet')) {
           this.batchGetCalls += 1;
@@ -729,6 +737,37 @@ async function run() {
       assert.equal(mockAuth.lookupCalls, callsBefore);
     });
 
+    await test('SU-16B: diagnóstico clasifica token rechazado, falta de permiso, red y HTTP 500 (B-2)', async () => {
+      const businessDocsSnapshot = () =>
+        JSON.stringify(
+          [...mockFs.docs.entries()].filter(
+            ([k]) => !k.startsWith('auditLogs/') && !k.includes('audit')
+          )
+        );
+      const docsBefore = businessDocsSnapshot();
+      const cases: Array<[typeof mockAuth.failureMode, number, string]> = [
+        ['forbidden', 403, 'OWNER_TOKEN_INSUFFICIENT_PERMISSION'],
+        ['network', 502, 'AUTH_LOOKUP_FAILED'],
+        ['lookup-500', 502, 'AUTH_LOOKUP_FAILED'],
+      ];
+      try {
+        for (const [mode, status, code] of cases) {
+          mockAuth.failureMode = mode;
+          const r = await postJson('/api/admin/cuentas/estado-auth/diagnostico', adminToken, {
+            cuentaUid: 'user-garcia-1',
+            ownerOauthToken: OWNER_TOKEN,
+          });
+          assert.equal(r.status, status, `${mode}: ${JSON.stringify(r.json)}`);
+          assert.equal(r.json.code, code);
+          assert.notEqual(r.json.code, 'AUTH_STATE_UNAVAILABLE');
+          assert.equal(businessDocsSnapshot(), docsBefore, `${mode}: sin escrituras de negocio`);
+          assert.ok(!JSON.stringify(r.json).includes(OWNER_TOKEN));
+        }
+      } finally {
+        mockAuth.failureMode = 'none';
+      }
+    });
+
     await test('SU-17: vínculo histórico sin identidad real se diagnostica STALE_AUTH_LINK sin activar', async () => {
       const businessDocsSnapshot = () =>
         JSON.stringify(
@@ -759,6 +798,29 @@ async function run() {
       assert.equal(item?.authAccessCanActivateInitial, false);
       assert.equal(item?.authAccessCanResetPassword, false);
       assert.notEqual(item?.passwordAuthStatus, 'ACTIVE');
+    });
+
+    await test('SU-20: diagnóstico multi-cuenta no mezcla identidades ajenas en estado ni identityCount (B-3)', async () => {
+      const r = await postJson('/api/admin/cuentas/estado-auth/diagnostico', adminToken, {
+        cuentaUids: ['user-garcia-1', 'user-molina-4'],
+        ownerOauthToken: OWNER_TOKEN,
+      });
+      assert.equal(r.status, 200, JSON.stringify(r.json));
+      assert.equal(r.json.success, true);
+      const garcia = r.json.cuentas.find((c: any) => c.cuentaUid === 'user-garcia-1');
+      const molina = r.json.cuentas.find((c: any) => c.cuentaUid === 'user-molina-4');
+      assert.equal(garcia?.state, 'ACTIVATED');
+      assert.equal(garcia?.code, 'PASSWORD_IDENTITY_VERIFIED');
+      assert.equal(garcia?.identityCount, 1, 'sólo la identidad de GARCÍA');
+      assert.equal(garcia?.canResetPassword, true);
+      assert.equal(molina?.state, 'ACTIVATED');
+      assert.equal(molina?.code, 'PASSWORD_IDENTITY_VERIFIED');
+      assert.equal(molina?.identityCount, 1, 'sólo la identidad de MOLINA');
+      assert.equal(molina?.canResetPassword, true);
+      assert.ok(
+        r.json.cuentas.every((c: any) => c.code !== 'UNLINKED_AUTH_IDENTITY'),
+        'una identidad de otra cuenta consultada no es un conflicto local'
+      );
     });
 
     await test('SU-19: sólo ADMIN explícitamente autorizado puede usar el diagnóstico OAuth', async () => {

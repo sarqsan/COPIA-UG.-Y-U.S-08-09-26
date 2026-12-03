@@ -1997,6 +1997,8 @@ export async function activarAccesoCuentaAdmin(params: {
   temporaryPassword?: string;
   existingPassword?: string;
   newPassword?: string;
+  /** Token OAuth2 de corta duración aportado por el propietario; sólo en memoria. */
+  ownerOauthToken?: string;
 }): Promise<ActivarAccesoCuentaResult> {
   if (!getAuthSessionToken()) {
     return { success: false, error: 'Sesión no autenticada.' };
@@ -2171,6 +2173,8 @@ export async function activacionInicialCuentaAdmin(params: {
   confirm: true;
   mode?: 'GENERATE' | 'MANUAL';
   temporaryPassword?: string;
+  /** Token OAuth2 de corta duración aportado por el propietario; sólo en memoria. */
+  ownerOauthToken?: string;
 }): Promise<ActivacionInicialCuentaResult> {
   if (!getAuthSessionToken()) {
     return { success: false, error: 'Sesión no autenticada.' };
@@ -2204,11 +2208,13 @@ export interface ActivarAccesoLoteResponse {
     errors: number;
   };
   results?: ActivarAccesoCuentaResult[];
+  code?: string;
   error?: string;
 }
 
 export async function activarAccesoLoteAdmin(
-  cuentaUids: string[]
+  cuentaUids: string[],
+  options?: { ownerOauthToken?: string }
 ): Promise<ActivarAccesoLoteResponse> {
   if (!getAuthSessionToken()) {
     return { success: false, error: 'Sesión no autenticada.' };
@@ -2218,12 +2224,18 @@ export async function activarAccesoLoteAdmin(
       method: 'POST',
       headers: buildAuthenticatedHeaders(),
       cache: 'no-store',
-      body: JSON.stringify({ cuentaUids }),
+      body: JSON.stringify({
+        cuentaUids,
+        ...(options?.ownerOauthToken
+          ? { ownerOauthToken: options.ownerOauthToken }
+          : {}),
+      }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data?.success) {
       return {
         success: false,
+        code: data?.code,
         error: data?.error || 'No se pudo procesar el lote de activación.',
       };
     }

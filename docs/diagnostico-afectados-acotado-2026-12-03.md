@@ -190,9 +190,11 @@ rechazo de snapshots ajenos/duplicados; y transformación de correos a hash.
 - `node --modo-operador --confirmo-operador` y `--precheck-b`: **bloqueados**
   con exit 1 antes de invocar `gcloud`.
 - `node --check` de ambos scripts: **OK**.
-- `npm test`: **no ejecutable en este sandbox** porque `tsx` no está instalado
-  (`sh: 1: tsx: not found`). No se declara como superado. Las pruebas nuevas
-  usan `node:test`, sin dependencias externas, y sí se ejecutaron completas.
+- `npm test`: **ejecutado y superado** en la validación final de FASE 5
+  (`.tmp-audit/fase5-npm-test.log`, exit 0). Esta sección describía un intento
+  inicial en un sandbox sin dependencias; no refleja el estado final. Las
+  pruebas nuevas de los scripts usan `node:test`, sin dependencias externas,
+  y también se ejecutaron completas (27/27).
 
 ## Pendiente antes de uso real
 

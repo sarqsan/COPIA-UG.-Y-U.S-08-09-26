@@ -40,6 +40,12 @@ interface SolicitarCambioModalProps {
   servicios: ServicioDia[];
   /** Aviso de carga de personas/servicios; si existe, no se puede afirmar un vacío real. */
   dataLoadNotice?: string | null;
+  /**
+   * Cobertura de cuadrantes necesaria para evaluar candidatos. Si existe, no
+   * se puede afirmar que «no hay compañeros»: faltan servicios por cargar o
+   * una lectura no es fiable.
+   */
+  candidateCoverageNotice?: string | null;
   onRetryData?: () => void;
   preselectedServicioId?: string;
   preselectedSlotTipo?: SlotServicioTipo;
@@ -55,12 +61,34 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
   personas,
   servicios,
   dataLoadNotice,
+  candidateCoverageNotice,
   onRetryData,
   preselectedServicioId,
   preselectedSlotTipo,
   onSuccess,
 }) => {
   const datosNoFiables = Boolean(dataLoadNotice);
+  const coberturaNoFiable = Boolean(candidateCoverageNotice);
+  const bloqueoCobertura = (
+    <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-xs text-amber-900 flex items-start gap-2">
+      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+      <div className="space-y-1.5">
+        <strong>No se puede comprobar la disponibilidad de compañeros.</strong>
+        <p>{candidateCoverageNotice}</p>
+        <p>No es un listado vacío: faltan servicios por comprobar o la lectura no es fiable.</p>
+        {onRetryData && (
+          <button
+            type="button"
+            onClick={onRetryData}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-amber-700 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-amber-800 cursor-pointer"
+          >
+            <RefreshCw className="w-3 h-3" />
+            Reintentar carga
+          </button>
+        )}
+      </div>
+    </div>
+  );
   const bloqueoDatos = (
     <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-xs text-amber-900 flex items-start gap-2">
       <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
@@ -490,6 +518,13 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
   // Pre-validación en tiempo real
   const validacionEnVivo = useMemo(() => {
     if (!itemSeleccionado || !destinatarioSeleccionado) return null;
+    if (coberturaNoFiable) {
+      return {
+        valido: false,
+        motivo:
+          'No se puede validar la operación hasta comprobar los servicios de todos los cuadrantes necesarios.',
+      };
+    }
 
     if (modalidad === 'PERMUTA') {
       if (!servicioPermutaSeleccionado) return null;
@@ -522,6 +557,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
     servicioPermutaSeleccionado,
     currentPersona,
     servicios,
+    coberturaNoFiable,
   ]);
 
   // Posibles guardias o imaginarias del destinatario para proponer devolución en cambio individual
@@ -626,6 +662,12 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
     if (datosNoFiables && (personas.length === 0 || servicios.length === 0)) {
       setErrorMsg(
         'No se puede enviar la solicitud hasta que se carguen correctamente el personal y los servicios.'
+      );
+      return;
+    }
+    if (coberturaNoFiable) {
+      setErrorMsg(
+        'No se puede enviar la solicitud hasta comprobar la disponibilidad de compañeros en todos los cuadrantes necesarios.'
       );
       return;
     }
@@ -904,6 +946,8 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
                 /* Selector Transparente para U.S. */
                 datosNoFiables && personas.length === 0 ? (
                   bloqueoDatos
+                ) : coberturaNoFiable && candidatosPermuta.length === 0 ? (
+                  bloqueoCobertura
                 ) : (
                   <SelectorTransparenteCandidatosUS
                     modalidad="PERMUTA"
@@ -931,6 +975,8 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
 
                     {datosNoFiables && personas.length === 0 ? (
                       bloqueoDatos
+                    ) : coberturaNoFiable && candidatosPermuta.length === 0 ? (
+                      bloqueoCobertura
                     ) : candidatosPermuta.length === 0 ? (
                       <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-start gap-2">
                         <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
@@ -1020,6 +1066,8 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
                 /* Selector Transparente para U.S. */
                 datosNoFiables && personas.length === 0 ? (
                   bloqueoDatos
+                ) : coberturaNoFiable && candidatosCompatibles.length === 0 ? (
+                  bloqueoCobertura
                 ) : (
                   <SelectorTransparenteCandidatosUS
                     modalidad="CAMBIO_INDIVIDUAL"
@@ -1043,6 +1091,8 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
 
                   {datosNoFiables && personas.length === 0 ? (
                     bloqueoDatos
+                  ) : coberturaNoFiable && candidatosCompatibles.length === 0 ? (
+                    bloqueoCobertura
                   ) : candidatosCompatibles.length === 0 ? (
                     <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-start gap-2">
                       <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
@@ -1176,6 +1226,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
               type="submit"
               disabled={
                 (datosNoFiables && (personas.length === 0 || servicios.length === 0)) ||
+                coberturaNoFiable ||
                 !itemSeleccionado ||
                 !destinatarioSeleccionado ||
                 (modalidad === 'PERMUTA'

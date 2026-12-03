@@ -1110,6 +1110,23 @@ async function runSuite() {
       assert.equal(dirResp.status, 200);
       const personasRol2: Persona[] = dirResp.json.personas;
       assert.equal(personasRol2.length, 5, 'Rol 2 debe recibir los 5 integrantes de U.G.');
+      const companeroSinAlias = personasRol2.find((p) => p.id === 'pers-ug-legacy-sinalias');
+      assert.ok(companeroSinAlias, 'Rol 2 debe recibir al compañero sin alias aprobado');
+      assert.equal(
+        companeroSinAlias?.nombre,
+        maskDisplayName('NOMBRE REAL OCULTO'),
+        'El compañero sin alias debe conservar la proyección enmascarada, no degradarse a etiqueta neutra'
+      );
+      assert.notEqual(
+        companeroSinAlias?.nombre,
+        'Usuario U.G.',
+        'Un compañero con datos identificativos utilizables no puede aparecer como Usuario U.G.'
+      );
+      assert.equal(
+        (companeroSinAlias as any)?.alias,
+        undefined,
+        'La proyección enmascarada nunca debe promoverse a alias aprobado'
+      );
 
       const ctxRol2 = buildMockAuthContext({
         cuenta: fixtures.cuentas['uid-ug-rol2-a'],
@@ -1136,7 +1153,8 @@ async function runSuite() {
       assert.ok(htmlRol2.includes('Santiago'), 'HTML de Rol 2 debe mostrar compañero Rol 1 Santiago');
       assert.ok(htmlRol2.includes('Fenix'), 'HTML de Rol 2 debe mostrar compañero Rol 1 Fenix');
       assert.ok(htmlRol2.includes('Lince'), 'HTML de Rol 2 debe mostrar compañero Rol 2 Lince');
-      assert.ok(htmlRol2.includes(maskDisplayName('NOMBRE REAL OCULTO')) || htmlRol2.includes('Usuario U.G.'), 'El compañero sin alias aprobado debe mostrarse enmascarado o con etiqueta neutra (sin nombre completo)');
+      assert.ok(htmlRol2.includes(maskDisplayName('NOMBRE REAL OCULTO')), 'El compañero sin alias aprobado debe mostrarse con su nombre enmascarado, no con etiqueta neutra');
+      assert.ok(!htmlRol2.includes('Usuario U.G.'), 'Un compañero con proyección identificativa utilizable no debe aparecer como Usuario U.G.');
       assert.ok(!htmlRol2.includes('SANCHEZ TORRES REAL'), 'Jamás debe filtrar nombre histórico de Rol 2');
       assert.ok(!htmlRol2.includes('NOMBRE REAL OCULTO'), 'Jamás debe filtrar nombre histórico del usuario sin alias');
       assert.ok(!htmlRol2.includes('BrisaUS'), 'Jamás debe mezclar personal U.S.');
@@ -1488,6 +1506,33 @@ async function runSuite() {
       assert.ok(htmlUSPreSync.includes('HalconUS'), 'U.S. pre-sync muestra alias propio');
       assert.ok(htmlUSPreSync.includes('Usuario U.S.'), 'Compañeros U.S. pre-sync aparecen como Usuario U.S.');
       assert.ok(!htmlUSPreSync.includes('pers-us-2'), 'U.S. jamás muestra IDs internos');
+    });
+
+    // -------------------------------------------------------------------------
+    // VC-07B: Directorio U.G. completo + servicios parciales no expulsa compañeros
+    // -------------------------------------------------------------------------
+    await test('VC-07B: U.G. conserva compañeros del directorio aunque los servicios cargados sean parciales', async () => {
+      const directorioCompleto = [
+        fixtures.personas['pers-ug-rol1-a'],
+        fixtures.personas['pers-ug-rol1-b'],
+        fixtures.personas['pers-ug-rol2-a'],
+        fixtures.personas['pers-ug-rol2-b'],
+        fixtures.personas['pers-ug-legacy-sinalias'],
+      ].map((p: any) => ({ ...p, alias: p.id === 'pers-ug-rol1-b' ? 'Fenix' : p.alias }));
+      // Sólo servicios donde interviene pers-ug-rol1-a: la carga parcial no
+      // puede borrar a pers-ug-rol1-b del roster ni del selector de permuta.
+      const serviciosParciales = fixtures.serviciosUG.filter((s: any) =>
+        s.titulares?.rol1?.some((t: any) => t.personaIdReal === 'pers-ug-rol1-a')
+      );
+      const roster = buildUnitRosterForMonthlyCuadranteUG(directorioCompleto, serviciosParciales);
+      const ids = new Set(roster.map((p) => p.id));
+      assert.ok(ids.has('pers-ug-rol1-b'), 'El compañero ausente de los servicios parciales sigue en el roster');
+      assert.equal(
+        getCuadranteDisplayAlias(roster.find((p) => p.id === 'pers-ug-rol1-b'), 'GUARDIA'),
+        'Fenix',
+        'Conserva su alias aprobado; no se degrada a Usuario U.G.'
+      );
+      assert.ok(ids.has('pers-ug-rol2-b'), 'El resto de la plantilla U.G. activa tampoco desaparece');
     });
 
     // -------------------------------------------------------------------------

@@ -169,6 +169,7 @@ export type AccountAuthAccessCode =
   | 'DUPLICATE_PASSWORD_LINKS'
   | 'STALE_AUTH_LINK'
   | 'IDENTITY_ACCOUNT_MISMATCH'
+  | 'UNLINKED_AUTH_IDENTITY'
   | 'IDENTITY_LINK_CONFLICT'
   | 'CANONICAL_EMAIL_OCCUPIED_BY_NON_PASSWORD'
   | 'AUTH_LINK_UNVERIFIED'
@@ -423,11 +424,10 @@ export function resolveAccountAuthAccess(params: {
   }
 
   if (verification === 'UNVERIFIED') {
-    // Sin lectura privilegiada no hay identidades reales que contrastar. Los
-    // vínculos Google/externos no impiden activar el acceso ordinario: se podrá
-    // crear el identificador canónico si no está ocupado (guarda EMAIL_EXISTS).
-    // Cualquier otro vínculo requiere verificación para no duplicar ni afirmar
-    // una activación inexistente.
+    // FAIL-CLOSED: sin lectura real de Firebase Auth NO se puede afirmar que
+    // una identidad no exista. Aunque los vínculos locales sean compatibles
+    // con una activación (o no haya ninguno), la creación queda bloqueada
+    // hasta verificar con Admin SDK o token OAuth del propietario.
     const hasUnsafeLink = classified.some(
       (c) => c.kind === 'PASSWORD_LOCAL' || c.kind === 'LEGACY_UNCLASSIFIED'
     );
@@ -437,7 +437,7 @@ export function resolveAccountAuthAccess(params: {
         verification,
         code: 'AUTH_IDENTITY_UNVERIFIED',
         message:
-          'No se ha podido verificar la identidad real en Firebase Authentication. No uses activación ni restablecimiento hasta completar la verificación; no se ha modificado nada.',
+          'No se ha podido verificar la identidad real en Firebase Authentication. Verifica el estado real con el token de propietario antes de activar o restablecer; no se ha modificado nada.',
         passwordLinkUids,
         identities,
         canActivateInitial: false,
@@ -466,24 +466,24 @@ export function resolveAccountAuthAccess(params: {
       return {
         state: 'PENDING_ACTIVATION',
         verification,
-        code: 'NO_PASSWORD_IDENTITY',
+        code: 'AUTH_IDENTITY_UNVERIFIED',
         message:
-          'No consta una identidad ordinaria con contraseña utilizable; solo hay acceso de recuperación externo. Puedes activar el acceso ordinario conservando ese vínculo.',
+          'Consta únicamente acceso externo de recuperación, pero no se ha verificado Firebase Authentication. Verifica el estado real con el token de propietario antes de crear el acceso ordinario; no se ha modificado nada.',
         passwordLinkUids,
         identities,
-        canActivateInitial: true,
+        canActivateInitial: false,
         canResetPassword: false,
       };
     }
     return {
       state: 'NOT_FOUND',
       verification,
-      code: 'NO_AUTH_IDENTITY',
+      code: 'AUTH_IDENTITY_UNVERIFIED',
       message:
-        'No consta identidad vinculada ni verificada. Usa «Activación inicial» para crear el acceso ordinario; si el identificador ya existiera, la operación se detendrá sin sobrescribir nada.',
+        'No consta identidad vinculada, pero tampoco se ha verificado Firebase Authentication. No puede afirmarse que la identidad no exista: verifica el estado real con el token de propietario antes de activar; no se ha modificado nada.',
       passwordLinkUids,
       identities,
-      canActivateInitial: true,
+      canActivateInitial: false,
       canResetPassword: false,
     };
   }
@@ -571,6 +571,25 @@ export function resolveAccountAuthAccess(params: {
       passwordLinkUids,
       identities,
       canActivateInitial: true,
+      canResetPassword: false,
+    };
+  }
+
+  // Identidades Auth verificadas que no tienen ningún vínculo local con esta
+  // cuenta ni con su persona. Si existe alguna, no se crea otra identidad: se
+  // muestra el conflicto para resolver la correspondencia manualmente.
+  const linkedUidSet = new Set(linkUids);
+  const unlinkedIdentities = identities.filter((identity) => !linkedUidSet.has(identity.uid));
+  if (unlinkedIdentities.length > 0) {
+    return {
+      state: 'CONFLICT',
+      verification,
+      code: 'UNLINKED_AUTH_IDENTITY',
+      message:
+        'Existe una identidad en Firebase Authentication sin vínculo local que no corresponde a los identificadores de login de esta cuenta. No se crea otra identidad ni se modifica ningún vínculo: revisa la correspondencia antes de continuar.',
+      passwordLinkUids,
+      identities,
+      canActivateInitial: false,
       canResetPassword: false,
     };
   }

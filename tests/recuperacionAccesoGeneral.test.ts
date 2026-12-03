@@ -533,6 +533,47 @@ async function run() {
       publicKeysOverride: { [KID]: TEST_PUB_KEY },
     },
     authRestFetchImpl: mockAuth.buildRestFetchImpl(),
+    // M-2/fail-closed: el alta ordinaria exige una lectura real de Firebase
+    // Auth. El mock aporta únicamente las identidades sembradas; no hay red.
+    privilegedPasswordService: {
+      mode: 'admin-sdk',
+      async lookupAuthIdentities(request) {
+        const emails = new Set(
+          (request.emails || []).map((e) => String(e || '').trim().toLowerCase()).filter(Boolean)
+        );
+        const uids = new Set((request.uids || []).map((u) => String(u || '').trim()).filter(Boolean));
+        const identities: Array<{
+          uid: string;
+          email: string;
+          disabled: boolean;
+          providerIds: string[];
+          hasPassword: boolean;
+        }> = [];
+        const seen = new Set<string>();
+        for (const user of mockAuth.usersByEmail.values()) {
+          if (!emails.has(user.email.toLowerCase()) && !uids.has(user.localId)) continue;
+          if (seen.has(user.localId)) continue;
+          seen.add(user.localId);
+          identities.push({
+            uid: user.localId,
+            email: user.email,
+            disabled: false,
+            providerIds: ['password'],
+            hasPassword: true,
+          });
+        }
+        return {
+          ok: true,
+          verified: true,
+          source: 'admin-sdk',
+          identities,
+          hasProviderData: true,
+        };
+      },
+      async setPasswordForExistingIdentity() {
+        throw new Error('R-07 sólo ejercita lectura de identidades; no restablece contraseñas.');
+      },
+    },
   });
 
   const apiServer = http.createServer(app);

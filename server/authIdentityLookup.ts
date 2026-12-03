@@ -205,19 +205,26 @@ export function createOwnerOauthAuthIdentityLookup(params: {
           const url = new URL(
             `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/accounts:lookup`
           );
+          // No se envía `x-goog-user-project`: con tokens de OAuth Playground
+          // esa cabecera exige además `serviceusage.services.use` sobre el
+          // proyecto y puede convertir una consulta legítima en un 403 aunque
+          // el principal sí tenga `firebaseauth.users.get`. La autorización
+          // efectiva la sigue decidiendo Google IAM.
           const resp = await fetchImpl(url.toString(), {
             method: 'POST',
             headers: {
               Authorization: `Bearer ${accessToken}`,
-              'x-goog-user-project': projectId,
               'Content-Type': 'application/json',
             },
             body: JSON.stringify(body),
             signal: AbortSignal.timeout(params.timeoutMs ?? 30_000),
           });
           const json: any = await resp.json().catch(() => null);
-          if (resp.status === 401 || resp.status === 403) {
+          if (resp.status === 401) {
             throw new Error('OWNER_TOKEN_REJECTED');
+          }
+          if (resp.status === 403) {
+            throw new Error('OWNER_TOKEN_INSUFFICIENT_PERMISSION');
           }
           if (!resp.ok) {
             throw new Error('AUTH_LOOKUP_FAILED');
@@ -261,13 +268,23 @@ export function createOwnerOauthAuthIdentityLookup(params: {
           hasProviderData: true,
         };
       } catch (err: any) {
+        // Sólo se propagan códigos controlados. Un fallo de red, timeout o
+        // excepción imprevista es un fallo de consulta (AUTH_LOOKUP_FAILED),
+        // nunca «no existe» ni un mensaje interno de la librería.
+        const raw = String(err?.message || '').trim();
+        const controlled =
+          raw === 'OWNER_TOKEN_REJECTED' ||
+          raw === 'OWNER_TOKEN_INSUFFICIENT_PERMISSION' ||
+          raw === 'AUTH_LOOKUP_FAILED'
+            ? raw
+            : 'AUTH_LOOKUP_FAILED';
         return {
           ok: false,
           verified: false,
           source: 'owner-oauth',
           identities: [],
           hasProviderData: true,
-          error: String(err?.message || 'AUTH_LOOKUP_FAILED'),
+          error: controlled,
         };
       }
     },

@@ -335,6 +335,148 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     });
   };
 
+  /**
+   * Error seguro de una consulta de identidad con autorización propietaria.
+   * No incluye el token ni detalles internos de Google.
+   */
+  const mapOwnerIdentityLookupFailure = (
+    error?: string
+  ): { httpStatus: number; code: string; error: string } => {
+    switch (error) {
+      case 'OWNER_TOKEN_REJECTED':
+        return {
+          httpStatus: 401,
+          code: 'OWNER_TOKEN_REJECTED',
+          error:
+            'Google rechazó el token OAuth2 del propietario (caducado, revocado o sin scope). No se ha modificado nada.',
+        };
+      case 'OWNER_TOKEN_INSUFFICIENT_PERMISSION':
+        return {
+          httpStatus: 403,
+          code: 'OWNER_TOKEN_INSUFFICIENT_PERMISSION',
+          error:
+            'El token OAuth2 del propietario no tiene permiso firebaseauth.users.get sobre el proyecto. No se ha modificado nada.',
+        };
+      case 'OWNER_TOKEN_REQUIRED':
+        return {
+          httpStatus: 400,
+          code: 'INVALID_OWNER_TOKEN',
+          error: 'Token OAuth2 del propietario no válido. Se usa o se sustituye; no se almacena.',
+        };
+      case 'AUTH_LOOKUP_FAILED':
+        return {
+          httpStatus: 502,
+          code: 'AUTH_LOOKUP_FAILED',
+          error:
+            'No se pudo completar la consulta a Firebase Authentication. No se ha modificado nada; reintenta más tarde.',
+        };
+      default:
+        return {
+          httpStatus: 503,
+          code: 'AUTH_STATE_UNAVAILABLE',
+          error:
+            'No se pudo verificar el estado real de autenticación en este momento. Operación detenida sin modificar nada.',
+        };
+    }
+  };
+
+  /**
+   * Resuelve identidades para una operación de activación.
+   *
+   * - Sin token propietario: usa la fuente configurada en servidor (Admin SDK
+   *   o, si no existe, resultado UNVERIFIED fail-closed).
+   * - Con token propietario: usa `accounts:lookup` y, si la consulta falla, la
+   *   activación se detiene con un error diferenciado. Un fallo técnico NUNCA
+   *   se convierte en «usuario inexistente» ni en `AUTH_STATE_UNVERIFIED`.
+   */
+  const lookupIdentitiesForActivation = async (params: {
+    ownerOauthToken?: string;
+    account: StoredAccountRecord;
+    canonicalEmail: string;
+    links: AuthLinkRecord[];
+    /**
+     * true (por defecto) para flujos que CREAN una identidad: exige una
+     * verificación real de Auth antes de llegar a signUp. La vinculación con
+     * contraseña conocida (`LINK_EXISTING_WITH_KNOWN_PASSWORD`) acredita la
+     * identidad por autenticación y no crea ninguna: puede conservar el modo
+     * de compatibilidad sin Admin SDK.
+     */
+    requireVerified?: boolean;
+  }): Promise<
+    | { ok: true; lookup: AuthIdentityLookupResult }
+    | { ok: false; httpStatus: number; code: string; error: string }
+  > => {
+    const extra = {
+      emails: params.links
+        .map((l) => String(l.technicalEmail || '').trim().toLowerCase())
+        .filter(Boolean),
+      uids: params.links.map((l) => l.firebaseUid),
+    };
+    const requireVerified = params.requireVerified !== false;
+    const ownerToken = String(params.ownerOauthToken || '').trim();
+    if (!ownerToken) {
+      const configuredLookup = await lookupIdentitiesForAccounts([params.account], extra);
+      if (configuredLookup.ok && configuredLookup.verified) {
+        return { ok: true, lookup: configuredLookup };
+      }
+      if (!requireVerified) {
+        return { ok: true, lookup: configuredLookup };
+      }
+      // FAIL-CLOSED: sin fuente de verificación (o con Admin SDK ausente) no
+      // puede afirmarse que una identidad no exista. Un fallo real de consulta
+      // se distingue con su código y tampoco permite activar.
+      if (!configuredLookup.error || configuredLookup.error === 'ADMIN_SDK_NOT_CONFIGURED') {
+        return {
+          ok: false,
+          httpStatus: 409,
+          code: 'AUTH_STATE_UNVERIFIED',
+          error:
+            'No hay verificación real de Firebase Authentication disponible. Aporta el token OAuth2 del propietario o configura Admin SDK antes de activar; no se ha modificado nada.',
+        };
+      }
+      const failure = mapOwnerIdentityLookupFailure(configuredLookup.error);
+      return {
+        ok: false,
+        httpStatus: failure.httpStatus,
+        code: failure.code,
+        error: failure.error,
+      };
+    }
+    if (!OWNER_OAUTH_TOKEN_PATTERN.test(ownerToken)) {
+      return {
+        ok: false,
+        httpStatus: 400,
+        code: 'INVALID_OWNER_TOKEN',
+        error: 'Token OAuth2 del propietario no válido. Se usa o se sustituye; no se almacena.',
+      };
+    }
+    const projectId = getConfiguredFirebaseProjectId();
+    if (!projectId) {
+      return {
+        ok: false,
+        httpStatus: 503,
+        code: 'AUTH_STATE_UNAVAILABLE',
+        error:
+          'No hay projectId de Firebase configurado para verificar la identidad. Operación detenida sin modificar nada.',
+      };
+    }
+    const storedEmail = String(params.account.email || '').trim().toLowerCase();
+    const lookup = await resolveAuthIdentityLookup({
+      ownerToken,
+      projectId,
+      fetchImpl: options.restauracionFetchImpl,
+    }).lookup({
+      emails: [params.canonicalEmail, storedEmail, ...extra.emails].filter(Boolean),
+      // El UID de la cuenta debe consultarse siempre: una identidad con ese
+      // UID y otro correo es un conflicto, no una ausencia.
+      uids: [params.account.uid, ...extra.uids].filter(Boolean),
+    });
+    if (!lookup.ok) {
+      return { ok: false, ...mapOwnerIdentityLookupFailure(lookup.error) };
+    }
+    return { ok: true, lookup };
+  };
+
   const currentSessionIdentityForAccount = (
     req: AuthenticatedRequest,
     account: StoredAccountRecord
@@ -3724,9 +3866,29 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
     const loginCandidates = buildLoginCandidateEmailsForAccount(acc);
     const lookupVerified = params.authLookup?.verified === true;
+    // El diagnóstico global puede traer identidades de OTRAS cuentas. Cada
+    // cuenta sólo puede razonar sobre las suyas: candidatos de login, correo
+    // almacenado, UID de cuenta y UIDs/correos de sus propios vínculos. Sin
+    // este filtro una identidad ajena parecería «UNLINKED_AUTH_IDENTITY» para
+    // todas las demás cuentas (falso conflicto y B-3 en la lectura por cuenta).
+    const relevantEmails = new Set<string>([
+      ...loginCandidates,
+      canonicalTechnicalEmail,
+      String(acc.email || '').trim().toLowerCase(),
+      ...links.map((l) => String(l.technicalEmail || '').trim().toLowerCase()),
+    ].filter(Boolean));
+    const relevantUids = new Set<string>([
+      String(acc.uid || '').trim(),
+      ...links.map((l) => String(l.firebaseUid || '').trim()),
+    ].filter(Boolean));
+    const scopedLookupIdentities = (params.authLookup?.identities || []).filter(
+      (identity) =>
+        relevantEmails.has(String(identity.email || '').trim().toLowerCase()) ||
+        relevantUids.has(String(identity.uid || '').trim())
+    );
     const identitySources: AuthIdentityForLoginResolution[] = [];
     if (lookupVerified) {
-      identitySources.push(...(params.authLookup?.identities || []));
+      identitySources.push(...scopedLookupIdentities);
     }
     if (params.sessionIdentity) {
       identitySources.push(params.sessionIdentity);
@@ -3809,6 +3971,31 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     return [];
   }
 
+  // Serializa la activación de UNA misma cuenta dentro de este proceso. Evita
+  // que dos peticiones concurrentes superen ambas la comprobación de identidad
+  // y creen identidades duplicadas. No sustituye las garantías de Firebase
+  // (EMAIL_EXISTS sigue siendo la barrera final), pero cierra la carrera local.
+  const accountActivationLocks = new Map<string, Promise<void>>();
+  const withAccountActivationLock = async <T>(cuentaUid: string, fn: () => Promise<T>): Promise<T> => {
+    const key = String(cuentaUid || '').trim();
+    const previous = accountActivationLocks.get(key) || Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = previous.then(() => current);
+    accountActivationLocks.set(key, tail);
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (accountActivationLocks.get(key) === tail) {
+        accountActivationLocks.delete(key);
+      }
+    }
+  };
+
   interface SingleAccountActivationResult {
     ok: boolean;
     httpStatus: number;
@@ -3839,7 +4026,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     cuenta?: ReturnType<typeof sanitizeAccountForClient>;
   }
 
-  async function activateSingleAccountZeroIam(params: {
+  async function activateSingleAccountZeroIamUnlocked(params: {
     req: AuthenticatedRequest;
     cuentaUid: string;
     mode: 'GENERATE_TEMP' | 'MANUAL_TEMP' | 'ADMIN_SELF_PASSWORD' | 'LINK_EXISTING_WITH_KNOWN_PASSWORD';
@@ -3847,6 +4034,8 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     existingPassword?: string;
     newPassword?: string;
     allLinks?: AuthLinkRecord[];
+    /** Token OAuth2 de corta duración aportado por el propietario, sólo en memoria. */
+    ownerOauthToken?: string;
   }): Promise<SingleAccountActivationResult> {
     const { req, cuentaUid, mode } = params;
     const actorUid = req.authUser!.uid;
@@ -3952,13 +4141,33 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     }
 
     // Resolución compartida: no se afirma contraseña por la sola existencia de
-    // un vínculo. Se contrasta con Firebase Auth cuando hay Admin SDK.
-    const activationLookup = await lookupIdentitiesForAccounts([account], {
-      emails: accountLinks
-        .map((l) => String(l.technicalEmail || '').trim().toLowerCase())
-        .filter(Boolean),
-      uids: accountLinks.map((l) => l.firebaseUid),
+    // un vínculo. Se contrasta con Firebase Auth mediante Admin SDK o con el
+    // token OAuth2 propietario aportado para esta operación (nunca persistido).
+    const activationLookupResult = await lookupIdentitiesForActivation({
+      ownerOauthToken: params.ownerOauthToken,
+      account,
+      canonicalEmail,
+      links: accountLinks,
+      // La vinculación con contraseña conocida demuestra la identidad por
+      // autenticación y no crea ninguna; el resto de modos exige verificación
+      // real previa antes de cualquier alta.
+      requireVerified: mode !== 'LINK_EXISTING_WITH_KNOWN_PASSWORD',
     });
+    if (!('lookup' in activationLookupResult)) {
+      return {
+        ok: false,
+        httpStatus: activationLookupResult.httpStatus,
+        status: 'ERROR',
+        code: activationLookupResult.code,
+        cuentaUid: account.uid,
+        username: cleanUsername,
+        nombre: account.nombre,
+        rol: account.rol,
+        canonicalEmail,
+        error: activationLookupResult.error,
+      };
+    }
+    const activationLookup = activationLookupResult.lookup;
     const activationAccess = resolveAccountAuthAccess({
       cuentaUid: account.uid,
       loginCandidateEmails: buildLoginCandidateEmailsForAccount(account),
@@ -3987,9 +4196,11 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     }
     if (
       activationAccess.state === 'CONFLICT' &&
-      mode !== 'LINK_EXISTING_WITH_KNOWN_PASSWORD' &&
-      mode !== 'ADMIN_SELF_PASSWORD'
+      mode !== 'LINK_EXISTING_WITH_KNOWN_PASSWORD'
     ) {
+      // Ningún modo que CREA una identidad (incluida la activación propia de
+      // administración) puede continuar con un conflicto verificado: identidad
+      // ajena/sin vínculo, vínculo obsoleto, canónico ocupado, etc.
       // La identidad que usaría el login pertenece a otra cuenta: crear la
       // identidad canónica colisionaría (EMAIL_EXISTS) y no es activable.
       const collisionWithForeignIdentity =
@@ -4019,8 +4230,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     if (
       hasPasswordLocalLink &&
       activationAccess.verification === 'UNVERIFIED' &&
-      mode !== 'LINK_EXISTING_WITH_KNOWN_PASSWORD' &&
-      mode !== 'ADMIN_SELF_PASSWORD'
+      mode !== 'LINK_EXISTING_WITH_KNOWN_PASSWORD'
     ) {
       // Defensa conservadora adicional: nunca activar sobre un vínculo de
       // contraseña que no se haya podido contrastar con Firebase Auth.
@@ -4449,6 +4659,13 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     };
   }
 
+  const activateSingleAccountZeroIam = (
+    params: Parameters<typeof activateSingleAccountZeroIamUnlocked>[0]
+  ): Promise<SingleAccountActivationResult> =>
+    withAccountActivationLock(params.cuentaUid, () =>
+      activateSingleAccountZeroIamUnlocked(params)
+    );
+
   /**
    * Estado real de acceso Zero-IAM de UNA cuenta. Se usa tras mutaciones para
    * evitar releer `/cuentas`, `/personas` y `/auth_links` completos.
@@ -4721,13 +4938,13 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           uids: Array.from(uids),
         });
         if (!lookup.ok) {
-          const rejected = lookup.error === 'OWNER_TOKEN_REJECTED';
-          return res.status(rejected ? 401 : 502).json({
+          // Mismo contrato tipado que la activación: token rechazado/caducado,
+          // permiso IAM insuficiente y fallo de consulta son estados distintos.
+          const failure = mapOwnerIdentityLookupFailure(lookup.error);
+          return res.status(failure.httpStatus).json({
             success: false,
-            code: rejected ? 'OWNER_TOKEN_REJECTED' : 'AUTH_STATE_UNAVAILABLE',
-            error: rejected
-              ? 'Google rechazó el token OAuth2 del propietario. No se ha modificado nada.'
-              : 'No se pudo completar la consulta real a Firebase Authentication. No se ha modificado nada.',
+            code: failure.code,
+            error: failure.error,
           });
         }
 
@@ -4738,13 +4955,36 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         };
         const cuentas = accounts.map((account) => {
           const links = linksByCuenta.get(account.uid) || [];
+          const loginCandidates = buildLoginCandidateEmailsForAccount(account);
+          // La consulta puede ser conjunta (hasta 25 cuentas). Cada afectado
+          // sólo se resuelve y se cuenta con SUS identidades: las de otra
+          // cuenta no pueden producir un falso UNLINKED_AUTH_IDENTITY ni
+          // inflar identityCount (B-3).
+          const accountEmails = new Set<string>([
+            ...loginCandidates.map((e) => e.toLowerCase()),
+            ...links
+              .map((l) => String(l.technicalEmail || '').trim().toLowerCase())
+              .filter(Boolean),
+          ]);
+          const storedEmail = String(account.email || '').trim().toLowerCase();
+          if (storedEmail) accountEmails.add(storedEmail);
+          const accountUids = new Set<string>([
+            account.uid,
+            ...links.map((l) => String(l.firebaseUid || '').trim()).filter(Boolean),
+          ]);
+          const scopedIdentities = lookup.identities.filter(
+            (identity) =>
+              accountEmails.has(String(identity.email || '').trim().toLowerCase()) ||
+              accountUids.has(String(identity.uid || '').trim())
+          );
           const access = resolveAccountAuthAccess({
             cuentaUid: account.uid,
-            loginCandidateEmails: buildLoginCandidateEmailsForAccount(account),
-            identities: lookup.identities,
+            loginCandidateEmails: loginCandidates,
+            identities: scopedIdentities,
             links: links as AuthLinkForAccessResolution[],
             verification: 'VERIFIED',
           });
+          const identityCount = scopedIdentities.length;
           // Sólo proyección segura: nada de passwordHash, tokens ni datos de terceros.
           return {
             cuentaUid: account.uid,
@@ -4755,7 +4995,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             message: access.message,
             canActivateInitial: access.canActivateInitial,
             canResetPassword: access.canResetPassword,
-            loginCandidates: buildLoginCandidateEmailsForAccount(account),
+            loginCandidates,
             matchedIdentity: access.passwordIdentity
               ? {
                   uid: access.passwordIdentity.uid,
@@ -4764,7 +5004,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
                   disabled: access.passwordIdentity.disabled === true,
                 }
               : null,
-            identityCount: lookup.identities.length,
+            identityCount,
             linksCount: links.length,
           };
         });
@@ -4846,6 +5086,14 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           });
         }
 
+        const ownerOauthToken = String((body as any).ownerOauthToken || '').trim();
+        if (ownerOauthToken && !OWNER_OAUTH_TOKEN_PATTERN.test(ownerOauthToken)) {
+          return res.status(400).json({
+            success: false,
+            code: 'INVALID_OWNER_TOKEN',
+            error: 'Token OAuth2 del propietario no válido. Se usa o se sustituye; no se almacena.',
+          });
+        }
         const result = await activateSingleAccountZeroIam({
           req,
           cuentaUid,
@@ -4859,6 +5107,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           existingPassword:
             typeof body.existingPassword === 'string' ? body.existingPassword : undefined,
           newPassword: typeof body.newPassword === 'string' ? body.newPassword : undefined,
+          ownerOauthToken: ownerOauthToken || undefined,
         });
 
         return res.status(result.httpStatus).json({
@@ -5022,7 +5271,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         // Ruta ALTERNATIVA (sin configuración del servidor): token OAuth2 del PROPIETARIO.
         // Se usa una sola vez en memoria; jamás se persiste, registra ni devuelve.
         const ownerOauthTokenRaw = String((body as any).ownerOauthToken || '').trim();
-        if (ownerOauthTokenRaw && !/^[A-Za-z0-9._\-+/=]{20,4096}$/.test(ownerOauthTokenRaw)) {
+        if (ownerOauthTokenRaw && !OWNER_OAUTH_TOKEN_PATTERN.test(ownerOauthTokenRaw)) {
           return res.status(400).json({
             success: false,
             code: 'INVALID_OWNER_TOKEN',
@@ -5547,6 +5796,10 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           });
         }
 
+        // Serializa activaciones concurrentes de la misma cuenta dentro de este
+        // proceso: la segunda petición relee vínculos/identidad tras la primera
+        // y no puede crear una segunda identidad.
+        return await withAccountActivationLock(cuentaUid, async () => {
         // Correspondencia inequívoca cuenta histórica ↔ persona de plantilla
         if (!account.personaId) {
           return res.status(409).json({
@@ -5670,34 +5923,27 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         const resolvedUsernameForCheck = resolveHistoricalAccountUsername(account);
         const canonicalForCheck = buildCanonicalTechnicalEmail(resolvedUsernameForCheck);
         const ownerOauthTokenRaw = String((body as any).ownerOauthToken || '').trim();
-        if (ownerOauthTokenRaw && !/^[A-Za-z0-9._\-+/=]{20,4096}$/.test(ownerOauthTokenRaw)) {
+        if (ownerOauthTokenRaw && !OWNER_OAUTH_TOKEN_PATTERN.test(ownerOauthTokenRaw)) {
           return res.status(400).json({
             success: false,
             code: 'INVALID_OWNER_TOKEN',
             error: 'Token OAuth2 del propietario no válido. Se usa o se sustituye; no se almacena.',
           });
         }
-        const activationLookup =
-          ownerOauthTokenRaw && getConfiguredFirebaseProjectId()
-            ? await resolveAuthIdentityLookup({
-                ownerToken: ownerOauthTokenRaw,
-                projectId: getConfiguredFirebaseProjectId(),
-                fetchImpl: options.restauracionFetchImpl,
-              }).lookup({
-                emails: [
-                  canonicalForCheck,
-                  ...relatedLinks
-                    .map((l) => String(l.technicalEmail || '').trim().toLowerCase())
-                    .filter(Boolean),
-                ],
-                uids: relatedLinks.map((l) => l.firebaseUid),
-              })
-            : await lookupIdentitiesForAccounts([account], {
-                emails: relatedLinks
-                  .map((l) => String(l.technicalEmail || '').trim().toLowerCase())
-                  .filter(Boolean),
-                uids: relatedLinks.map((l) => l.firebaseUid),
-              });
+        const activationLookupResult = await lookupIdentitiesForActivation({
+          ownerOauthToken: ownerOauthTokenRaw || undefined,
+          account,
+          canonicalEmail: canonicalForCheck,
+          links: relatedLinks,
+        });
+        if (!('lookup' in activationLookupResult)) {
+          return res.status(activationLookupResult.httpStatus).json({
+            success: false,
+            code: activationLookupResult.code,
+            error: activationLookupResult.error,
+          });
+        }
+        const activationLookup = activationLookupResult.lookup;
         const accessResolution = resolveAccountAuthAccess({
           cuentaUid: account.uid,
           loginCandidateEmails: buildLoginCandidateEmailsForAccount(account),
@@ -5930,6 +6176,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             modeRaw === 'MANUAL'
               ? 'Activación inicial completada con la contraseña elegida. Entrégala al usuario: en su primer acceso la aplicación le obligará a establecer una contraseña personal.'
               : 'Activación inicial completada. Entrega las credenciales iniciales al usuario: en su primer acceso la aplicación le obligará a establecer una contraseña personal.',
+        });
         });
       } catch (err: any) {
         console.error('[Admin Activación Inicial] Error interno:', err?.message || err);
@@ -6268,6 +6515,14 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             error: `El lote excede el máximo seguro de ${MAX_BATCH} cuentas por operación. Divide la activación en lotes menores.`,
           });
         }
+        const ownerOauthToken = String((body as any).ownerOauthToken || '').trim();
+        if (ownerOauthToken && !OWNER_OAUTH_TOKEN_PATTERN.test(ownerOauthToken)) {
+          return res.status(400).json({
+            success: false,
+            code: 'INVALID_OWNER_TOKEN',
+            error: 'Token OAuth2 del propietario no válido. Se usa o se sustituye; no se almacena.',
+          });
+        }
 
         // Cada cuenta se procesa con lectura dirigida de SUS vínculos; no se descarga
         // /auth_links completo para el lote (escala con el tamaño total de la colección).
@@ -6287,6 +6542,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
               req,
               cuentaUid,
               mode: 'GENERATE_TEMP',
+              ownerOauthToken: ownerOauthToken || undefined,
             });
             results.push(item);
             if (item.ok && item.status === 'ACTIVATED') {

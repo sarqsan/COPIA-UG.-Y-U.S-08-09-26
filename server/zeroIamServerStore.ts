@@ -59,6 +59,7 @@ import {
   type WebPushSubscriptionInput,
 } from './webPushVapidService.js';
 import { getApprovedVisibleAlias } from '../src/utils/aliasHelper.js';
+import { isNeutralPlaceholderLabel, maskDisplayName } from '../src/utils/nameMask.js';
 
 /**
  * Contexto autenticado aislado por petición HTTP para arquitectura Zero-IAM.
@@ -678,10 +679,23 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
           typeof data.alias === 'string' && data.alias.trim().length > 0
             ? data.alias.trim()
             : undefined;
-        const visible = getApprovedVisibleAlias(
-          approvedAlias ? { alias: approvedAlias } : undefined,
-          unit
-        );
+        // `alias` sólo acredita un alias aprobado. Cuando no existe, la
+        // proyección mínima ya contiene un nombre enmascarado seguro
+        // (`aliasVisible`/`nombre`): hay que conservarlo en vez de recalcular
+        // una etiqueta neutra desde un objeto sin datos identificativos.
+        const projectedVisible =
+          typeof data.aliasVisible === 'string' && data.aliasVisible.trim()
+            ? data.aliasVisible.trim()
+            : typeof data.nombre === 'string' && data.nombre.trim()
+              ? data.nombre.trim()
+              : '';
+        const safeProjectedVisible =
+          projectedVisible && !isNeutralPlaceholderLabel(projectedVisible)
+            ? maskDisplayName(projectedVisible)
+            : projectedVisible;
+        const visible = approvedAlias
+          ? getApprovedVisibleAlias({ alias: approvedAlias }, unit)
+          : safeProjectedVisible || getApprovedVisibleAlias(undefined, unit);
         listById.set(id, {
           id,
           ...(approvedAlias ? { alias: approvedAlias } : {}),

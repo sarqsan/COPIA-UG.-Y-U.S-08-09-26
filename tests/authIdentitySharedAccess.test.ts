@@ -70,7 +70,7 @@ async function runSharedAccessAndMaskChecks() {
     assert.match(r.message, /no se ha verificado/i);
   });
 
-  await test('Sólo Google/externo permite activación legítima sin afirmar contraseña', () => {
+  await test('Sólo Google/externo sin verificación real NO permite activar (M-2 fail-closed)', () => {
     const r = resolveAccountAuthAccess({
       cuentaUid: 'user-garcia-1',
       loginCandidateEmails: loginOrder,
@@ -84,10 +84,87 @@ async function runSharedAccessAndMaskChecks() {
       ],
     });
     assert.equal(r.state, 'PENDING_ACTIVATION');
-    assert.equal(r.canActivateInitial, true);
+    assert.equal(r.canActivateInitial, false);
     assert.equal(r.canResetPassword, false);
     assert.equal(r.verification, 'UNVERIFIED');
+    assert.equal(r.code, 'AUTH_IDENTITY_UNVERIFIED');
+  });
+
+  await test('M-2: NOT_FOUND verificado por lookup permite activación ordinaria', () => {
+    const r = resolveAccountAuthAccess({
+      cuentaUid: 'user-garcia-1',
+      loginCandidateEmails: loginOrder,
+      identities: [],
+      links: [],
+      verification: 'VERIFIED',
+    });
+    assert.equal(r.state, 'NOT_FOUND');
+    assert.equal(r.code, 'NO_AUTH_IDENTITY');
+    assert.equal(r.verification, 'VERIFIED');
+    assert.equal(r.canActivateInitial, true);
+    assert.equal(r.canResetPassword, false);
+  });
+
+  await test('M-2: NOT_FOUND sin verificación queda bloqueado', () => {
+    const r = resolveAccountAuthAccess({
+      cuentaUid: 'user-garcia-1',
+      loginCandidateEmails: loginOrder,
+      identities: [],
+      links: [],
+    });
+    assert.equal(r.state, 'NOT_FOUND');
+    assert.equal(r.code, 'AUTH_IDENTITY_UNVERIFIED');
+    assert.equal(r.verification, 'UNVERIFIED');
+    assert.equal(r.canActivateInitial, false);
+    assert.equal(r.canResetPassword, false);
+  });
+
+  await test('M-2: identidad existente sin vínculo local no permite crear otra', () => {
+    const r = resolveAccountAuthAccess({
+      cuentaUid: 'user-garcia-1',
+      loginCandidateEmails: loginOrder,
+      identities: [
+        {
+          uid: 'fb-ajena-1',
+          email: 'otra.identidad@externa.invalid',
+          disabled: false,
+          providerIds: ['password'],
+        },
+      ],
+      links: [],
+      verification: 'VERIFIED',
+    });
+    assert.equal(r.state, 'CONFLICT');
+    assert.equal(r.code, 'UNLINKED_AUTH_IDENTITY');
+    assert.equal(r.canActivateInitial, false);
+    assert.equal(r.canResetPassword, false);
+  });
+
+  await test('M-2: vínculo Google verificado conserva recuperación y permite crear acceso ordinario', () => {
+    const r = resolveAccountAuthAccess({
+      cuentaUid: 'user-garcia-1',
+      loginCandidateEmails: loginOrder,
+      identities: [
+        {
+          uid: 'fb-google-1',
+          email: 'recuperacion@gmail.com',
+          disabled: false,
+          providerIds: ['google.com'],
+        },
+      ],
+      links: [
+        sharedLink({
+          firebaseUid: 'fb-google-1',
+          authMethod: 'GOOGLE_RECOVERY',
+          technicalEmail: 'recuperacion@gmail.com',
+        }),
+      ],
+      verification: 'VERIFIED',
+    });
+    assert.equal(r.state, 'PENDING_ACTIVATION');
     assert.equal(r.code, 'NO_PASSWORD_IDENTITY');
+    assert.equal(r.canActivateInitial, true);
+    assert.equal(r.canResetPassword, false);
   });
 
   await test('Vínculo PASSWORD_LOCAL con identidad real verificada => ACTIVATED y reset', () => {

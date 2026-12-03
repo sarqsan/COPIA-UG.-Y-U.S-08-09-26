@@ -128,6 +128,14 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
   const [activatingSingle, setActivatingSingle] = useState(false);
   const [activationError, setActivationError] = useState<string | null>(null);
   const [activationCollisionGuidance, setActivationCollisionGuidance] = useState<string | null>(null);
+  // Token OAuth2 del propietario: sólo memoria; se borra tras cada intento,
+  // al cancelar, al cerrar el modal y al completar la activación.
+  const [activationOwnerToken, setActivationOwnerToken] = useState('');
+  const [showActivationOwnerToken, setShowActivationOwnerToken] = useState(false);
+  const clearActivationOwnerToken = () => {
+    setActivationOwnerToken('');
+    setShowActivationOwnerToken(false);
+  };
 
   // Modal efímero de entrega controlada de contraseñas temporales (solo memoria)
   const [deliveryModalOpen, setDeliveryModalOpen] = useState(false);
@@ -170,6 +178,12 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
   const [initialMode, setInitialMode] = useState<'GENERATE' | 'MANUAL'>('GENERATE');
   const [initialManualPassword, setInitialManualPassword] = useState('');
   const [initialConfirmPassword, setInitialConfirmPassword] = useState('');
+  const [initialOwnerToken, setInitialOwnerToken] = useState('');
+  const [showInitialOwnerToken, setShowInitialOwnerToken] = useState(false);
+  const clearInitialOwnerToken = () => {
+    setInitialOwnerToken('');
+    setShowInitialOwnerToken(false);
+  };
 
   const loadAuthStatus = useCallback(async (options?: { force?: boolean }) => {
     // La caché de UI evita releer las tres colecciones al cambiar de pestaña.
@@ -409,6 +423,7 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
     setExistingPasswordForLink('');
     setActivationError(null);
     setActivationCollisionGuidance(null);
+    clearActivationOwnerToken();
   };
 
   const handleOpenActivationModal = (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => {
@@ -420,6 +435,7 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
     setExistingPasswordForLink('');
     setActivationError(null);
     setActivationCollisionGuidance(null);
+    clearActivationOwnerToken();
   };
 
   const handleSubmitSingleActivation = async (e: React.FormEvent) => {
@@ -468,6 +484,7 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
 
     setActivatingSingle(true);
     try {
+      const ownerToken = activationOwnerToken.trim();
       const res = await activarAccesoCuentaAdmin({
         cuentaUid: cuenta.uid,
         mode: activationMode,
@@ -481,9 +498,20 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
           (activationMode === 'LINK_EXISTING_WITH_KNOWN_PASSWORD' && manualPassword.trim())
             ? manualPassword
             : undefined,
+        ...(ownerToken ? { ownerOauthToken: ownerToken } : {}),
       });
+      // El token se usa una sola vez: se borra de inmediato, tanto si hay
+      // éxito como si la consulta/activación falla.
+      clearActivationOwnerToken();
 
       if (!res.success) {
+        if (
+          res.code === 'AUTH_STATE_UNVERIFIED' ||
+          res.code === 'AUTH_STATE_UNAVAILABLE' ||
+          res.code === 'AUTH_LOOKUP_FAILED'
+        ) {
+          setShowActivationOwnerToken(true);
+        }
         if (res.code === 'EMAIL_EXISTS') {
           setActivationCollisionGuidance(
             res.guidance ||
@@ -503,6 +531,7 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
       setConfirmManualPassword('');
       setExistingPasswordForLink('');
       setActivationCollisionGuidance(null);
+      clearActivationOwnerToken();
 
       if (res.temporaryPassword) {
         setEphemeralCredentials([
@@ -748,6 +777,7 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
     setInitialMode('GENERATE');
     setInitialManualPassword('');
     setInitialConfirmPassword('');
+    clearInitialOwnerToken();
   };
 
   const handleOpenInitialActivationModal = (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => {
@@ -757,6 +787,7 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
     setInitialMode('GENERATE');
     setInitialManualPassword('');
     setInitialConfirmPassword('');
+    clearInitialOwnerToken();
   };
 
   const handleSubmitInitialActivation = async (e: React.FormEvent) => {
@@ -784,14 +815,25 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
     setActivatingInitial(true);
     setInitialError(null);
     try {
+      const ownerToken = initialOwnerToken.trim();
       const res = await activacionInicialCuentaAdmin({
         cuentaUid: cuenta.uid,
         confirm: true,
         mode: initialMode,
         temporaryPassword: initialMode === 'MANUAL' ? initialManualPassword : undefined,
+        ...(ownerToken ? { ownerOauthToken: ownerToken } : {}),
       });
+      // Uso único en memoria: se borra también en el camino de error.
+      clearInitialOwnerToken();
 
       if (!res.success) {
+        if (
+          res.code === 'AUTH_STATE_UNVERIFIED' ||
+          res.code === 'AUTH_STATE_UNAVAILABLE' ||
+          res.code === 'AUTH_LOOKUP_FAILED'
+        ) {
+          setShowInitialOwnerToken(true);
+        }
         setInitialError(res.error || 'No se pudo completar la activación inicial.');
         return;
       }
@@ -1236,6 +1278,7 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
             setExistingPasswordForLink('');
             setActivationError(null);
             setActivationCollisionGuidance(null);
+            clearActivationOwnerToken();
           }}
           title={`Activar Acceso: ${activationTarget.authStatus?.username || activationTarget.cuenta.username || activationTarget.cuenta.uid}`}
           subtitle="Conserva intactos el documento histórico /cuentas/{uid}, personaId y cualquier respaldo Google."
@@ -1428,10 +1471,53 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
               </div>
             )}
 
+            <div className="rounded-xl border border-indigo-200 dark:border-indigo-900 overflow-hidden">
+              <button
+                id="btn-toggle-owner-token-activar"
+                type="button"
+                onClick={() => setShowActivationOwnerToken((v) => !v)}
+                className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left text-[11px] font-bold text-indigo-800 dark:text-indigo-300 bg-indigo-50/60 dark:bg-indigo-950/30 hover:bg-indigo-100/60 transition cursor-pointer"
+              >
+                <span>
+                  Verificación con token OAuth2 del propietario (opcional; recomendado si no hay
+                  Admin SDK)
+                </span>
+                <span aria-hidden="true">{showActivationOwnerToken ? '▲' : '▼'}</span>
+              </button>
+              {showActivationOwnerToken && (
+                <div className="p-3 space-y-2 bg-white dark:bg-slate-900">
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                    Si el servidor no puede verificar Firebase Authentication, el{' '}
+                    <strong>propietario</strong> puede pegar su token OAuth2 de corta duración
+                    (scope <span className="font-mono">cloud-platform</span>, cuenta con permiso{' '}
+                    <span className="font-mono">firebaseauth.users.get</span>). Se usa una sola vez
+                    en memoria, no se guarda ni registra y se borra al terminar, cancelar o cerrar.
+                  </p>
+                  <input
+                    id="input-owner-token-activar"
+                    type="password"
+                    autoComplete="off"
+                    value={activationOwnerToken}
+                    onChange={(e) => setActivationOwnerToken(e.target.value)}
+                    placeholder="Token OAuth2 de propietario (access_token, ~1 hora de validez)"
+                    className="w-full rounded-xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50/40 dark:bg-slate-800 px-3 py-2 text-xs font-mono text-slate-900 dark:text-white"
+                  />
+                  <p className="text-[10px] text-slate-500">
+                    Si está vacío, se usará la verificación configurada en el servidor. Un token
+                    rechazado, sin permisos o una consulta fallida detiene la activación antes de
+                    modificar credenciales.
+                  </p>
+                </div>
+              )}
+            </div>
+
             <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
               <button
                 type="button"
-                onClick={() => setActivationTarget(null)}
+                onClick={() => {
+                  setActivationTarget(null);
+                  clearActivationOwnerToken();
+                }}
                 disabled={activatingSingle}
                 className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
               >
@@ -2096,6 +2182,40 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
                   : ' La contraseña inicial será la contraseña temporal manual que acabo de definir; no se mostrará de nuevo fuera de la entrega controlada.'}
               </span>
             </label>
+
+            <div className="rounded-xl border border-indigo-200 dark:border-indigo-900 overflow-hidden">
+              <button
+                id="btn-toggle-owner-token-activacion-inicial"
+                type="button"
+                onClick={() => setShowInitialOwnerToken((v) => !v)}
+                className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left text-[11px] font-bold text-indigo-800 dark:text-indigo-300 bg-indigo-50/60 dark:bg-indigo-950/30 hover:bg-indigo-100/60 transition cursor-pointer"
+              >
+                <span>
+                  Verificación con token OAuth2 del propietario (opcional; recomendado si no hay
+                  Admin SDK)
+                </span>
+                <span aria-hidden="true">{showInitialOwnerToken ? '▲' : '▼'}</span>
+              </button>
+              {showInitialOwnerToken && (
+                <div className="p-3 space-y-2 bg-white dark:bg-slate-900">
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                    El <strong>propietario</strong> puede pegar su token OAuth2 de corta duración
+                    (scope <span className="font-mono">cloud-platform</span>, cuenta con permiso{' '}
+                    <span className="font-mono">firebaseauth.users.get</span>). Se usa una sola vez
+                    en memoria, no se guarda ni registra y se borra al terminar, cancelar o cerrar.
+                  </p>
+                  <input
+                    id="input-owner-token-activacion-inicial"
+                    type="password"
+                    autoComplete="off"
+                    value={initialOwnerToken}
+                    onChange={(e) => setInitialOwnerToken(e.target.value)}
+                    placeholder="Token OAuth2 de propietario (access_token, ~1 hora de validez)"
+                    className="w-full rounded-xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50/40 dark:bg-slate-800 px-3 py-2 text-xs font-mono text-slate-900 dark:text-white"
+                  />
+                </div>
+              )}
+            </div>
 
             <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
               <button

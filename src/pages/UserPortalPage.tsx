@@ -92,6 +92,12 @@ import {
   extractDailyAssignedPersonnelUS,
   getCuadranteDisplayAlias,
 } from '../utils/cuadranteDisplayHelper';
+import {
+  evaluarCoberturaCandidatos,
+  MAX_CUADRANTES_COBERTURA_PERMUTA,
+  planificarCoberturaCandidatosPermuta,
+  ResultadoCoberturaCandidatos,
+} from '../services/permutaCoverage';
 
 export const UserPortalPage: React.FC = () => {
   const {
@@ -151,8 +157,11 @@ export const UserPortalPage: React.FC = () => {
   const [solicitudesAusenciaUS, setSolicitudesAusenciaUS] = useState<SolicitudAusenciaUS[]>([]);
   const [dataLoadNotice, setDataLoadNotice] = useState<string | null>(null);
   const [retryingData, setRetryingData] = useState(false);
+  const [coverageNotice, setCoverageNotice] = useState<ResultadoCoberturaCandidatos | null>(null);
+  const [coverageLoading, setCoverageLoading] = useState(false);
   const serviciosEnCargaRef = React.useRef<Set<string>>(new Set());
   const incidenciasCargadasRef = React.useRef<IncidenciaAusencia[]>([]);
+  const coberturaSolicitadaRef = React.useRef<Set<string>>(new Set());
   const [isNotificacionesOpen, setIsNotificacionesOpen] = useState(false);
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
   const [isPerfilAliasModalOpen, setIsPerfilAliasModalOpen] = useState(false);
@@ -191,12 +200,12 @@ export const UserPortalPage: React.FC = () => {
     serviciosEnCargaRef.current.add(c.id);
     try {
       const srvsRaw = await getServiciosByCuadranteId(c.id);
-    const srvs = normalizarServiciosCuadrante(c, srvsRaw);
-    setServiciosPorCuadrante((prev) => ({ ...prev, [c.id]: srvs }));
-    setServicios((prev) => {
-      const otros = prev.filter((s) => (s as any).cuadranteId !== c.id);
-      return [...otros, ...srvs].sort((a, b) => a.fecha.localeCompare(b.fecha));
-    });
+      const srvs = normalizarServiciosCuadrante(c, srvsRaw);
+      setServiciosPorCuadrante((prev) => ({ ...prev, [c.id]: srvs }));
+      setServicios((prev) => {
+        const otros = prev.filter((s) => (s as any).cuadranteId !== c.id);
+        return [...otros, ...srvs].sort((a, b) => a.fecha.localeCompare(b.fecha));
+      });
       setIncidencias((prev) => {
         const otras = prev.filter((i) => i.cuadranteId !== c.id);
         const incs = incidenciasCargadas.filter((i) => i.cuadranteId === c.id);
@@ -207,6 +216,96 @@ export const UserPortalPage: React.FC = () => {
     }
   };
 
+  /**
+   * Cobertura bajo demanda para evaluar candidatos de permuta.
+   *
+   * El modal no debe afirmar «no hay compañeros» sólo porque los cuadrantes
+   * necesarios no estén cargados. Se consultan únicamente los cuadrantes
+   * confirmados que aún pueden aportar fechas futuras, con deduplicación y un
+   * límite estricto por apertura. No hay sondeo periódico ni descarga masiva.
+   */
+  const asegurarCoberturaCandidatos = async (): Promise<void> => {
+    const plan = planificarCoberturaCandidatosPermuta({
+      cuadrantes: cuadrantesConfirmados,
+      serviciosPorCuadrante,
+      hoyStr,
+    });
+    const estados = Object.fromEntries(
+      plan.requeridos.map((id) => [id, getServiciosLoadState(id)])
+    );
+    if (plan.completo) {
+      setCoverageNotice(evaluarCoberturaCandidatos({ requeridos: plan.requeridos, estados }));
+      return;
+    }
+
+    const pendientes = plan.faltantes.filter(
+      (id) => !coberturaSolicitadaRef.current.has(id)
+    );
+    const limiteExcedido = plan.faltantes.length > MAX_CUADRANTES_COBERTURA_PERMUTA;
+    const cupoAgotado =
+      coberturaSolicitadaRef.current.size >= MAX_CUADRANTES_COBERTURA_PERMUTA;
+    if (pendientes.length === 0 || cupoAgotado) {
+      const resultado = evaluarCoberturaCandidatos({
+        requeridos: plan.requeridos,
+        estados,
+        cargando: coverageLoading && !cupoAgotado,
+      });
+      setCoverageNotice(
+        limiteExcedido || cupoAgotado
+          ? {
+              fiable: false,
+              estado: 'error',
+              message:
+                'Hay más cuadrantes futuros de los que se pueden comprobar de forma segura en una sola apertura. Reintenta o consulta el cuadrante correspondiente antes de solicitar una permuta.',
+            }
+          : resultado
+      );
+      return;
+    }
+
+    const lote = pendientes.slice(
+      0,
+      MAX_CUADRANTES_COBERTURA_PERMUTA - coberturaSolicitadaRef.current.size
+    );
+    lote.forEach((id) => coberturaSolicitadaRef.current.add(id));
+    setCoverageLoading(true);
+    try {
+      const porId = new Map(cuadrantesConfirmados.map((c) => [c.id, c]));
+      for (const id of lote) {
+        const cuadrante = porId.get(id);
+        if (!cuadrante) continue;
+        await cargarServiciosCuadrante(cuadrante, incidenciasCargadasRef.current);
+      }
+
+      const estadosFinales = Object.fromEntries(
+        plan.requeridos.map((id) => [id, getServiciosLoadState(id)])
+      );
+      const resultado = evaluarCoberturaCandidatos({
+        requeridos: plan.requeridos,
+        estados: estadosFinales,
+      });
+      if (limiteExcedido || pendientes.length > lote.length) {
+        setCoverageNotice({
+          fiable: false,
+          estado: 'error',
+          message:
+            'Hay más cuadrantes futuros de los que se pueden comprobar de forma segura en una sola apertura. Reintenta o consulta el cuadrante correspondiente antes de solicitar una permuta.',
+        });
+      } else {
+        setCoverageNotice(resultado);
+      }
+    } catch {
+      setCoverageNotice({
+        fiable: false,
+        estado: 'error',
+        message:
+          'No se han podido cargar los servicios necesarios para comprobar candidatos. Reintenta antes de continuar.',
+      });
+    } finally {
+      setCoverageLoading(false);
+    }
+  };
+
   // Cargar datos (Soporte Dual Cuadrante: En Vigor + Siguiente)
   const cargarDatos = async () => {
     try {
@@ -214,6 +313,8 @@ export const UserPortalPage: React.FC = () => {
       // reflejarse también en los demás cuadrantes al volver a seleccionarlos.
       setServiciosPorCuadrante({});
       setServicios([]);
+      coberturaSolicitadaRef.current = new Set();
+      setCoverageNotice(null);
       const cuadrantes = await getCuadrantes({ tipoServicio: userTipoServicio });
       const confirmados = cuadrantes
         .filter((c) => c.estado === 'CONFIRMADO' || c.estado === 'SIMULACION')
@@ -355,10 +456,34 @@ export const UserPortalPage: React.FC = () => {
     try {
       await refreshPersonas();
       await cargarDatos();
+      if (isCambioModalOpen) await asegurarCoberturaCandidatos();
     } finally {
       setRetryingData(false);
     }
   };
+
+  /** Abre el modal de permuta/cambio y comprueba la cobertura necesaria. */
+  const abrirSolicitudCambio = (preselected?: {
+    servicioId?: string;
+    slotTipo?: SlotServicioTipo;
+  }) => {
+    if (preselected) {
+      setPreselectedServicioId(preselected.servicioId);
+      setPreselectedSlotTipo(preselected.slotTipo);
+    }
+    setIsCambioModalOpen(true);
+    void asegurarCoberturaCandidatos();
+  };
+
+  // Reevalúa la cobertura cuando llegan los cuadrantes o sus servicios. Así,
+  // si el modal se abrió durante la carga inicial, no se queda con un falso
+  // «no hay compañeros» ni con una conclusión parcial.
+  useEffect(() => {
+    if (!isCambioModalOpen) return;
+    void asegurarCoberturaCandidatos();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isCambioModalOpen, cuadrantesConfirmados, serviciosPorCuadrante]);
+
 
   useEffect(() => {
     cargarDatos();
@@ -1295,7 +1420,7 @@ export const UserPortalPage: React.FC = () => {
             disabled={isImpersonating}
             onClick={() => {
               if (blockIfReadOnlyImpersonation('solicitar permuta')) return;
-              setIsCambioModalOpen(true);
+              abrirSolicitudCambio();
             }}
             className="flex flex-col items-center justify-center p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed dark:bg-slate-900 dark:border-slate-800 transition text-center gap-1.5 cursor-pointer"
           >
@@ -1647,9 +1772,10 @@ export const UserPortalPage: React.FC = () => {
                         {item.servicio.fecha >= hoyStr && (
                           <button
                             onClick={() => {
-                              setPreselectedServicioId(item.servicio.id);
-                              setPreselectedSlotTipo(item.slotTipo);
-                              setIsCambioModalOpen(true);
+                              abrirSolicitudCambio({
+                                servicioId: item.servicio.id,
+                                slotTipo: item.slotTipo,
+                              });
                             }}
                             className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl shadow-xs transition flex items-center gap-1 cursor-pointer"
                           >
@@ -1713,11 +1839,13 @@ export const UserPortalPage: React.FC = () => {
                         {srv.fecha >= hoyStr && (
                           <button
                             onClick={() => {
-                              setPreselectedServicioId(srv.id);
-                              setPreselectedSlotTipo(
-                                currentPersona?.empleo === 'ROL 1' ? 'imaginaria_rol1' : 'imaginaria_rol2'
-                              );
-                              setIsCambioModalOpen(true);
+                              abrirSolicitudCambio({
+                                servicioId: srv.id,
+                                slotTipo:
+                                  currentPersona?.empleo === 'ROL 1'
+                                    ? 'imaginaria_rol1'
+                                    : 'imaginaria_rol2',
+                              });
                             }}
                             className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl shadow-xs transition flex items-center gap-1 cursor-pointer"
                           >
@@ -2569,6 +2697,13 @@ export const UserPortalPage: React.FC = () => {
             personas={personas}
             servicios={servicios}
             dataLoadNotice={dataLoadNotice || (personasLoad.status === 'error' || personasLoad.status === 'cached' ? personasLoad.message : null)}
+            candidateCoverageNotice={
+              coverageLoading
+                ? 'Comprobando la disponibilidad de compañeros en los cuadrantes necesarios…'
+                : coverageNotice && !coverageNotice.fiable
+                ? coverageNotice.message
+                : null
+            }
             onRetryData={reintentarCargaDatos}
             preselectedServicioId={preselectedServicioId}
             preselectedSlotTipo={preselectedSlotTipo}
