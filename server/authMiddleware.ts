@@ -702,3 +702,60 @@ export function rejectIfImpersonating(
   }
   return next();
 }
+
+/**
+ * Restringe una operación administrativa sensible a una lista explícita de
+ * cuentas ADMIN (`AUTH_DIAGNOSTIC_ADMIN_UIDS`, separada por comas).
+ *
+ * Es deliberadamente fail-closed: sin lista configurada, o si el UID de la
+ * sesión no figura en ella, la operación no se ejecuta. Esto evita que
+ * cualquier ADMIN futuro o no previsto use credenciales OAuth privilegiadas.
+ */
+export function parseExplicitAdminUidAllowlist(rawValue: string | undefined): Set<string> {
+  const out = new Set<string>();
+  for (const raw of String(rawValue || '').split(',')) {
+    const uid = raw.trim();
+    if (!uid || uid.length > 128 || /[\s,]/.test(uid)) continue;
+    out.add(uid);
+  }
+  return out;
+}
+
+export function createRequireExplicitAdminUidMiddleware(params: {
+  allowedUids: ReadonlySet<string>;
+  event: string;
+  purpose: string;
+  persistAudit?: (entry: SecurityAuditEntry) => Promise<void>;
+}) {
+  return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    if (!req.authUser) {
+      return res.status(401).json({ success: false, error: 'Autenticación requerida.' });
+    }
+    if (params.allowedUids.size === 0) {
+      return res.status(503).json({
+        success: false,
+        code: 'ADMIN_ALLOWLIST_NOT_CONFIGURED',
+        error: `La ${params.purpose} está deshabilitada hasta configurar los administradores autorizados en el servidor.`,
+      });
+    }
+    if (!params.allowedUids.has(req.authUser.uid)) {
+      recordSecurityAudit(
+        req,
+        {
+          event: params.event,
+          actorUid: req.authUser.uid,
+          actorRol: req.authUser.rol,
+          outcome: 'DENIED',
+          detail: `Intento de ${params.purpose} por un administrador no incluido en la lista explícita del servidor.`,
+        },
+        params.persistAudit
+      );
+      return res.status(403).json({
+        success: false,
+        code: 'ADMIN_NOT_EXPLICITLY_AUTHORIZED',
+        error: `Esta cuenta de administrador no está autorizada para ${params.purpose}.`,
+      });
+    }
+    return next();
+  };
+}

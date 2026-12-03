@@ -18,6 +18,64 @@ import {
   ShieldCheck,
   Ban,
 } from 'lucide-react';
+import { disambiguateVisibleLabels, maskDisplayName } from '../../utils/nameMask';
+
+/** Etiqueta compartida para filas de cuenta: alias aprobado o nombre enmascarado. */
+function resolveCuentaVisibleLabel(params: {
+  cuenta: Cuenta;
+  persona?: { nombre?: string | null; alias?: string | null } | null;
+  personaNombre?: string | null;
+}): string {
+  const approvedAlias =
+    (typeof params.persona?.alias === 'string' && params.persona.alias.trim()) ||
+    (typeof params.cuenta.alias === 'string' && params.cuenta.alias.trim()) ||
+    '';
+  if (approvedAlias) return approvedAlias;
+  const sourceName =
+    (typeof params.persona?.nombre === 'string' && params.persona.nombre.trim()) ||
+    (typeof params.personaNombre === 'string' && params.personaNombre.trim()) ||
+    (typeof params.cuenta.nombre === 'string' ? params.cuenta.nombre.trim() : '');
+  if (!sourceName) return '—';
+  return maskDisplayName(sourceName);
+}
+
+/** Desambigua etiquetas repetidas preservando identificador; compartido escritorio/móvil. */
+function buildCuentaVisibleLabels(params: {
+  cuentas: Cuenta[];
+  getPersona: (cuenta: Cuenta) => { nombre?: string | null; alias?: string | null } | null;
+  getPersonaNombre: (cuenta: Cuenta) => string;
+}): Map<string, string> {
+  const labels = disambiguateVisibleLabels({
+    items: params.cuentas,
+    getLabel: (cuenta) =>
+      resolveCuentaVisibleLabel({
+        cuenta,
+        persona: params.getPersona(cuenta),
+        personaNombre: params.getPersonaNombre(cuenta),
+      }),
+    getId: (cuenta) => cuenta.uid,
+  });
+  const map = new Map<string, string>();
+  params.cuentas.forEach((cuenta, index) => map.set(cuenta.uid, labels[index]));
+  return map;
+}
+
+function canResetPasswordAction(cuenta: Cuenta, authStatus?: CuentaAuthStatusItem): boolean {
+  if (!cuenta.activo) return false;
+  if (authStatus?.authAccessCanResetPassword !== undefined) {
+    return authStatus.authAccessCanResetPassword === true;
+  }
+  if (!authStatus) return false;
+  return authStatus.passwordAuthStatus === 'ACTIVE';
+}
+
+function canActivateOrAssignAction(cuenta: Cuenta, authStatus?: CuentaAuthStatusItem): boolean {
+  if (!cuenta.activo || !Boolean(authStatus)) return false;
+  if (authStatus.authAccessCanActivateInitial !== undefined) {
+    return authStatus.authAccessCanActivateInitial === true;
+  }
+  return authStatus.passwordAuthStatus !== 'ACTIVE';
+}
 
 interface CuentaTableProps {
   cuentas: Cuenta[];
@@ -33,6 +91,7 @@ interface CuentaTableProps {
   onAssignPassword?: (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => void;
   onResetPassword?: (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => void;
   onInitialActivation?: (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => void;
+  onDiagnosticoAuth?: (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => void;
   onToggleSuspension?: (cuenta: Cuenta, authStatus?: CuentaAuthStatusItem) => void;
 }
 
@@ -49,6 +108,7 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
   onAssignPassword,
   onResetPassword,
   onInitialActivation,
+  onDiagnosticoAuth,
   onToggleSuspension,
 }) => {
   const getPersonaNombre = (personaId: string | null) => {
@@ -56,6 +116,19 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
     const p = personas.find((x) => x.id === personaId);
     return p ? `${getApellidoUG(p)} (${getRolUG(p.empleo)})` : 'Persona no encontrada';
   };
+
+  const visibleLabelsByUid = React.useMemo(
+    () =>
+      buildCuentaVisibleLabels({
+        cuentas,
+        getPersona: (cuenta) =>
+          cuenta.personaId ? personas.find((x) => x.id === cuenta.personaId) || null : null,
+        getPersonaNombre: (cuenta) => getPersonaNombre(cuenta.personaId) || '',
+      }),
+    // getPersonaNombre depende sólo de personas; recalcúlese también con cuentas.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [cuentas, personas]
+  );
 
   const renderSuspensionBadge = (cuenta: Cuenta) =>
     cuenta.accesoSuspendido === true ? (
@@ -146,7 +219,7 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
         {authStatus.passwordAuthStatus === 'LEGACY_UNVERIFIED' && (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-yellow-100 text-yellow-800 dark:bg-yellow-950/60 dark:text-yellow-300">
             <AlertTriangle className="w-3 h-3" />
-            Vínculo previo sin clasificar
+            Vínculo previo sin verificar
           </span>
         )}
         {authStatus.hasGoogleRecoveryLink && (
@@ -193,11 +266,13 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
               const pVinculada = cuenta.personaId
                 ? personas.find((x) => x.id === cuenta.personaId)
                 : null;
-              const displayName = pVinculada
-                ? getApellidoUG(pVinculada)
-                : cuenta.nombre.startsWith('Administrador')
-                  ? cuenta.nombre
-                  : getApellidoUG(cuenta.nombre);
+              const displayName =
+                visibleLabelsByUid.get(cuenta.uid) ||
+                (pVinculada
+                  ? getApellidoUG(pVinculada)
+                  : cuenta.nombre.startsWith('Administrador')
+                    ? cuenta.nombre
+                    : getApellidoUG(cuenta.nombre));
 
               const authStatus = authStatusByUid[cuenta.uid];
               const userHandle = authStatus?.username || cuenta.username || cuenta.uid;
@@ -209,10 +284,8 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
               const isSelected = Boolean(selectedForBatch?.has(cuenta.uid));
               // Sin estado conocido no se ofrecen acciones de activación: la
               // cuenta podría estar activa y duplicar credenciales o vínculos.
-              const needsActivation =
-                cuenta.activo &&
-                Boolean(authStatus) &&
-                authStatus!.passwordAuthStatus !== 'ACTIVE';
+              const needsActivation = canActivateOrAssignAction(cuenta, authStatus);
+              const canResetPassword = canResetPasswordAction(cuenta, authStatus);
 
               return (
                 <tr
@@ -322,7 +395,19 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
                         </button>
                       )}
 
-                      {onResetPassword && cuenta.activo && (!authStatus || authStatus.passwordAuthStatus === 'ACTIVE' || (authStatus.linksCount ?? 0) > 0) && (
+                      {onDiagnosticoAuth && (
+                        <button
+                          type="button"
+                          onClick={() => onDiagnosticoAuth(cuenta, authStatus)}
+                          title="Verificar contra Firebase Authentication con token OAuth2 del propietario (solo lectura)"
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 transition cursor-pointer"
+                        >
+                          <ShieldCheck className="h-3 w-3" />
+                          <span>Verificar Auth</span>
+                        </button>
+                      )}
+
+                      {onResetPassword && canResetPassword && (
                         <button
                           id={`btn-restablecer-password-${cuenta.uid}`}
                           type="button"
@@ -408,17 +493,17 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
           const pVinculada = cuenta.personaId
             ? personas.find((x) => x.id === cuenta.personaId)
             : null;
-          const displayName = pVinculada
-            ? getApellidoUG(pVinculada)
-            : cuenta.nombre.startsWith('Administrador')
-              ? cuenta.nombre
-              : getApellidoUG(cuenta.nombre);
+          const displayName =
+            visibleLabelsByUid.get(cuenta.uid) ||
+            (pVinculada
+              ? getApellidoUG(pVinculada)
+              : cuenta.nombre.startsWith('Administrador')
+                ? cuenta.nombre
+                : getApellidoUG(cuenta.nombre));
           const authStatus = authStatusByUid[cuenta.uid];
           const userHandle = authStatus?.username || cuenta.username || cuenta.uid;
-          const needsActivation =
-            cuenta.activo &&
-            Boolean(authStatus) &&
-            authStatus!.passwordAuthStatus !== 'ACTIVE';
+          const needsActivation = canActivateOrAssignAction(cuenta, authStatus);
+          const canResetPassword = canResetPasswordAction(cuenta, authStatus);
 
           return (
             <div
@@ -477,7 +562,18 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
                     </button>
                   )}
 
-                  {onResetPassword && cuenta.activo && (!authStatus || authStatus.passwordAuthStatus === 'ACTIVE' || (authStatus.linksCount ?? 0) > 0) && (
+                  {onDiagnosticoAuth && (
+                    <button
+                      type="button"
+                      onClick={() => onDiagnosticoAuth(cuenta, authStatus)}
+                      className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-semibold text-slate-700 flex items-center gap-1 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                    >
+                      <ShieldCheck className="w-3 h-3" />
+                      <span>Verificar Auth</span>
+                    </button>
+                  )}
+
+                  {onResetPassword && canResetPassword && (
                     <button
                       type="button"
                       onClick={() => onResetPassword(cuenta, authStatus)}

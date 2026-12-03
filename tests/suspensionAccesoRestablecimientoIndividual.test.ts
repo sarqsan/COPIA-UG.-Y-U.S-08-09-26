@@ -26,6 +26,7 @@ import { decodeFirestoreFields, encodeFirestoreFields } from '../server/firestor
 // El test fija las mismas variables para que apunten al proyecto sintético.
 process.env.FIREBASE_PROJECT_ID = 'suspension-acceso-test';
 process.env.FIRESTORE_DATABASE_ID = '(default)';
+process.env.AUTH_DIAGNOSTIC_ADMIN_UIDS = 'admin-1-uid';
 
 const PROJECT_ID = 'suspension-acceso-test';
 const DATABASE_ID = '(default)';
@@ -178,6 +179,7 @@ class MockIdentityToolkitAdmin {
   readonly users = new Map<string, { localId: string; email: string; displayName?: string; disabled?: boolean; passwordHash?: string; salt?: string; rounds?: number }>();
   batchCreateCalls = 0;
   batchGetCalls = 0;
+  lookupCalls = 0;
 
   seedPassword(localId: string, email: string, password: string, displayName?: string) {
     const salt = crypto.randomBytes(16);
@@ -228,7 +230,40 @@ class MockIdentityToolkitAdmin {
         }
         if (method === 'GET' && url.includes('accounts:batchGet')) {
           this.batchGetCalls += 1;
-          return okJson({ users: [...this.users.values()].map(({ passwordHash, salt, rounds, ...u }) => u) });
+          return okJson({
+            users: [...this.users.values()].map(({ passwordHash, salt, rounds, ...u }) => ({
+              ...u,
+              // Identity Toolkit real expone providerUserInfo; un doble que lo
+              // omita convierte una identidad de contraseña en desconocida.
+              providerUserInfo: passwordHash
+                ? [{ providerId: 'password' }]
+                : [{ providerId: 'google.com' }],
+            })),
+          });
+        }
+        if (method === 'POST' && url.includes('accounts:lookup')) {
+          this.lookupCalls += 1;
+          const emails = new Set(
+            (Array.isArray(body?.email) ? body.email : [body?.email])
+              .map((e: unknown) => String(e || '').trim().toLowerCase())
+              .filter(Boolean)
+          );
+          const localIds = new Set(
+            (Array.isArray(body?.localId) ? body.localId : [body?.localId])
+              .map((u: unknown) => String(u || '').trim())
+              .filter(Boolean)
+          );
+          const matched = [...this.users.values()].filter(
+            (u) => emails.has(u.email.toLowerCase()) || localIds.has(u.localId)
+          );
+          return okJson({
+            users: matched.map(({ passwordHash, salt, rounds, ...u }) => ({
+              ...u,
+              providerUserInfo: passwordHash
+                ? [{ providerId: 'password' }]
+                : [{ providerId: 'google.com' }],
+            })),
+          });
         }
         if (method === 'POST' && url.includes('accounts:batchCreate')) {
           this.batchCreateCalls += 1;
@@ -312,6 +347,9 @@ async function run() {
   cuenta('admin-1-uid', 'admin1', 'ADMIN', true);
   aceptDp('admin-1-uid');
   mockAuth.seedPassword('admin-1-uid', 'admin1@grupo.local', 'Admin1#Anterior2026!');
+  cuenta('admin-2-uid', 'admin2', 'ADMIN', true);
+  aceptDp('admin-2-uid');
+  mockAuth.seedPassword('admin-2-uid', 'admin2@grupo.local', 'Admin2#Anterior2026!');
 
   persona('pers-garcia-1', 'GARCÍA', 'ROL 1', 'U.G.', 'GUARDIA');
   cuenta('user-garcia-1', 'garciarol1', 'USUARIO', true, 'pers-garcia-1', 'GUARDIA');
@@ -332,6 +370,19 @@ async function run() {
   cuenta('user-ajena-6', 'ajenarol1', 'USUARIO', true, 'pers-ajena-6', 'GUARDIA');
   aceptDp('user-ajena-6');
   mockAuth.seedPassword('otra-identidad-uid-000', 'ajenarol1@grupo.local', 'Ajena#Anterior2026!'); // UID ajeno
+
+  // Cuenta con vínculo histórico de contraseña cuya identidad ya no existe en Auth.
+  persona('pers-stale-7', 'STALE', 'ROL 1', 'U.G.', 'GUARDIA');
+  cuenta('user-stale-7', 'stalerol1', 'USUARIO', true, 'pers-stale-7', 'GUARDIA');
+  aceptDp('user-stale-7');
+  mockFs.docs.set('auth_links/fb-missing-stale', {
+    firebaseUid: 'fb-missing-stale',
+    cuentaUid: 'user-stale-7',
+    personaId: 'pers-stale-7',
+    authMethod: 'PASSWORD_LOCAL',
+    technicalEmail: 'stalerol1@grupo.local',
+    fechaVinculacion: nowIso,
+  });
 
   const store = createZeroIamServerStore({
     projectId: PROJECT_ID,
@@ -580,6 +631,151 @@ async function run() {
       assert.equal(d?.activo, false, 'sigue inactiva');
       assert.equal(d?.accesoSuspendido, true, 'el estado de acceso queda registrado igualmente');
       assert.equal(d?.personaId, antes?.personaId);
+    });
+
+    await test('SU-15: diagnóstico con token propietario verifica identidad real sin escrituras', async () => {
+      const docsBefore = JSON.stringify([...mockFs.docs.entries()]);
+      const callsBefore = mockAuth.lookupCalls;
+      const r = await postJson('/api/admin/cuentas/estado-auth/diagnostico', adminToken, {
+        cuentaUids: ['user-garcia-1'],
+        ownerOauthToken: OWNER_TOKEN,
+      });
+      assert.equal(r.status, 200, JSON.stringify(r.json));
+      assert.equal(r.json.success, true);
+      assert.equal(r.json.verified, true);
+      assert.equal(r.json.source, 'owner-oauth');
+      const item = r.json.cuentas.find((c: any) => c.cuentaUid === 'user-garcia-1');
+      assert.equal(item?.state, 'ACTIVATED');
+      assert.equal(item?.code, 'PASSWORD_IDENTITY_VERIFIED');
+      assert.equal(item?.canResetPassword, true);
+      assert.equal(item?.canActivateInitial, false);
+      assert.deepEqual(item?.matchedIdentity, {
+        uid: 'user-garcia-1',
+        email: 'garciarol1@grupo.local',
+        providerIds: ['password'],
+        disabled: false,
+      });
+      assert.ok(mockAuth.lookupCalls > callsBefore, 'debe usar accounts:lookup');
+      const businessAfter = JSON.stringify(
+        [...mockFs.docs.entries()].filter(([k]) => !k.includes('audit'))
+      );
+      const businessBefore = JSON.stringify(
+        [...JSON.parse(docsBefore)].filter(([k]) => !String(k).includes('audit'))
+      );
+      assert.equal(businessAfter, businessBefore, 'sin cambios de negocio');
+      assert.ok(!JSON.stringify(r.json).includes(OWNER_TOKEN), 'el token no se devuelve');
+      assert.ok(!JSON.stringify(r.json).includes('passwordHash'), 'no se devuelven hashes');
+      assert.deepEqual(r.json.authorization, {
+        actor: 'ADMIN_EXPLICITAMENTE_AUTORIZADO',
+        requiredPermission: 'firebaseauth.users.get',
+        projectId: PROJECT_ID,
+        auditPersisted: true,
+        businessWrites: false,
+        authWrites: false,
+      });
+      // Única escritura permitida: auditoría de seguridad mínima y sin secretos.
+      const collectDiagnosticAudits = () =>
+        [...mockFs.docs.entries()].filter(
+          ([k, value]) =>
+            k.startsWith('auditLogs/') &&
+            JSON.stringify(value).includes('ADMIN_CONSULTA_IDENTIDAD_AUTH')
+        );
+      // persistSecurityAudit es asíncrono y no bloquea la respuesta HTTP.
+      for (let i = 0; i < 40 && collectDiagnosticAudits().length === 0; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      const diagnosticAudits = collectDiagnosticAudits();
+      assert.equal(diagnosticAudits.length, 1, 'un único registro de auditoría');
+      const auditValue: any = diagnosticAudits[0][1];
+      assert.deepEqual(Object.keys(auditValue).sort(), [
+        'accion',
+        'adminNombre',
+        'adminUid',
+        'detalles',
+        'ipOrigen',
+        'timestamp',
+      ]);
+      assert.equal(auditValue.adminUid, 'admin-1-uid');
+      assert.equal(auditValue.accion, 'ADMIN_CONSULTA_IDENTIDAD_AUTH');
+      const auditSerialized = JSON.stringify(auditValue);
+      assert.ok(!auditSerialized.includes(OWNER_TOKEN), 'auditoría sin token OAuth');
+      assert.ok(!/password|hash|Bearer/i.test(auditSerialized), 'auditoría sin secretos');
+      assert.ok(!auditSerialized.includes('user-garcia-1'), 'sin UID de la cuenta inspeccionada');
+      assert.ok(!auditSerialized.includes('garciarol1@grupo.local'), 'sin identificadores personales');
+    });
+
+    await test('SU-16: diagnóstico sin token o inválido falla cerrado y sin lecturas de negocio', async () => {
+      const businessDocsSnapshot = () =>
+        JSON.stringify(
+          [...mockFs.docs.entries()].filter(
+            ([k]) => !k.startsWith('auditLogs/') && !k.includes('audit')
+          )
+        );
+      const docsBefore = businessDocsSnapshot();
+      const callsBefore = mockAuth.lookupCalls;
+      const missing = await postJson('/api/admin/cuentas/estado-auth/diagnostico', adminToken, {
+        cuentaUid: 'user-garcia-1',
+      });
+      assert.equal(missing.status, 400);
+      assert.equal(missing.json.code, 'INVALID_OWNER_TOKEN');
+      const rejected = await postJson('/api/admin/cuentas/estado-auth/diagnostico', adminToken, {
+        cuentaUid: 'user-garcia-1',
+        ownerOauthToken: 'token-invalido-cccccccccccccccccccccccccccccccc',
+      });
+      assert.equal(rejected.status, 401);
+      assert.equal(rejected.json.code, 'OWNER_TOKEN_REJECTED');
+      assert.equal(mockAuth.lookupCalls, callsBefore);
+      assert.equal(businessDocsSnapshot(), docsBefore);
+      assert.equal(mockAuth.lookupCalls, callsBefore);
+    });
+
+    await test('SU-17: vínculo histórico sin identidad real se diagnostica STALE_AUTH_LINK sin activar', async () => {
+      const businessDocsSnapshot = () =>
+        JSON.stringify(
+          [...mockFs.docs.entries()].filter(
+            ([k]) => !k.startsWith('auditLogs/') && !k.includes('audit')
+          )
+        );
+      const docsBefore = businessDocsSnapshot();
+      const r = await postJson('/api/admin/cuentas/estado-auth/diagnostico', adminToken, {
+        cuentaUid: 'user-stale-7',
+        ownerOauthToken: OWNER_TOKEN,
+      });
+      assert.equal(r.status, 200, JSON.stringify(r.json));
+      const item = r.json.cuentas.find((c: any) => c.cuentaUid === 'user-stale-7');
+      assert.equal(item?.state, 'CONFLICT');
+      assert.equal(item?.code, 'STALE_AUTH_LINK');
+      assert.equal(item?.canActivateInitial, false);
+      assert.equal(item?.canResetPassword, false);
+      assert.equal(businessDocsSnapshot(), docsBefore, 'diagnóstico estrictamente de lectura');
+    });
+
+    await test('SU-18: estado-auth sin Admin SDK marca UNVERIFIED y no afirma contraseña por vínculo', async () => {
+      const estado = await getJson('/api/admin/cuentas/estado-auth', adminToken);
+      assert.equal(estado.status, 200, JSON.stringify(estado.json));
+      const item = (estado.json.cuentas || []).find((c: any) => c.cuentaUid === 'user-stale-7');
+      assert.equal(item?.authAccessVerified, false);
+      assert.equal(item?.passwordAuthStatus, 'LEGACY_UNVERIFIED');
+      assert.equal(item?.authAccessCanActivateInitial, false);
+      assert.equal(item?.authAccessCanResetPassword, false);
+      assert.notEqual(item?.passwordAuthStatus, 'ACTIVE');
+    });
+
+    await test('SU-19: sólo ADMIN explícitamente autorizado puede usar el diagnóstico OAuth', async () => {
+      const otherAdminToken = signTestFirebaseIdToken({
+        uid: 'admin-2-uid',
+        email: 'admin2@grupo.local',
+        signInProvider: 'password',
+      });
+      const callsBefore = mockAuth.lookupCalls;
+      const r = await postJson('/api/admin/cuentas/estado-auth/diagnostico', otherAdminToken, {
+        cuentaUid: 'user-garcia-1',
+        ownerOauthToken: OWNER_TOKEN,
+      });
+      assert.equal(r.status, 403, JSON.stringify(r.json));
+      assert.equal(r.json.code, 'ADMIN_NOT_EXPLICITLY_AUTHORIZED');
+      assert.equal(mockAuth.lookupCalls, callsBefore, 'ni siquiera consulta Auth');
+      assert.ok(!JSON.stringify(r.json).includes(OWNER_TOKEN), 'token no reflejado');
     });
 
     await test('SU-14: cableado de UI presente en el código (CuentaTable + CuentasPage + cliente)', async () => {

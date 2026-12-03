@@ -295,8 +295,8 @@ async function run() {
       assert.equal(p3.alias, undefined);
       assert.equal(
         p3.nombre,
-        'His****** **** *** *****',
-        'Sin alias aprobado recibe el nombre enmascarado (3 primeras letras visibles), nunca el nombre completo ni la etiqueta antigua'
+        maskDisplayName('Historico Tres Sin Alias'),
+        'Sin alias aprobado recibe el nombre enmascarado (3 primeras letras visibles y asteriscos también en los espacios), nunca el nombre completo ni la etiqueta antigua'
       );
       assert.notEqual(p3.nombre, 'Historico Tres Sin Alias');
       assert.equal(p3.telefono, '');
