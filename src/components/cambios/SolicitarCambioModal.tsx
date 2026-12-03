@@ -24,7 +24,11 @@ import {
   Info,
   RefreshCw,
 } from 'lucide-react';
-import { getCuadranteDisplayAlias } from '../../utils/cuadranteDisplayHelper';
+import {
+  buildUnitRosterForMonthlyCuadranteUG,
+  buildUnitRosterForMonthlyCuadranteUS,
+  getCuadranteDisplayAlias,
+} from '../../utils/cuadranteDisplayHelper';
 
 interface SolicitarCambioModalProps {
   isOpen: boolean;
@@ -83,6 +87,19 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
     currentPersona.tipoServicio === 'US' ||
     currentPersona.grupo === 'US_SEGURIDAD' ||
     (servicios && servicios.length > 0 && (servicios[0] as any).diurno !== undefined);
+
+  // El directorio operativo puede llegar incompleto (p. ej. proyección
+  // pendiente de sincronizar o lectura servida desde caché). Los cuadrantes ya
+  // tienen un respaldo seguro: completan el roster con los IDs que aparecen en
+  // los servicios cargados, con etiqueta neutra y SIN datos personales de
+  // terceros. Si no se aplica aquí, la permuta dice «no hay compañeros» aunque
+  // el cuadrante muestre a toda la plantilla.
+  const personasOperativas = useMemo(() => {
+    const base = Array.isArray(personas) ? personas : [];
+    return isUS
+      ? buildUnitRosterForMonthlyCuadranteUS(base, (servicios || []) as any)
+      : buildUnitRosterForMonthlyCuadranteUG(base, servicios || []);
+  }, [personas, servicios, isUS]);
 
   // 1. Filtrar servicios futuros asignados a currentPersona (tanto titulares como imaginarias)
   const misServiciosFuturos = useMemo(() => {
@@ -294,10 +311,20 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
     }
   }, [isOpen, preselectedServicioId, preselectedSlotTipo, misServiciosFuturos]);
 
-  // Selección activa del servicio a cambiar
-  const itemSeleccionado = misServiciosFuturos.find(
-    (item) => item.key === selectedServicioKey
-  );
+  // Selección activa del servicio a cambiar. El estado se rellena en un efecto
+  // tras el primer render; hasta entonces se deriva directamente la
+  // preselección para no evaluar candidatos sobre una selección vacía (la UI
+  // no debe parpadear «no hay compañeros» mientras se inicializa).
+  const itemSeleccionado =
+    misServiciosFuturos.find((item) => item.key === selectedServicioKey) ||
+    (preselectedServicioId
+      ? misServiciosFuturos.find(
+          (item) =>
+            item.servicio.id === preselectedServicioId &&
+            (!preselectedSlotTipo || item.slotTipo === preselectedSlotTipo)
+        )
+      : undefined) ||
+    misServiciosFuturos[0];
 
   // 1. Candidatos viables para PERMUTA simultánea (evalúa la viabilidad atómica del resultado final)
   const candidatosPermuta: CandidatoPermuta[] = useMemo(() => {
@@ -306,12 +333,12 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
       currentPersona,
       itemSeleccionado.servicio.fecha,
       servicios,
-      personas,
+      personasOperativas,
       itemSeleccionado.slotTipo,
       itemSeleccionado.tipoCambio,
       hoyStr
     );
-  }, [itemSeleccionado, currentPersona, servicios, personas, hoyStr]);
+  }, [itemSeleccionado, currentPersona, servicios, personasOperativas, hoyStr]);
 
   // Transparencia U.S. de Candidatos en PERMUTAS (Compatibles, Sin Reciprocidad e Incompatibles)
   const resultadoTransparenciaPermutaUS: ResultadoTransparenciaCandidatosUS = useMemo(() => {
@@ -322,12 +349,12 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
       solicitante: currentPersona,
       fechaServicioA: itemSeleccionado.servicio.fecha,
       servicios,
-      personas,
+      personas: personasOperativas,
       slotTipoA: itemSeleccionado.slotTipo,
       tipoCambioA: itemSeleccionado.tipoCambio,
       hoyStr,
     });
-  }, [isUS, itemSeleccionado, currentPersona, servicios, personas, hoyStr]);
+  }, [isUS, itemSeleccionado, currentPersona, servicios, personasOperativas, hoyStr]);
 
   // 2. Calcular compañeros COMPATIBLES para cambio individual unilateral
   const candidatosCompatibles = useMemo(() => {
@@ -338,13 +365,13 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
 
     // Filtrar personas: en US todo el personal de la US; en UG mismo rol operativo
     const companerosFiltrados = isUS
-      ? personas.filter(
+      ? personasOperativas.filter(
           (p) =>
             p.activo &&
             p.id !== currentPersona.id &&
             (p.tipoServicio === 'US' || p.grupo === 'US_SEGURIDAD' || currentPersona.tipoServicio === 'US')
         )
-      : personas.filter(
+      : personasOperativas.filter(
           (p) => p.activo && p.empleo === currentPersona.empleo && p.id !== currentPersona.id
         );
 
@@ -363,7 +390,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
     });
 
     return compatibles.sort((a, b) => a.nombre.localeCompare(b.nombre));
-  }, [itemSeleccionado, personas, currentPersona, servicios, isUS]);
+  }, [itemSeleccionado, personasOperativas, currentPersona, servicios, isUS]);
 
   // Transparencia U.S. de Candidatos en CAMBIOS INDIVIDUALES (Compatibles e Incompatibles con detalle)
   const resultadoTransparenciaCambioUS: ResultadoTransparenciaCandidatosUS = useMemo(() => {
@@ -374,12 +401,12 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
       solicitante: currentPersona,
       fechaServicio: itemSeleccionado.servicio.fecha,
       servicios,
-      personas,
+      personas: personasOperativas,
       slotTipo: itemSeleccionado.slotTipo,
       tipoCambio: itemSeleccionado.tipoCambio,
       tipoTurnoUSParam: itemSeleccionado.tipoTurnoUS,
     });
-  }, [isUS, itemSeleccionado, currentPersona, servicios, personas]);
+  }, [isUS, itemSeleccionado, currentPersona, servicios, personasOperativas]);
 
   // Auto-seleccionar primer candidato compatible al cambiar de modalidad o servicio
   useEffect(() => {
@@ -417,7 +444,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
     resultadoTransparenciaCambioUS,
   ]);
 
-  const destinatarioSeleccionado = personas.find((p) => p.id === destinatarioId);
+  const destinatarioSeleccionado = personasOperativas.find((p) => p.id === destinatarioId);
 
   // Servicios disponibles del compañero para permutar
   const serviciosPermutaDisponibles = useMemo(() => {

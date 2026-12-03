@@ -34,6 +34,30 @@ import { getApprovedAliasUS } from '../utils/aliasHelper';
 import { getCuadranteDisplayAlias } from '../utils/cuadranteDisplayHelper';
 import { sealDocumentoViaServer, getAuthSessionToken } from './authClientService';
 
+/**
+ * Unidad operativa declarada por una persona. Ante datos incompletos se
+ * mantiene el criterio histórico (U.G.) para no mezclar plantillas.
+ */
+const getUnidadPersona = (
+  persona?: Pick<Persona, 'tipoServicio' | 'grupo'> | null
+): TipoServicio => {
+  if (persona?.tipoServicio === 'US' || persona?.grupo === 'US_SEGURIDAD') return 'US';
+  return 'GUARDIA';
+};
+
+/**
+ * Resuelve la unidad del solicitante usando su ficha y, sólo si ésta no
+ * declara unidad, la forma del cuadrante cargado.
+ */
+const resolverUnidadPersonaConServicios = (
+  persona: Pick<Persona, 'tipoServicio' | 'grupo'> | null | undefined,
+  servicios: ReadonlyArray<ServicioDia | any>
+): TipoServicio => {
+  if (persona?.tipoServicio === 'US' || persona?.grupo === 'US_SEGURIDAD') return 'US';
+  if (persona?.tipoServicio === 'GUARDIA' || persona?.grupo === 'U.G.') return 'GUARDIA';
+  return servicios.some((s) => s && (s as any).diurno !== undefined) ? 'US' : 'GUARDIA';
+};
+
 const SOLICITUDES_COLLECTION = 'solicitudes_cambio';
 const DOCUMENTOS_FIRMA_COLLECTION = 'documentos_cambios_firmados';
 const DOCUMENTOS_FIRMA_LEGACY_COLLECTION = 'documentos_cambio_firmados';
@@ -537,8 +561,19 @@ export const validarViabilidadCambio = (
     };
   }
 
+  // Aislamiento estricto de plantillas: nunca tramitar cambios entre U.G. y U.S.
+  const unidadSolicitanteCambio = resolverUnidadPersonaConServicios(solicitante, servicios);
+  const unidadDestinatarioCambio = getUnidadPersona(destinatario);
+  if (unidadSolicitanteCambio !== unidadDestinatarioCambio) {
+    return {
+      valido: false,
+      motivo: `No se pueden solicitar cambios entre unidades distintas (${unidadSolicitanteCambio === 'US' ? 'U.S.' : 'U.G.'} ↔ ${unidadDestinatarioCambio === 'US' ? 'U.S.' : 'U.G.'}).`,
+    };
+  }
+
   // Detectar si el cuadrante o el personal pertenece a U.S.
   const isUS =
+    unidadSolicitanteCambio === 'US' ||
     solicitante.tipoServicio === 'US' ||
     destinatario.tipoServicio === 'US' ||
     solicitante.grupo === 'US_SEGURIDAD' ||
@@ -731,8 +766,19 @@ export const validarViabilidadPermuta = (
     };
   }
 
+  // Aislamiento estricto de plantillas: nunca permutar entre U.G. y U.S.
+  const unidadSolicitantePermuta = resolverUnidadPersonaConServicios(solicitante, servicios);
+  const unidadDestinatarioPermuta = getUnidadPersona(destinatario);
+  if (unidadSolicitantePermuta !== unidadDestinatarioPermuta) {
+    return {
+      valido: false,
+      motivo: `No se pueden realizar permutas entre unidades distintas (${unidadSolicitantePermuta === 'US' ? 'U.S.' : 'U.G.'} ↔ ${unidadDestinatarioPermuta === 'US' ? 'U.S.' : 'U.G.'}).`,
+    };
+  }
+
   // Detectar si el cuadrante o el personal pertenece a U.S.
   const isUS =
+    unidadSolicitantePermuta === 'US' ||
     solicitante.tipoServicio === 'US' ||
     destinatario.tipoServicio === 'US' ||
     solicitante.grupo === 'US_SEGURIDAD' ||
@@ -1165,16 +1211,14 @@ export const getCandidatosViablesPermuta = (
   tipoCambioA: 'SERVICIO' | 'IMAGINARIA' = 'SERVICIO',
   hoyStr: string = new Date().toISOString().split('T')[0]
 ): CandidatoPermutaInfo[] => {
-  const isUS =
-    solicitante.tipoServicio === 'US' ||
-    solicitante.grupo === 'US_SEGURIDAD' ||
-    (servicios.length > 0 && servicios[0]?.diurno !== undefined);
+  const unidadSolicitante = resolverUnidadPersonaConServicios(solicitante, servicios);
+  const isUS = unidadSolicitante === 'US';
 
   const companeros = personas.filter((p) => {
     if (!p.activo || p.id === solicitante.id) return false;
-    if (isUS) {
-      return p.tipoServicio === 'US' || p.grupo === 'US_SEGURIDAD';
-    }
+    // Aislamiento estricto: U.G. sólo ofrece U.G. y U.S. sólo ofrece U.S.
+    if (getUnidadPersona(p) !== unidadSolicitante) return false;
+    if (isUS) return true;
     return p.empleo === solicitante.empleo;
   });
 
@@ -1193,9 +1237,11 @@ export const getCandidatosViablesPermuta = (
         const dTit = s.diurno?.titulares || [];
         const nTit = s.nocturno?.titulares || [];
 
-        // Turno DIURNO
-        if (dTit.some((t: any) => t?.personaIdReal === comp.id)) {
+        // Turno DIURNO (se conserva el slot real: diurno_1 o diurno_2)
+        const idxDiurno = dTit.findIndex((t: any) => t?.personaIdReal === comp.id);
+        if (idxDiurno !== -1) {
           if (!esMismoDia || !slotTipoA?.includes('diurno')) {
+            const slotDiurno: SlotServicioTipo = idxDiurno === 1 ? 'diurno_2' : 'diurno_1';
             const check = validarViabilidadPermuta({
               solicitante,
               destinatario: comp,
@@ -1203,7 +1249,7 @@ export const getCandidatosViablesPermuta = (
               fechaServicioB: s.fecha,
               servicios,
               slotTipoA,
-              slotTipoB: 'diurno_1',
+              slotTipoB: slotDiurno,
               tipoCambioA,
               tipoCambioB: 'SERVICIO',
             });
@@ -1211,7 +1257,7 @@ export const getCandidatosViablesPermuta = (
               serviciosViables.push({
                 servicioId: s.id,
                 fecha: s.fecha,
-                slotTipo: 'diurno_1',
+                slotTipo: slotDiurno,
                 label: `${s.fecha} — Turno DIURNO (12h • 07:00 a 19:00)${esMismoDia ? ' • Mismo Día' : ''}`,
                 tipoCambio: 'SERVICIO',
               });
@@ -1219,9 +1265,11 @@ export const getCandidatosViablesPermuta = (
           }
         }
 
-        // Turno NOCTURNO
-        if (nTit.some((t: any) => t?.personaIdReal === comp.id)) {
+        // Turno NOCTURNO (se conserva el slot real: nocturno_1 o nocturno_2)
+        const idxNocturno = nTit.findIndex((t: any) => t?.personaIdReal === comp.id);
+        if (idxNocturno !== -1) {
           if (!esMismoDia || !slotTipoA?.includes('nocturno')) {
+            const slotNocturno: SlotServicioTipo = idxNocturno === 1 ? 'nocturno_2' : 'nocturno_1';
             const check = validarViabilidadPermuta({
               solicitante,
               destinatario: comp,
@@ -1229,7 +1277,7 @@ export const getCandidatosViablesPermuta = (
               fechaServicioB: s.fecha,
               servicios,
               slotTipoA,
-              slotTipoB: 'nocturno_1',
+              slotTipoB: slotNocturno,
               tipoCambioA,
               tipoCambioB: 'SERVICIO',
             });
@@ -1237,7 +1285,7 @@ export const getCandidatosViablesPermuta = (
               serviciosViables.push({
                 servicioId: s.id,
                 fecha: s.fecha,
-                slotTipo: 'nocturno_1',
+                slotTipo: slotNocturno,
                 label: `${s.fecha} — Turno NOCTURNO (12h • 19:00 a 07:00)${esMismoDia ? ' • Mismo Día' : ''}`,
                 tipoCambio: 'SERVICIO',
               });
@@ -1408,9 +1456,13 @@ export const evaluarCandidatosCambioIndividualUS = (params: {
     tipoTurnoUSParam,
   } = params;
 
+  if (resolverUnidadPersonaConServicios(solicitante, servicios) !== 'US') {
+    return { compatibles: [], sinReciprocidad: [], incompatibles: [], todos: [], totalEvaluados: 0 };
+  }
+
   const companerosUS = personas.filter((p) => {
     if (!p.activo || p.id === solicitante.id) return false;
-    return p.tipoServicio === 'US' || p.grupo === 'US_SEGURIDAD';
+    return getUnidadPersona(p) === 'US';
   });
 
   const compatibles: EvaluacionCandidatoUS[] = [];
@@ -1486,9 +1538,13 @@ export const evaluarCandidatosPermutaUS = (params: {
     hoyStr = new Date().toISOString().split('T')[0],
   } = params;
 
+  if (resolverUnidadPersonaConServicios(solicitante, servicios) !== 'US') {
+    return { compatibles: [], sinReciprocidad: [], incompatibles: [], todos: [], totalEvaluados: 0 };
+  }
+
   const companerosUS = personas.filter((p) => {
     if (!p.activo || p.id === solicitante.id) return false;
-    return p.tipoServicio === 'US' || p.grupo === 'US_SEGURIDAD';
+    return getUnidadPersona(p) === 'US';
   });
 
   const compatibles: EvaluacionCandidatoUS[] = [];
@@ -1522,9 +1578,11 @@ export const evaluarCandidatosPermutaUS = (params: {
         tieneServiciosFuturos = true;
       }
 
-      // Probar Turno Diurno
+      // Probar Turno Diurno (conservando el slot real)
       if (esDiurno) {
         if (!esMismoDia || !slotTipoA?.includes('diurno')) {
+          const idxDiurno = dTit.findIndex((t: any) => t?.personaIdReal === comp.id);
+          const slotDiurno: SlotServicioTipo = idxDiurno === 1 ? 'diurno_2' : 'diurno_1';
           const check = validarViabilidadPermuta({
             solicitante,
             destinatario: comp,
@@ -1532,7 +1590,7 @@ export const evaluarCandidatosPermutaUS = (params: {
             fechaServicioB: s.fecha,
             servicios,
             slotTipoA,
-            slotTipoB: 'diurno_1',
+            slotTipoB: slotDiurno,
             tipoCambioA,
             tipoCambioB: 'SERVICIO',
           });
@@ -1540,14 +1598,14 @@ export const evaluarCandidatosPermutaUS = (params: {
             serviciosViables.push({
               servicioId: s.id,
               fecha: s.fecha,
-              slotTipo: 'diurno_1',
+              slotTipo: slotDiurno,
               label: `${s.fecha} — Turno DIURNO (12h • 07:00 a 19:00)${esMismoDia ? ' • Mismo Día' : ''}`,
               tipoCambio: 'SERVICIO',
             });
           } else {
             intentosIncompatibles.push({
               fechaB: s.fecha,
-              slotTipoB: 'diurno_1',
+              slotTipoB: slotDiurno,
               labelB: `${s.fecha} — Turno DIURNO`,
               motivo: check.motivo || 'Restricción reglamentaria de descanso o solapamiento.',
             });
@@ -1555,9 +1613,11 @@ export const evaluarCandidatosPermutaUS = (params: {
         }
       }
 
-      // Probar Turno Nocturno
+      // Probar Turno Nocturno (conservando el slot real)
       if (esNocturno) {
         if (!esMismoDia || !slotTipoA?.includes('nocturno')) {
+          const idxNocturno = nTit.findIndex((t: any) => t?.personaIdReal === comp.id);
+          const slotNocturno: SlotServicioTipo = idxNocturno === 1 ? 'nocturno_2' : 'nocturno_1';
           const check = validarViabilidadPermuta({
             solicitante,
             destinatario: comp,
@@ -1565,7 +1625,7 @@ export const evaluarCandidatosPermutaUS = (params: {
             fechaServicioB: s.fecha,
             servicios,
             slotTipoA,
-            slotTipoB: 'nocturno_1',
+            slotTipoB: slotNocturno,
             tipoCambioA,
             tipoCambioB: 'SERVICIO',
           });
@@ -1573,14 +1633,14 @@ export const evaluarCandidatosPermutaUS = (params: {
             serviciosViables.push({
               servicioId: s.id,
               fecha: s.fecha,
-              slotTipo: 'nocturno_1',
+              slotTipo: slotNocturno,
               label: `${s.fecha} — Turno NOCTURNO (12h • 19:00 a 07:00)${esMismoDia ? ' • Mismo Día' : ''}`,
               tipoCambio: 'SERVICIO',
             });
           } else {
             intentosIncompatibles.push({
               fechaB: s.fecha,
-              slotTipoB: 'nocturno_1',
+              slotTipoB: slotNocturno,
               labelB: `${s.fecha} — Turno NOCTURNO`,
               motivo: check.motivo || 'Restricción reglamentaria de descanso o solapamiento.',
             });
@@ -1781,7 +1841,17 @@ export const crearSolicitudCambio = async (params: {
     };
   }
 
-  // 2. Validar viabilidad:
+  // 2. Aislamiento estricto: solicitante y destinatario deben ser de la misma unidad.
+  const unidadSolicitanteAlta = resolverUnidadPersonaConServicios(solicitante, servicios);
+  const unidadDestinatarioAlta = getUnidadPersona(destinatario);
+  if (unidadSolicitanteAlta !== unidadDestinatarioAlta) {
+    return {
+      success: false,
+      message: `No se puede enviar la solicitud: ambos usuarios deben pertenecer a la misma unidad (${unidadSolicitanteAlta === 'US' ? 'U.S.' : 'U.G.'} ↔ ${unidadDestinatarioAlta === 'US' ? 'U.S.' : 'U.G.'}).`,
+    };
+  }
+
+  // 3. Validar viabilidad:
   // Diferenciamos estrictamente entre PERMUTA SIMULTÁNEA (evalúa el resultado final del intercambio)
   // y CAMBIO INDIVIDUAL (cesión unilateral de servicio)
   const esPermuta = Boolean(servicioDevolucionFecha) || modalidad === 'PERMUTA';
@@ -1845,7 +1915,7 @@ export const crearSolicitudCambio = async (params: {
   const nuevaSolicitud: SolicitudCambio = {
     id: solicitudId,
     cuadranteId,
-    tipoServicio: solicitante.tipoServicio || 'GUARDIA',
+    tipoServicio: esSolicitudUS ? 'US' : 'GUARDIA',
     servicioId,
     fechaServicio,
     puesto,
@@ -2317,31 +2387,40 @@ export const responderSolicitudCompanero = async (params: {
     // 1. Notificar al solicitante
     await crearNotificacion({
       tipo: 'SOLICITUD_ACEPTADA_COMPANERO',
+      tipoServicio: unidadRespuesta,
       titulo: 'Solicitud Aceptada por Compañero',
       mensaje: `${visibleResponder} ha aceptado tu solicitud de cambio del ${sol.fechaServicio}. Ha pasado a autorización del administrador.`,
       destinatarioPersonaId: sol.solicitantePersonaId,
       linkTab: 'mis-servicios',
       referenciaId: solicitudId,
+      cuadranteId: sol.cuadranteId,
+      servicioId: sol.servicioId,
     });
 
     // 2. Confirmación al destinatario
     await crearNotificacion({
       tipo: 'SOLICITUD_ACEPTADA_COMPANERO',
+      tipoServicio: unidadRespuesta,
       titulo: 'Has Aceptado el Cambio de Servicio',
       mensaje: `Has aceptado el cambio propuesto por ${sol.solicitanteNombre} para el ${sol.fechaServicio}. El trámite ha sido remitido a Administración para autorización.`,
       destinatarioPersonaId: sol.destinatarioPersonaId,
       linkTab: 'mis-servicios',
       referenciaId: solicitudId,
+      cuadranteId: sol.cuadranteId,
+      servicioId: sol.servicioId,
     });
 
     // 3. Notificar a administradores
     await crearNotificacion({
       tipo: 'SOLICITUD_PENDIENTE_ADMIN',
+      tipoServicio: unidadRespuesta,
       titulo: 'Nueva Solicitud de Cambio Acordada (Pendiente de Autorización)',
       mensaje: `Cambio acordado entre ${adminVisibleLabel(personas, sol.solicitantePersonaId, sol.solicitanteNombre, unidadRespuesta)} y ${adminVisibleLabel(personas, sol.destinatarioPersonaId, sol.destinatarioNombre, unidadRespuesta)} (${sol.fechaServicio}). Pendiente de autorización y firma.`,
       esParaAdmin: true,
       linkTab: 'cuadrantes',
       referenciaId: solicitudId,
+      cuadranteId: sol.cuadranteId,
+      servicioId: sol.servicioId,
     });
 
     return {
@@ -2425,11 +2504,14 @@ export const responderSolicitudCompanero = async (params: {
     // Notificar al solicitante original de la contraoferta
     await crearNotificacion({
       tipo: 'NUEVA_SOLICITUD_CAMBIO',
+      tipoServicio: unidadRespuesta,
       titulo: 'Contraoferta de Cambio de Servicio',
-      mensaje: `${visibleResponder} te ha enviado una contraoferta para el cambio: propone que cubras su guardia del ${contraofertaFecha}.`,
+      mensaje: `${visibleResponder} te ha enviado una contraoferta para el cambio: propone que cubras su ${unidadRespuesta === 'US' ? 'servicio' : 'guardia'} del ${contraofertaFecha}.`,
       destinatarioPersonaId: sol.solicitantePersonaId,
       linkTab: 'cambios',
       referenciaId: solicitudId,
+      cuadranteId: sol.cuadranteId,
+      servicioId: sol.servicioId,
     });
 
     return {
@@ -2461,11 +2543,14 @@ export const responderSolicitudCompanero = async (params: {
     // Notificar rechazo al solicitante
     await crearNotificacion({
       tipo: 'SOLICITUD_RECHAZADA_COMPANERO',
+      tipoServicio: unidadRespuesta,
       titulo: 'Solicitud de Cambio Rechazada',
       mensaje: `${visibleResponder} ha rechazado tu propuesta de cambio para el ${sol.fechaServicio}. Motivo: ${sol.motivoRechazoCompanero}`,
       destinatarioPersonaId: sol.solicitantePersonaId,
       linkTab: 'cambios',
       referenciaId: solicitudId,
+      cuadranteId: sol.cuadranteId,
+      servicioId: sol.servicioId,
     });
 
     return {
@@ -2566,13 +2651,17 @@ export const aceptarContraofertaSolicitante = async (params: {
     /* sin directorio: el texto almacenado es el único dato disponible */
   }
 
+  const unidadContra = getUnidadSolicitud(sol);
   await crearNotificacion({
     tipo: 'SOLICITUD_PENDIENTE_ADMIN',
+    tipoServicio: unidadContra,
     titulo: 'Cambio Acordado por Contraoferta (Pendiente Admin)',
     mensaje: `Contraoferta acordada entre ${fallbackSolLabel} y ${fallbackDestLabel} (${sol.fechaServicio} ↔ ${sol.servicioDevolucionFecha}). Pendiente de autorización y firma.`,
     esParaAdmin: true,
     linkTab: 'cuadrantes',
     referenciaId: solicitudId,
+    cuadranteId: sol.cuadranteId,
+    servicioId: sol.servicioId,
   });
 
   return {
@@ -2733,22 +2822,28 @@ export const resolverSolicitudAdmin = async (params: {
       detalles: `El administrador ${adminInfo.nombre} denegó la solicitud de cambio del ${sol.fechaServicio} entre ${solFull} y ${destFull}. Motivo: ${sol.motivoRechazoAdmin}`,
     });
 
-    // Notificar a ambos usuarios
+    // Notificar a ambos usuarios (unidad de la solicitud)
     await crearNotificacion({
       tipo: 'SOLICITUD_RECHAZADA_ADMIN',
+      tipoServicio: unidadAudit,
       titulo: 'Cambio de Servicio Denegado por Administración',
       mensaje: `Tu solicitud de cambio para el ${sol.fechaServicio} fue rechazada por Administración. Motivo: ${sol.motivoRechazoAdmin}`,
       destinatarioPersonaId: sol.solicitantePersonaId,
       linkTab: 'mis-servicios',
       referenciaId: solicitudId,
+      cuadranteId: sol.cuadranteId,
+      servicioId: sol.servicioId,
     });
     await crearNotificacion({
       tipo: 'SOLICITUD_RECHAZADA_ADMIN',
+      tipoServicio: unidadAudit,
       titulo: 'Cambio de Servicio Denegado por Administración',
       mensaje: `La solicitud de cambio para el ${sol.fechaServicio} fue rechazada por Administración.`,
       destinatarioPersonaId: sol.destinatarioPersonaId,
       linkTab: 'mis-servicios',
       referenciaId: solicitudId,
+      cuadranteId: sol.cuadranteId,
+      servicioId: sol.servicioId,
     });
 
     return { success: true, message: 'La solicitud ha sido rechazada. El cuadrante se mantiene sin alteraciones.' };

@@ -42,6 +42,34 @@ let memoryPersonasCache: Persona[] | null = null;
 // permite a la UI distinguir consulta correcta, caché y fallo de lectura.
 let lastPersonasLoadState: DataLoadState = { status: 'idle', message: null, at: 0 };
 
+// Deduplicación estrictamente concurrente: la resolución de sesión puede
+// solicitar el mismo censo desde AuthContext y AdminLayout en el mismo
+// instante. Se comparte únicamente una petición recién iniciada y del mismo
+// ámbito; cualquier escritura local invalida esas lecturas en curso.
+// No se cachea el resultado: la lectura siguiente vuelve a consultar.
+const PERSONAS_IN_FLIGHT_SHARE_MS = 1_500;
+const personasReadsInFlight = new Map<
+  string,
+  { at: number; promise: Promise<Persona[]> }
+>();
+const personasReadKey = (options?: {
+  activoOnly?: boolean;
+  cicloId?: string;
+  tipoServicio?: TipoServicio;
+  requesterRol?: 'ADMIN' | 'USUARIO';
+  requesterPersonaId?: string | null;
+}): string =>
+  JSON.stringify([
+    options?.requesterRol || 'ADMIN',
+    options?.requesterPersonaId || '',
+    options?.tipoServicio || '',
+    options?.activoOnly === true,
+    options?.cicloId || '',
+  ]);
+const invalidatePersonasReadInFlight = () => {
+  personasReadsInFlight.clear();
+};
+
 export const getPersonasLoadState = (): DataLoadState => lastPersonasLoadState;
 
 export const guardarPersonasMemoriaYLocal = (nuevasPersonas: Persona[]) => {
@@ -156,7 +184,7 @@ export const getPersonasPublicas = async (
   return todas.map((p) => sanitizePersonaForUser(p, currentPersonaId, isAdmin));
 };
 
-export const getPersonas = async (options?: {
+const fetchPersonas = async (options?: {
   activoOnly?: boolean;
   cicloId?: string;
   tipoServicio?: TipoServicio;
@@ -276,6 +304,31 @@ export const getPersonas = async (options?: {
   return fallback;
 };
 
+export const getPersonas = async (options?: {
+  activoOnly?: boolean;
+  cicloId?: string;
+  tipoServicio?: TipoServicio;
+  requesterRol?: 'ADMIN' | 'USUARIO';
+  requesterPersonaId?: string | null;
+}): Promise<Persona[]> => {
+  // Sólo se comparte la promesa mientras está en vuelo y para el mismo
+  // ámbito/rol. No se cachea el resultado: un alta/baja/edición debe verse
+  // en la siguiente consulta.
+  const key = personasReadKey(options);
+  const existing = personasReadsInFlight.get(key);
+  if (existing && Date.now() - existing.at < PERSONAS_IN_FLIGHT_SHARE_MS) {
+    return existing.promise;
+  }
+  const run = fetchPersonas(options);
+  personasReadsInFlight.set(key, { at: Date.now(), promise: run });
+  run.finally(() => {
+    if (personasReadsInFlight.get(key)?.promise === run) {
+      personasReadsInFlight.delete(key);
+    }
+  });
+  return run;
+};
+
 export const getPersonaById = async (id: string): Promise<Persona | null> => {
   try {
     const docRef = doc(db, PERSONAS_COLLECTION, id);
@@ -338,6 +391,7 @@ export const crearPersona = async (
   const local = getSandboxPersonas();
   local.unshift(nuevaPersona);
   guardarPersonasMemoriaYLocal(local);
+  invalidatePersonasReadInFlight();
 
   try {
     await asegurarCuentasParaPersonas([nuevaPersona], false);
@@ -391,6 +445,7 @@ export const actualizarPersona = async (
   if (index >= 0) {
     local[index] = personaActualizada;
     guardarPersonasMemoriaYLocal(local);
+    invalidatePersonasReadInFlight();
   }
 
   const cambios: { campo: string; anterior: any; nuevo: any }[] = [];
@@ -452,6 +507,7 @@ export const eliminarPersona = async (
   // 1. Retirar de la lista operativa activa
   local.splice(index, 1);
   guardarPersonasMemoriaYLocal(local);
+  invalidatePersonasReadInFlight();
 
   // 2. NC-10: Baja lógica en Firestore (preserva trazabilidad y cumple allow delete: if false)
   try {
@@ -516,6 +572,7 @@ export const toggleEstadoPersona = async (
     fechaActualizacion: now,
   };
   guardarPersonasMemoriaYLocal(local);
+  invalidatePersonasReadInFlight();
 
   try {
     const docRef = doc(db, PERSONAS_COLLECTION, id);
