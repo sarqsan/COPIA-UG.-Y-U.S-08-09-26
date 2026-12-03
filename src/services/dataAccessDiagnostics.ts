@@ -54,7 +54,10 @@ const classify = (error: unknown): DataAccessIssueKind => {
   const haystack = `${code} ${message}`;
   if (
     haystack.includes('permission-denied') ||
+    haystack.includes('permission_denied') ||
     haystack.includes('permission denied') ||
+    haystack.includes('firestore_permission_denied') ||
+    haystack.includes('caller does not have permission') ||
     haystack.includes('insufficient permissions') ||
     haystack.includes('missing or insufficient permissions') ||
     haystack.includes('unauthenticated')

@@ -230,16 +230,31 @@ const fetchPersonas = async (options?: {
       lastPersonasLoadState = successState();
       return applyFiltersAndSort(sanitized);
     }
-    // El directorio proyectado falló: vislumbrar el motivo (sin datos personales) y servir caché sanitizada
-    reportDataAccessIssue('personas', new Error(String((dirRes as { error?: unknown })?.error || 'directorio-operativo-no-disponible')));
-    // Fallback controlado en caché local estrictamente sanitizado (sin datos personales de terceros)
+    // El directorio proyectado falló: preservar el motivo técnico (sin datos
+    // personales) para distinguir reglas/permisos de una caída de red. La caché
+    // sigue siendo estrictamente sanitaria, pero jamás se presenta como carga
+    // correcta ni como prueba de que la plantilla esté completa.
+    const dirError = new Error(
+      String(dirRes.error || 'directorio-operativo-no-disponible')
+    ) as Error & { code?: string; httpStatus?: number };
+    if (dirRes.code) dirError.code = dirRes.code;
+    if (typeof dirRes.httpStatus === 'number') dirError.httpStatus = dirRes.httpStatus;
+    reportDataAccessIssue('personas', dirError);
     const fallbackSanitized = getSandboxPersonas().map((p) =>
       sanitizePersonaForUser(p, options.requesterPersonaId, false)
     );
     lastPersonasLoadState =
       fallbackSanitized.length > 0
-        ? cachedState()
-        : errorState('No se ha podido cargar el personal. Reintenta antes de solicitar una permuta o un cambio.');
+        ? cachedState(
+            dirRes.code === 'FIRESTORE_PERMISSION_DENIED'
+              ? 'No se puede actualizar el personal porque las reglas de acceso han rechazado la consulta. Los datos mostrados pueden estar incompletos.'
+              : 'No se ha podido actualizar el personal; se muestran datos guardados en este dispositivo que pueden estar incompletos.'
+          )
+        : errorState(
+            dirRes.code === 'FIRESTORE_PERMISSION_DENIED'
+              ? 'El acceso al personal ha sido rechazado por las reglas de acceso. Reintenta; si continúa, avisa al administrador.'
+              : 'No se ha podido cargar el personal. Reintenta antes de solicitar una permuta o un cambio.'
+          );
     return applyFiltersAndSort(fallbackSanitized);
   }
 
@@ -291,17 +306,30 @@ const fetchPersonas = async (options?: {
       lastPersonasLoadState = successState();
       return applyFiltersAndSort(sanitized);
     }
-    reportDataAccessIssue('personas', error);
+    // Conserva el código estable del directorio (p. ej. reglas que deniegan)
+    // para que el aviso no lo confunda con una caída de red o un vacío real.
+    const directoryError = new Error(
+      String(dirRes.error || error?.message || 'directorio-operativo-no-disponible')
+    ) as Error & { code?: string; httpStatus?: number };
+    if (dirRes.code) directoryError.code = dirRes.code;
+    if (typeof dirRes.httpStatus === 'number') directoryError.httpStatus = dirRes.httpStatus;
+    reportDataAccessIssue('personas', directoryError);
     console.warn('Lectura Firestore diferida (usando memoria):', error.message || error);
+    const fallback = applyFiltersAndSort(getSandboxPersonas());
+    lastPersonasLoadState =
+      fallback.length > 0
+        ? cachedState(
+            dirRes.code === 'FIRESTORE_PERMISSION_DENIED'
+              ? 'No se puede actualizar el personal porque las reglas de acceso han rechazado la consulta. Los datos mostrados pueden estar incompletos.'
+              : 'No se ha podido actualizar el personal; se muestran datos guardados en este dispositivo que pueden estar incompletos.'
+          )
+        : errorState(
+            dirRes.code === 'FIRESTORE_PERMISSION_DENIED'
+              ? 'El acceso al personal ha sido rechazado por las reglas de acceso. Reintenta; si continúa, avisa al administrador.'
+              : 'No se ha podido cargar el personal. Reintenta antes de solicitar una permuta o un cambio.'
+          );
+    return fallback;
   }
-
-  // Fallback a caché
-  const fallback = applyFiltersAndSort(getSandboxPersonas());
-  lastPersonasLoadState =
-    fallback.length > 0
-      ? cachedState()
-      : errorState('No se ha podido cargar el personal. Reintenta antes de solicitar una permuta o un cambio.');
-  return fallback;
 };
 
 export const getPersonas = async (options?: {

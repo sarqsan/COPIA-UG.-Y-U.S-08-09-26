@@ -34,6 +34,7 @@ import { DocumentosCambioSection } from '../components/cambios/DocumentosCambioS
 import { ComunicarAusenciaModal } from '../components/ausencias/ComunicarAusenciaModal';
 import { NotificacionesModal } from '../components/notificaciones/NotificacionesModal';
 import { PushNotificationPrompt } from '../components/notificaciones/PushNotificationPrompt';
+import { DataAccessIssueBanner } from '../components/layout/DataAccessIssueBanner';
 import { CambiarPasswordModal } from '../components/auth/CambiarPasswordModal';
 import { MiPerfilAliasModal } from '../components/auth/MiPerfilAliasModal';
 import { ConsultaAvisoPrivacidadModal } from '../components/auth/ConsultaAvisoPrivacidadModal';
@@ -1001,6 +1002,10 @@ export const UserPortalPage: React.FC = () => {
   return (
     <div id="user-portal-page" className="min-h-screen bg-slate-100 dark:bg-slate-950 p-3 sm:p-6 lg:p-8">
       <div className="mx-auto max-w-4xl space-y-5">
+        {/* Diagnóstico diferenciado de acceso: una denegación de reglas no debe
+            parecer un listado vacío ni datos neutros de compañeros. */}
+        <DataAccessIssueBanner empty={false} />
+
         {/* Aviso de carga: un fallo de lectura no debe parecer una lista vacía */}
         {(dataLoadNotice || (personasLoad.status !== 'success' && personasLoad.status !== 'idle')) && (
           <div

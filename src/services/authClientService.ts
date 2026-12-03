@@ -1287,6 +1287,9 @@ export async function fetchOperationalPersonasDirectoryViaServer(options?: {
   proyeccionMinima?: boolean;
   personas?: any[];
   error?: string;
+  /** Código estable del servidor para diagnóstico sin PII (p. ej. FIRESTORE_PERMISSION_DENIED). */
+  code?: string;
+  httpStatus?: number;
 }> {
   try {
     const params = new URLSearchParams();
@@ -1302,6 +1305,8 @@ export async function fetchOperationalPersonasDirectoryViaServer(options?: {
     if (!res.ok || !data?.success || !Array.isArray(data.personas)) {
       return {
         success: false,
+        httpStatus: res.status,
+        code: typeof data?.code === 'string' ? data.code : undefined,
         error: data?.error || 'No se pudo cargar el directorio operativo.',
       };
     }
@@ -1313,6 +1318,8 @@ export async function fetchOperationalPersonasDirectoryViaServer(options?: {
   } catch {
     return {
       success: false,
+      httpStatus: 0,
+      code: 'NETWORK_ERROR',
       error: 'Servidor no accesible para cargar el directorio operativo.',
     };
   }
@@ -1609,6 +1616,9 @@ export interface SincronizarIndicesResult {
   directorioCount?: number;
   ausenciasCuposCount?: number;
   error?: string;
+  /** Código HTTP y código estable para diagnóstico de mantenimiento ADMIN. */
+  httpStatus?: number;
+  code?: string;
 }
 
 // Una sincronización completa lee varias colecciones. Se comparte entre todas
@@ -1632,7 +1642,12 @@ async function ejecutarSincronizacionIndices(): Promise<SincronizarIndicesResult
     });
     const data = await res.json();
     if (!res.ok || !data?.success) {
-      return { success: false, error: data?.error || 'No se pudieron sincronizar los índices.' };
+      return {
+        success: false,
+        httpStatus: res.status,
+        code: typeof data?.code === 'string' ? data.code : undefined,
+        error: data?.error || 'No se pudieron sincronizar los índices.',
+      };
     }
     const result: SincronizarIndicesResult = {
       success: true,
@@ -1643,7 +1658,12 @@ async function ejecutarSincronizacionIndices(): Promise<SincronizarIndicesResult
     indicesSyncLastResult = result;
     return result;
   } catch {
-    return { success: false, error: 'Error de conexión al sincronizar índices.' };
+    return {
+      success: false,
+      httpStatus: 0,
+      code: 'NETWORK_ERROR',
+      error: 'Error de conexión al sincronizar índices.',
+    };
   }
 }
 

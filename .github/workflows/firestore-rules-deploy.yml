@@ -1,0 +1,78 @@
+name: Publicar y verificar reglas Firestore
+
+# Vercel despliega la aplicación, pero NO publica firestore.rules. La deriva
+# entre aplicación y reglas dejó a 39 usuarios sin acceso. Este workflow:
+# - En cada push a main publica las reglas si existe credencial configurada.
+# - Permite ejecución manual con confirmación expresa.
+# - Sin credencial NO publica y deja aviso; nunca simula éxito.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'firestore.rules'
+      - 'scripts/deployFirestoreRules.mjs'
+      - '.github/workflows/firestore-rules-deploy.yml'
+  workflow_dispatch:
+    inputs:
+      confirmar:
+        description: 'Escribe PUBLICAR_REGLAS para confirmar la publicación en la base nombrada'
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      confirmar:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firestore-rules-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy-firestore-rules:
+    name: Compilar, publicar y verificar firestore.rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: firebase_rules_deploy
+    steps:
+      - name: Validar confirmación expresa (sólo ejecución manual)
+        if: github.event_name != 'push'
+        run: |
+          if [ "${{ inputs.confirmar }}" != "PUBLICAR_REGLAS" ]; then
+            echo "::error title=Confirmación requerida::Debes escribir PUBLICAR_REGLAS para publicar las reglas."
+            exit 1
+          fi
+
+      - name: Checkout del código que se va a publicar
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Comprobar credencial de despliegue
+        id: credencial
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ secrets.GOOGLE_APPLICATION_CREDENTIALS }}
+        run: |
+          if [ -n "$FIREBASE_SERVICE_ACCOUNT_JSON" ] || [ -n "$GOOGLE_APPLICATION_CREDENTIALS" ]; then
+            echo "disponible=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "disponible=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Reglas no publicadas::Sin credencial no se publica. Configura el secreto FIREBASE_SERVICE_ACCOUNT_JSON (o GOOGLE_APPLICATION_CREDENTIALS) en el entorno firebase_rules_deploy."
+          fi
+
+      - name: Publicar y verificar firestore.rules
+        if: steps.credencial.outputs.disponible == 'true'
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ secrets.GOOGLE_APPLICATION_CREDENTIALS }}
+          FIREBASE_RULES_PROJECT_ID: startup-sanctuary-sln7n
+          FIRESTORE_DATABASE_ID: ai-studio-copiaparaarenare-515803b6-e919-45f1-b85c-678bfaf81f13
+        run: node scripts/deployFirestoreRules.mjs --file firestore.rules
