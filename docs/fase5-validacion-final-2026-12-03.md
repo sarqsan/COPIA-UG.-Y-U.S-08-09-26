@@ -1,8 +1,8 @@
 # FASE 5 — Validación final y comparación con línea base
 
-Fecha: 2026-12-03  
-Rama: `arena/779c26e7-copia-ug-y-u-s-08-09-26`  
-Base: `d941612e814fe88c0664ac744610053f3043700c`  
+Fecha: 2026-12-03
+Rama: `arena/779c26e7-copia-ug-y-u-s-08-09-26`
+Base: `d941612e814fe88c0664ac744610053f3043700c`
 Ámbito: local. Sin commits, merges, integraciones, despliegues ni cambios productivos.
 
 ## 1. Comandos ejecutados

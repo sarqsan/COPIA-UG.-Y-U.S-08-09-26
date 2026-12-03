@@ -1,6 +1,6 @@
 # FASE 3 — Activación con token OAuth2 del propietario
 
-Fecha: 2026-12-03  
+Fecha: 2026-12-03
 Ámbito: local, sintético y con stubs. Sin operaciones productivas.
 
 ## 1. Objetivo

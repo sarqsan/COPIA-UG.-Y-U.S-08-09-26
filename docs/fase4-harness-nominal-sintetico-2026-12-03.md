@@ -1,6 +1,6 @@
 # FASE 4 — Harness sintético nominal de activación
 
-Fecha: 2026-12-03  
+Fecha: 2026-12-03
 Ámbito: local, sintético y con stubs. Sin operaciones productivas.
 
 ## 1. Alcance
