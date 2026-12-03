@@ -62,6 +62,7 @@ import {
   reportAdminMaintenanceIssue,
   useAdminMaintenanceDiagnostics,
 } from '../../services/adminMaintenanceDiagnostics';
+import { DIRECTORY_PROJECTION_CONTRACT_VERSION } from '../../constants/dataIntegrity';
 
 // Pages
 import { AdminDashboardPage } from '../../pages/AdminDashboardPage';
@@ -200,14 +201,25 @@ export const AdminLayout: React.FC = () => {
       // Sincronización idempotente y exclusiva de ADMIN de /directorio_operativo y cupos Zero-IAM.
       // Una vez por sesión de pestaña y cuenta administradora, no una por remontaje.
       const adminUid = currentCuenta?.uid || 'admin';
-      const syncKey = `${ADMIN_SESSION_FLAG_PREFIX}indices:${adminUid}`;
+      // La versión del contrato invalida la marca de sesión tras desplegar una
+      // corrección: una pestaña ADMIN ya abierta vuelve a sincronizar.
+      const syncKey = `${ADMIN_SESSION_FLAG_PREFIX}indices:${DIRECTORY_PROJECTION_CONTRACT_VERSION}:${adminUid}`;
       if (!hasAdminSessionFlag(syncKey)) {
         setAdminSessionFlag(syncKey);
         sincronizarIndicesZeroIamAdmin()
           .then((result) => {
-            if (result.success) {
+            if (result.success && (result.directorioDegradadoCount ?? 0) === 0) {
               clearAdminMaintenanceIssue(ADMIN_INDICES_SYNC_OPERATION);
+            } else if (result.success) {
+              reportAdminMaintenanceIssue(
+                ADMIN_INDICES_SYNC_OPERATION,
+                `La sincronización terminó, pero ${result.directorioDegradadoCount} ficha(s) del directorio siguen sin identidad válida. Revisa el personal afectado antes de que los usuarios soliciten permutas.`,
+                'DIRECTORIO_DEGRADADO'
+              );
             } else {
+              // No dejar la marca de sesión como si hubiera funcionado: si no,
+              // el reintento automático nunca se vuelve a ejecutar.
+              clearAdminSessionFlag(syncKey);
               reportAdminMaintenanceIssue(
                 ADMIN_INDICES_SYNC_OPERATION,
                 result.error || 'No se pudieron sincronizar las proyecciones operativas.',
@@ -247,8 +259,14 @@ export const AdminLayout: React.FC = () => {
     setRetryingIndices(true);
     try {
       const result = await sincronizarIndicesZeroIamAdmin({ force: true });
-      if (result.success) {
+      if (result.success && (result.directorioDegradadoCount ?? 0) === 0) {
         clearAdminMaintenanceIssue(ADMIN_INDICES_SYNC_OPERATION);
+      } else if (result.success) {
+        reportAdminMaintenanceIssue(
+          ADMIN_INDICES_SYNC_OPERATION,
+          `La sincronización terminó, pero ${result.directorioDegradadoCount} ficha(s) del directorio siguen sin identidad válida. Revisa el personal afectado antes de que los usuarios soliciten permutas.`,
+          'DIRECTORIO_DEGRADADO'
+        );
       } else {
         reportAdminMaintenanceIssue(
           ADMIN_INDICES_SYNC_OPERATION,

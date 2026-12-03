@@ -636,6 +636,8 @@ export interface ServerDataStore extends PersistentLockoutStore {
   syncOperationalProjectionsAdmin?(): Promise<{
     directorioCount: number;
     directorioActualizadosCount?: number;
+    /** Proyecciones cuya identidad visible sigue degradada tras la sincronización. */
+    directorioDegradadoCount?: number;
     ausenciasCuposCount: number;
     cuentasNormalizadasCount?: number;
     cuadrantesNormalizadosCount?: number;

@@ -23,6 +23,7 @@ import {
 } from './authClientService';
 import { reportDataAccessIssue, clearDataAccessIssue } from './dataAccessDiagnostics';
 import { recordFirestoreRead } from './firestoreReadUsage';
+import { DIRECTORY_DEGRADED_CODE, DIRECTORY_DEGRADED_MESSAGE } from '../constants/dataIntegrity';
 import {
   DataLoadState,
   cachedState,
@@ -72,6 +73,29 @@ const invalidatePersonasReadInFlight = () => {
 
 export const getPersonasLoadState = (): DataLoadState => lastPersonasLoadState;
 
+/**
+ * Resuelve el estado de una respuesta 200 del directorio. Que el servidor
+ * responda no basta: si hay fichas sin identidad visible utilizable, la carga
+ * queda marcada como degradada para que la UI avise y bloquee operaciones.
+ */
+const resolveDirectoryLoadState = (dirRes: {
+  directorioDegradadoCount?: number;
+  code?: string;
+}): DataLoadState => {
+  const degradedCount =
+    typeof dirRes.directorioDegradadoCount === 'number'
+      ? dirRes.directorioDegradadoCount
+      : 0;
+  if (degradedCount > 0 || dirRes.code === DIRECTORY_DEGRADED_CODE) {
+    return {
+      ...successState(),
+      message: DIRECTORY_DEGRADED_MESSAGE,
+      degradedCount: Math.max(degradedCount, 1),
+    };
+  }
+  return successState();
+};
+
 export const guardarPersonasMemoriaYLocal = (nuevasPersonas: Persona[]) => {
   const current = memoryPersonasCache || [];
   const map = new Map<string, Persona>();
@@ -105,7 +129,12 @@ export const getSandboxPersonas = (): Persona[] => {
         if (Array.isArray(parsed)) {
           const normalized = parsed.map((p) => ({
             ...p,
-            nombre: getApellidoUG(p.nombre),
+            // No recalcular el nombre de una proyección mínima ya resuelta:
+            // las etiquetas neutras y enmascaradas deben conservarse tal cual.
+            nombre:
+              p.identidadEstado === 'ok' || p.identidadEstado === 'sin_datos'
+                ? p.nombre
+                : getApellidoUG(p.nombre),
             empleo: normalizeEmpleo(p.empleo) || 'ROL 2',
             grupo: p.grupo || (p.tipoServicio === 'US' ? 'US_SEGURIDAD' : 'U.G.'),
             tipoServicio: p.tipoServicio || (p.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA'),
@@ -142,12 +171,24 @@ export const sanitizePersonaForUser = (
       : undefined;
   const visibleLabel = getApprovedVisibleAlias(persona, unit);
   const isSelf = Boolean(currentPersonaId && persona.id === currentPersonaId);
+  const identityState =
+    (persona as any).identidadEstado === 'ok' ||
+    (persona as any).identidadEstado === 'sin_datos'
+      ? (persona as any).identidadEstado
+      : undefined;
+  const projectedAliasVisible =
+    typeof (persona as any).aliasVisible === 'string' &&
+    (persona as any).aliasVisible.trim()
+      ? (persona as any).aliasVisible.trim()
+      : visibleLabel;
 
   // Proyección estricta: elimina teléfono, notas, nombre histórico y saldos de terceros
   return {
     id: persona.id,
     ...(approvedAlias ? { alias: approvedAlias } : {}),
     nombre: visibleLabel,
+    ...(projectedAliasVisible ? { aliasVisible: projectedAliasVisible } : {}),
+    ...(identityState ? { identidadEstado: identityState } : {}),
     empleo: persona.empleo,
     grupo: persona.grupo,
     tipoServicio: unit,
@@ -227,7 +268,7 @@ const fetchPersonas = async (options?: {
       );
       clearDataAccessIssue('personas');
       guardarPersonasMemoriaYLocal(sanitized);
-      lastPersonasLoadState = successState();
+      lastPersonasLoadState = resolveDirectoryLoadState(dirRes);
       return applyFiltersAndSort(sanitized);
     }
     // El directorio proyectado falló: preservar el motivo técnico (sin datos
@@ -303,7 +344,7 @@ const fetchPersonas = async (options?: {
       );
       clearDataAccessIssue('personas');
       guardarPersonasMemoriaYLocal(sanitized);
-      lastPersonasLoadState = successState();
+      lastPersonasLoadState = resolveDirectoryLoadState(dirRes);
       return applyFiltersAndSort(sanitized);
     }
     // Conserva el código estable del directorio (p. ej. reglas que deniegan)

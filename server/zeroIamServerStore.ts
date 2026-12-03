@@ -60,6 +60,15 @@ import {
 } from './webPushVapidService.js';
 import { getApprovedVisibleAlias } from '../src/utils/aliasHelper.js';
 import { isNeutralPlaceholderLabel, maskDisplayName } from '../src/utils/nameMask.js';
+import {
+  getProjectedIdentityState,
+  hasUsableProjectedIdentity,
+  isDegradedProjectedIdentity,
+} from '../src/utils/projectedIdentity.js';
+import {
+  PROJECTED_IDENTITY_STATE_FIELD,
+  type ProjectedIdentityState,
+} from '../src/constants/dataIntegrity.js';
 
 /**
  * Contexto autenticado aislado por petición HTTP para arquitectura Zero-IAM.
@@ -179,11 +188,21 @@ export function buildDirectorioOperativoDoc(
     unit
   );
   const isLogicallyDeleted = Boolean((persona as any).eliminadoLogico);
+  // El estado se deriva de los datos que REALMENTE se proyectan (alias
+  // aprobado o nombre), no de campos heredados como `aliasVisible` que
+  // podrían marcar `ok` una proyección finalmente neutra.
+  const identityState: ProjectedIdentityState = hasUsableProjectedIdentity({
+    alias: approvedAlias,
+    nombre: persona.nombre,
+  })
+    ? 'ok'
+    : 'sin_datos';
   return {
     id: persona.id,
     ...(approvedAlias ? { alias: approvedAlias } : {}),
     aliasVisible: visible,
     nombre: visible,
+    [PROJECTED_IDENTITY_STATE_FIELD]: identityState,
     empleo: persona.empleo,
     grupo: persona.grupo,
     tipoServicio: unit,
@@ -192,6 +211,43 @@ export function buildDirectorioOperativoDoc(
     ...(persona.cicloId ? { cicloId: persona.cicloId } : {}),
     actualizadoEn: new Date().toISOString(),
   };
+}
+
+/**
+ * Evita que una ficha origen que haya perdido sus datos identificativos
+ * degrade una proyección que todavía conserva una identidad válida.
+ *
+ * Devuelve `preserved: true` cuando se mantienen alias/nombre de la
+ * proyección existente, marcando la identidad como verificada (`ok`) para
+ * que la lectura ordinaria no la confunda con una proyección heredada.
+ */
+export function preserveProjectedIdentity(
+  projected: Record<string, any>,
+  existing: Record<string, any> | undefined
+): { doc: Record<string, any>; preserved: boolean } {
+  if (hasUsableProjectedIdentity(projected)) {
+    return { doc: projected, preserved: false };
+  }
+  if (!hasUsableProjectedIdentity(existing)) {
+    return { doc: projected, preserved: false };
+  }
+  // Sólo se conserva identidad previamente VERIFICADA (`ok`). Un alias/nombre
+  // heredado sin verificación no es fuente de verdad y debe resincronizarse.
+  if (getProjectedIdentityState(existing) !== 'ok') {
+    return { doc: projected, preserved: false };
+  }
+  const preserved: Record<string, any> = {
+    ...projected,
+    nombre: existing!.nombre,
+    aliasVisible: existing!.aliasVisible,
+    [PROJECTED_IDENTITY_STATE_FIELD]: 'ok',
+  };
+  if (typeof existing!.alias === 'string' && existing!.alias.trim()) {
+    preserved.alias = existing!.alias.trim();
+  } else {
+    delete preserved.alias;
+  }
+  return { doc: preserved, preserved: true };
 }
 
 function areProjectionDocsSemanticallyEqual(
@@ -696,10 +752,19 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
         const visible = approvedAlias
           ? getApprovedVisibleAlias({ alias: approvedAlias }, unit)
           : safeProjectedVisible || getApprovedVisibleAlias(undefined, unit);
+        const projectedIdentityState =
+          data[PROJECTED_IDENTITY_STATE_FIELD] === 'ok' ||
+          data[PROJECTED_IDENTITY_STATE_FIELD] === 'sin_datos'
+            ? data[PROJECTED_IDENTITY_STATE_FIELD]
+            : undefined;
         listById.set(id, {
           id,
           ...(approvedAlias ? { alias: approvedAlias } : {}),
           nombre: visible,
+          ...({ aliasVisible: visible } as Record<string, unknown>),
+          ...(projectedIdentityState
+            ? { [PROJECTED_IDENTITY_STATE_FIELD]: projectedIdentityState }
+            : {}),
           empleo: data.empleo === 'ROL 1' ? 'ROL 1' : 'ROL 2',
           grupo: data.grupo || (unit === 'US' ? 'US_SEGURIDAD' : 'U.G.'),
           tipoServicio: unit,
@@ -2120,6 +2185,7 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
 
       const personaUnitById = new Map<string, 'GUARDIA' | 'US'>();
       const ops: FirestoreRestWriteOp[] = [];
+      const finalProjectionById = new Map<string, Record<string, any>>();
       let directorioActualizadosCount = 0;
 
       for (const p of personasDocs) {
@@ -2127,17 +2193,43 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
         const pUnit: 'GUARDIA' | 'US' =
           persona.tipoServicio === 'US' || persona.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA';
         personaUnitById.set(persona.id, pUnit);
+        const existingProjection = existingDirById.get(persona.id);
         const projected = buildDirectorioOperativoDoc(
           persona,
           approvedAliasByPersonaId.get(persona.id)
         );
-        if (!areProjectionDocsSemanticallyEqual(existingDirById.get(persona.id), projected)) {
+        // Una ficha origen incompleta NO debe borrar una identidad visible
+        // válida que el directorio ya conservaba (p. ej. nombre importado que
+        // después quedó vacío). Se mantienen sus campos identificativos y se
+        // actualiza el resto de la proyección con los datos vigentes.
+        const { doc: finalProjection } = preserveProjectedIdentity(
+          projected,
+          existingProjection
+        );
+        finalProjectionById.set(persona.id, finalProjection);
+        if (!areProjectionDocsSemanticallyEqual(existingProjection, finalProjection)) {
           ops.push({
             type: 'set',
             docPath: `directorio_operativo/${persona.id}`,
-            data: projected,
+            data: finalProjection,
           });
           directorioActualizadosCount += 1;
+        }
+      }
+
+      // Diagnóstico post-sincronización: proyecciones que SIGUEN sin identidad
+      // utilizable y sin verificación de neutro legítimo (p. ej. documentos
+      // huérfanos del directorio que ya no corresponden a ninguna ficha).
+      let directorioDegradadoCount = 0;
+      for (const [id, existingProjection] of existingDirById) {
+        const finalProjection = finalProjectionById.get(id) || existingProjection;
+        if (isDegradedProjectedIdentity(finalProjection)) {
+          directorioDegradadoCount += 1;
+        }
+      }
+      for (const [id, finalProjection] of finalProjectionById) {
+        if (!existingDirById.has(id) && isDegradedProjectedIdentity(finalProjection)) {
+          directorioDegradadoCount += 1;
         }
       }
 
@@ -2195,6 +2287,7 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
       return {
         directorioCount: personasDocs.length,
         directorioActualizadosCount,
+        directorioDegradadoCount,
         ausenciasCuposCount: ausenciasDocs.length,
         cuentasNormalizadasCount,
         cuadrantesNormalizadosCount,

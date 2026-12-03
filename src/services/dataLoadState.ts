@@ -13,6 +13,12 @@ export interface DataLoadState {
   message: string | null;
   /** Momento del último intento (ms epoch). */
   at: number;
+  /**
+   * Fichas operativas recibidas sin identidad visible utilizable.
+   * Permite distinguir un directorio legible pero degradado de una carga
+   * realmente correcta, sin cambiar el estado `success`.
+   */
+  degradedCount?: number;
 }
 
 export const INITIAL_DATA_LOAD_STATE: DataLoadState = {
