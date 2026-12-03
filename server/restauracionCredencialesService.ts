@@ -61,6 +61,8 @@ export interface AuthUserLookup {
   email?: string | null;
   displayName?: string | null;
   disabled?: boolean;
+  providerUserInfo?: Array<{ providerId?: string | null }>;
+  passwordHash?: string | null;
 }
 
 export type PlanEntryKind =
@@ -769,43 +771,67 @@ export async function resetPasswordForExistingIdentityWithOwnerToken(params: {
     );
   }
 
+  const orderedCandidates = Array.from(
+    new Set(
+      candidateEmails
+        .map((e) => String(e || '').trim().toLowerCase())
+        .filter(Boolean)
+    )
+  );
   const byEmail = new Map<string, AuthUserLookup>();
   for (const u of authUsers) {
     const em = normalizeAccountUsername(u?.email || '');
     if (em && u?.localId) byEmail.set(em.toLowerCase(), u);
   }
 
-  let record: AuthUserLookup | null = null;
-  let matchedEmail = '';
-  for (const candidate of candidateEmails) {
-    const em = String(candidate || '').trim().toLowerCase();
-    if (!em) continue;
-    const found = byEmail.get(em);
-    if (found) {
-      record = found;
-      matchedEmail = em;
-      break;
-    }
-  }
-  if (!record) {
+  const { normalizeAuthIdentityFromProviderData, resolveLoginIdentityForPasswordReset } =
+    await import('./authIdentityResolution.js');
+  const existingIdentities = orderedCandidates
+    .map((candidate) => byEmail.get(candidate))
+    .filter((u): u is AuthUserLookup => Boolean(u))
+    .map((u) =>
+      normalizeAuthIdentityFromProviderData({
+        uid: u.localId,
+        email: u.email,
+        disabled: u.disabled === true,
+        providerUserInfo: u.providerUserInfo,
+        passwordHash: u.passwordHash,
+      })
+    )
+    .filter((u): u is NonNullable<typeof u> => Boolean(u));
+
+  const resolution = resolveLoginIdentityForPasswordReset({
+    loginCandidateEmails: orderedCandidates,
+    existingIdentities,
+    cuentaUid,
+    verifiedPasswordLinkUid: authLinkFirebaseUid,
+  });
+  if (resolution.kind === 'AUTH_IDENTITY_NOT_FOUND') {
     throw new AdminPasswordResetError(
       'AUTH_IDENTITY_NOT_FOUND',
-      'No existe una identidad en Firebase Authentication para este usuario histórico. Utiliza «Activación inicial» para el primer acceso.'
+      'No existe una identidad con contraseña en Firebase Authentication para este usuario histórico. Utiliza «Activación inicial» para el primer acceso.'
     );
   }
-
-  // Correspondencia inequívoca (fail-closed): jamás sobrescribir una identidad ajena.
-  const matchesOwnUid = record.localId === cuentaUid;
-  const matchesVerifiedLink =
-    typeof authLinkFirebaseUid === 'string' &&
-    authLinkFirebaseUid.trim().length > 0 &&
-    record.localId === authLinkFirebaseUid.trim();
-  if (!matchesOwnUid && !matchesVerifiedLink) {
+  if (resolution.kind === 'AUTH_IDENTITY_DISABLED') {
+    throw new AdminPasswordResetError(
+      'AUTH_IDENTITY_DISABLED',
+      'La identidad de Firebase Authentication que utilizaría este usuario está deshabilitada. Reactívala conscientemente antes de restablecer la contraseña.'
+    );
+  }
+  if (resolution.kind === 'IDENTITY_ACCOUNT_MISMATCH') {
     throw new AdminPasswordResetError(
       'IDENTITY_ACCOUNT_MISMATCH',
       'La identidad de Firebase Authentication no corresponde a esta cuenta histórica (ni por UID ni por vínculo verificado). Operación detenida sin modificar nada.'
     );
   }
+  if (resolution.kind === 'IDENTITY_LINK_CONFLICT') {
+    throw new AdminPasswordResetError(
+      'IDENTITY_LINK_CONFLICT',
+      'La primera identidad con contraseña del usuario no coincide con el vínculo PASSWORD_LOCAL verificado de su cuenta. No se ha modificado ninguna credencial: revisa el vínculo antes de reintentar.'
+    );
+  }
+  const record = byEmail.get(resolution.matchedCandidate)!;
+  const matchedEmail = resolution.matchedCandidate;
 
   const importRecord = buildInitialPasswordImportRecord({
     localId: record.localId,

@@ -60,6 +60,14 @@ const SERVICIOS_STORAGE_KEY = 'cuadrantes_servicios_cache_v9';
 // Caché en memoria para modo Sandbox / offline
 let memoryCuadrantesCache: CuadranteMaestro[] = [];
 let memoryServiciosCache: Map<string, ServicioDia[]> = new Map();
+// Revisión monotónica del contenido de cuadrantes/servicios. Sólo cambia
+// cuando cambia el JSON persistido, no en cada lectura idéntica.
+let cuadrantesDataRevision = 0;
+let lastSerializedCuadrantes = '';
+let lastSerializedServicios = '';
+
+/** Revisión del contenido local de cuadrantes y servicios para consumidores. */
+export const getCuadrantesDataRevision = (): number => cuadrantesDataRevision;
 
 // Estado de las últimas lecturas para que la UI no confunda un fallo con un vacío.
 let lastCuadrantesLoadState: DataLoadState = { status: 'idle', message: null, at: 0 };
@@ -107,6 +115,7 @@ export const setMemoryServiciosTest = (cuadranteId: string, servicios: ServicioD
   saveLocalCache();
 };
 
+
 export const clearMemoryServiciosTest = () => {
   memoryServiciosCache.clear();
   saveLocalCache();
@@ -138,14 +147,24 @@ const loadLocalCache = () => {
 };
 
 const saveLocalCache = () => {
+  const nextCuadrantes = JSON.stringify(memoryCuadrantesCache);
+  const obj: Record<string, ServicioDia[]> = {};
+  memoryServiciosCache.forEach((val, key) => {
+    obj[key] = val;
+  });
+  const nextServicios = JSON.stringify(obj);
+  if (
+    nextCuadrantes !== lastSerializedCuadrantes ||
+    nextServicios !== lastSerializedServicios
+  ) {
+    lastSerializedCuadrantes = nextCuadrantes;
+    lastSerializedServicios = nextServicios;
+    cuadrantesDataRevision += 1;
+  }
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    localStorage.setItem(CUADRANTES_STORAGE_KEY, JSON.stringify(memoryCuadrantesCache));
-    const obj: Record<string, ServicioDia[]> = {};
-    memoryServiciosCache.forEach((val, key) => {
-      obj[key] = val;
-    });
-    localStorage.setItem(SERVICIOS_STORAGE_KEY, JSON.stringify(obj));
+    localStorage.setItem(CUADRANTES_STORAGE_KEY, nextCuadrantes);
+    localStorage.setItem(SERVICIOS_STORAGE_KEY, nextServicios);
   } catch (e) {
     console.warn('Error saving cuadrantes to localStorage:', e);
   }
@@ -183,6 +202,7 @@ export const asegurarCuadranteInicial = async (tipoServicio: TipoServicio = 'GUA
 /**
  * Obtiene la lista de todos los cuadrantes (opcionalmente filtrados por grupo)
  */
+
 const fetchCuadrantes = async (options?: { tipoServicio?: TipoServicio }): Promise<CuadranteMaestro[]> => {
   lastCuadrantesLoadState = loadingState();
   loadLocalCache();
@@ -1885,12 +1905,82 @@ export const aplicarCambioServiciosAutorizado = async (params: {
       }
     }
     if (srvDevIndex !== -1) {
-      srvDevActual = { ...copiaServicios[srvDevIndex] };
+      // Si la devolución es el MISMO servicio (permuta U.S. Diurno ↔ Nocturno
+      // del mismo día, o Servicio ↔ Imaginaria U.G. del mismo día), hay que
+      // aplicar la contraprestación sobre el objeto ya modificado del servicio
+      // principal; de lo contrario se parte de una copia previa y se revierte
+      // el primer cambio al guardar.
+      const srvDevEsElPrincipal = srvDevIndex === srvIndex;
+      srvDevActual = srvDevEsElPrincipal
+        ? srvActual
+        : { ...copiaServicios[srvDevIndex] };
       const motivoDevolucion = `PERMUTA AUTORIZADA (${codigoVerificacion}): Devolución acordada de ${solicitud.destinatarioNombre} a ${solicitud.solicitanteNombre}`;
 
       let slotDevAsignado = false;
 
-      if (isUS) {
+      if (srvDevEsElPrincipal) {
+        // Permuta dentro del mismo servicio/día (U.S. Diurno ↔ Nocturno o
+        // U.G. Servicio ↔ Imaginaria): la devolución se aplica por el slot
+        // pactado, no buscando al destinatario, porque el servicio principal
+        // ya fue reasignado en el objeto consolidado.
+        const slotDevTipo: SlotServicioTipo | undefined = solicitud.servicioDevolucionSlot;
+        if (isUS) {
+          const dDevTit = srvDevActual.diurno?.titulares || [];
+          const nDevTit = srvDevActual.nocturno?.titulares || [];
+          if (slotDevTipo === 'diurno_1' && dDevTit[0]) {
+            dDevTit[0] = { ...dDevTit[0], personaIdReal: solicitud.solicitantePersonaId, motivoCambio: motivoDevolucion, tipoOrigen: 'MODIFICADO_MANUAL' };
+            slotDevAsignado = true;
+          } else if (slotDevTipo === 'diurno_2' && dDevTit[1]) {
+            dDevTit[1] = { ...dDevTit[1], personaIdReal: solicitud.solicitantePersonaId, motivoCambio: motivoDevolucion, tipoOrigen: 'MODIFICADO_MANUAL' };
+            slotDevAsignado = true;
+          } else if (slotDevTipo === 'nocturno_1' && nDevTit[0]) {
+            nDevTit[0] = { ...nDevTit[0], personaIdReal: solicitud.solicitantePersonaId, motivoCambio: motivoDevolucion, tipoOrigen: 'MODIFICADO_MANUAL' };
+            slotDevAsignado = true;
+          } else if (slotDevTipo === 'nocturno_2' && nDevTit[1]) {
+            nDevTit[1] = { ...nDevTit[1], personaIdReal: solicitud.solicitantePersonaId, motivoCambio: motivoDevolucion, tipoOrigen: 'MODIFICADO_MANUAL' };
+            slotDevAsignado = true;
+          } else if (slotDevTipo === 'imaginaria_us' && srvDevActual.imaginaria) {
+            srvDevActual.imaginaria = { ...srvDevActual.imaginaria, personaIdReal: solicitud.solicitantePersonaId, motivoCambio: motivoDevolucion, tipoOrigen: 'MODIFICADO_MANUAL' };
+            slotDevAsignado = true;
+          }
+        } else {
+          if ((slotDevTipo === 'rol1_1' || slotDevTipo === 'rol1_2') && srvDevActual.titulares?.rol1?.[0]) {
+            const idx = slotDevTipo === 'rol1_2' && srvDevActual.titulares.rol1[1] ? 1 : 0;
+            srvDevActual.titulares.rol1[idx] = {
+              ...srvDevActual.titulares.rol1[idx],
+              personaIdReal: solicitud.solicitantePersonaId,
+              tipoOrigen: 'MODIFICADO_MANUAL',
+              motivoCambio: motivoDevolucion,
+            };
+            slotDevAsignado = true;
+          } else if ((slotDevTipo === 'rol2_1' || slotDevTipo === 'rol2_2') && srvDevActual.titulares?.rol2?.[0]) {
+            const idx = slotDevTipo === 'rol2_2' && srvDevActual.titulares.rol2[1] ? 1 : 0;
+            srvDevActual.titulares.rol2[idx] = {
+              ...srvDevActual.titulares.rol2[idx],
+              personaIdReal: solicitud.solicitantePersonaId,
+              tipoOrigen: 'MODIFICADO_MANUAL',
+              motivoCambio: motivoDevolucion,
+            };
+            slotDevAsignado = true;
+          } else if ((slotDevTipo === 'imaginaria_rol1' || slotDevTipo === 'rol1_imag') && srvDevActual.imaginarias?.rol1) {
+            srvDevActual.imaginarias.rol1 = {
+              ...srvDevActual.imaginarias.rol1,
+              personaIdReal: solicitud.solicitantePersonaId,
+              tipoOrigen: 'MODIFICADO_MANUAL',
+              motivoCambio: motivoDevolucion,
+            };
+            slotDevAsignado = true;
+          } else if ((slotDevTipo === 'imaginaria_rol2' || slotDevTipo === 'rol2_imag') && srvDevActual.imaginarias?.rol2) {
+            srvDevActual.imaginarias.rol2 = {
+              ...srvDevActual.imaginarias.rol2,
+              personaIdReal: solicitud.solicitantePersonaId,
+              tipoOrigen: 'MODIFICADO_MANUAL',
+              motivoCambio: motivoDevolucion,
+            };
+            slotDevAsignado = true;
+          }
+        }
+      } else if (isUS) {
         const dDevTit = srvDevActual.diurno?.titulares || [];
         const nDevTit = srvDevActual.nocturno?.titulares || [];
 
@@ -1997,7 +2087,14 @@ export const aplicarCambioServiciosAutorizado = async (params: {
         }
       }
 
-      copiaServicios[srvDevIndex] = srvDevActual;
+      if (srvDevEsElPrincipal) {
+        // Consolidar ambos lados de la permuta en el mismo día sobre el
+        // servicio principal ya actualizado.
+        Object.assign(srvActual, srvDevActual);
+        copiaServicios[srvIndex] = srvActual;
+      } else {
+        copiaServicios[srvDevIndex] = srvDevActual;
+      }
     }
   }
 
@@ -2072,6 +2169,16 @@ export const aplicarCambioServiciosAutorizado = async (params: {
       targetCidB = cMatchB.id;
     }
     srvDevActual.cuadranteId = targetCidB!;
+  }
+  const srvDevComparteServicioPrincipal = Boolean(
+    srvDevActual && srvDevIndex === srvIndex
+  );
+  if (srvDevComparteServicioPrincipal) {
+    // Una única escritura del servicio consolidado evita pisar el cambio.
+    targetCidB = targetCidA;
+    srvDevActual.cuadranteId = targetCidA;
+    Object.assign(srvActual, srvDevActual);
+    copiaServicios[srvIndex] = srvActual;
   }
 
   // 4. Guardar en memoria y persistir localmente para cada cuadrante
@@ -2165,7 +2272,7 @@ export const aplicarCambioServiciosAutorizado = async (params: {
       }));
     }
 
-    if (srvDevActual && targetCidB) {
+    if (srvDevActual && targetCidB && !srvDevComparteServicioPrincipal) {
       const srvDevRef = doc(db, CUADRANTES_COLLECTION, targetCidB, 'servicios', srvDevActual.id);
       batch.update(srvDevRef, sanitizeForFirestore({ ...srvDevActual }));
 

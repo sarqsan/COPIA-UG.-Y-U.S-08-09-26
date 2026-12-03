@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { getApprovedAliasUS } from '../../utils/aliasHelper';
 import {
   EvaluacionCandidatoUS,
@@ -31,6 +31,31 @@ interface SelectorTransparenteCandidatosUSProps {
   onSelectServicioPermutaKey?: (key: string) => void;
 }
 
+export type PestañaCandidatosUS = 'COMPATIBLES' | 'SIN_RECIPROCIDAD' | 'INCOMPATIBLES';
+
+/**
+ * Evita quedarse en una pestaña vacía cuando los datos se cargan después del
+ * primer render. Devuelve la pestaña vigente si sigue teniendo candidatos; si
+ * quedó vacía, salta a la primera categoría con resultados.
+ */
+export function resolverPestañaCandidatosUS(
+  previa: PestañaCandidatosUS,
+  conteos: { compatibles: number; sinReciprocidad: number; incompatibles: number },
+  seleccionExplicita = false
+): PestañaCandidatosUS {
+  const disponibles: Record<PestañaCandidatosUS, number> = {
+    COMPATIBLES: conteos.compatibles,
+    SIN_RECIPROCIDAD: conteos.sinReciprocidad,
+    INCOMPATIBLES: conteos.incompatibles,
+  };
+  // Si el usuario eligió expresamente una pestaña y sigue teniendo datos, se
+  // respeta. En caso contrario se prioriza la primera categoría útil.
+  if (seleccionExplicita && disponibles[previa] > 0) return previa;
+  if (conteos.compatibles > 0) return 'COMPATIBLES';
+  if (conteos.sinReciprocidad > 0) return 'SIN_RECIPROCIDAD';
+  return 'INCOMPATIBLES';
+}
+
 export const SelectorTransparenteCandidatosUS: React.FC<SelectorTransparenteCandidatosUSProps> = ({
   modalidad,
   resultado,
@@ -42,9 +67,32 @@ export const SelectorTransparenteCandidatosUS: React.FC<SelectorTransparenteCand
   const { compatibles, sinReciprocidad, incompatibles, totalEvaluados } = resultado;
 
   // Estado de pestaña activa: 'COMPATIBLES' | 'SIN_RECIPROCIDAD' | 'INCOMPATIBLES'
-  const [pestañaActiva, setPestañaActiva] = useState<'COMPATIBLES' | 'SIN_RECIPROCIDAD' | 'INCOMPATIBLES'>(
+  const [pestañaActiva, setPestañaActiva] = useState<PestañaCandidatosUS>(
     compatibles.length > 0 ? 'COMPATIBLES' : sinReciprocidad.length > 0 ? 'SIN_RECIPROCIDAD' : 'INCOMPATIBLES'
   );
+
+  // La pestaña inicial se calcula con los datos disponibles en el primer
+  // render. Como personas/servicios pueden terminar de cargar después, hay
+  // que reevaluarla: si aparecen compatibles no se queda en «Incompatibles»
+  // (ni en una categoría vacía) mostrando un falso «no hay compañeros».
+  const seleccionExplicitaRef = useRef(false);
+  const pestañaVisible = resolverPestañaCandidatosUS(
+    pestañaActiva,
+    {
+      compatibles: compatibles.length,
+      sinReciprocidad: sinReciprocidad.length,
+      incompatibles: incompatibles.length,
+    },
+    seleccionExplicitaRef.current
+  );
+  useEffect(() => {
+    if (pestañaVisible !== pestañaActiva) setPestañaActiva(pestañaVisible);
+  }, [pestañaVisible, pestañaActiva]);
+
+  const seleccionarPestaña = (pestaña: PestañaCandidatosUS) => {
+    seleccionExplicitaRef.current = true;
+    setPestañaActiva(pestaña);
+  };
 
   // Control del acordeón de motivos desplegados por cada persona ID
   const [desplegados, setDesplegados] = useState<Record<string, boolean>>({});
@@ -179,18 +227,18 @@ export const SelectorTransparenteCandidatosUS: React.FC<SelectorTransparenteCand
         {/* Pestaña A: Compatibles */}
         <button
           type="button"
-          onClick={() => setPestañaActiva('COMPATIBLES')}
+          onClick={() => seleccionarPestaña('COMPATIBLES')}
           className={`py-2 px-2.5 rounded-lg font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
-            pestañaActiva === 'COMPATIBLES'
+            pestañaVisible === 'COMPATIBLES'
               ? 'bg-white text-emerald-800 shadow-xs border border-emerald-200'
               : 'text-slate-600 hover:text-slate-900'
           }`}
         >
-          <CheckCircle2 className={`w-3.5 h-3.5 ${pestañaActiva === 'COMPATIBLES' ? 'text-emerald-600' : 'text-slate-400'}`} />
+          <CheckCircle2 className={`w-3.5 h-3.5 ${pestañaVisible === 'COMPATIBLES' ? 'text-emerald-600' : 'text-slate-400'}`} />
           <span className="truncate">Compatibles</span>
           <span
             className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
-              pestañaActiva === 'COMPATIBLES' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'
+              pestañaVisible === 'COMPATIBLES' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'
             }`}
           >
             {compatibles.length}
@@ -201,18 +249,18 @@ export const SelectorTransparenteCandidatosUS: React.FC<SelectorTransparenteCand
         {modalidad === 'PERMUTA' && (
           <button
             type="button"
-            onClick={() => setPestañaActiva('SIN_RECIPROCIDAD')}
+            onClick={() => seleccionarPestaña('SIN_RECIPROCIDAD')}
             className={`py-2 px-2.5 rounded-lg font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
-              pestañaActiva === 'SIN_RECIPROCIDAD'
+              pestañaVisible === 'SIN_RECIPROCIDAD'
                 ? 'bg-white text-blue-900 shadow-xs border border-blue-200'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <ArrowRightLeft className={`w-3.5 h-3.5 ${pestañaActiva === 'SIN_RECIPROCIDAD' ? 'text-blue-600' : 'text-slate-400'}`} />
+            <ArrowRightLeft className={`w-3.5 h-3.5 ${pestañaVisible === 'SIN_RECIPROCIDAD' ? 'text-blue-600' : 'text-slate-400'}`} />
             <span className="truncate">Sin Devolución</span>
             <span
               className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
-                pestañaActiva === 'SIN_RECIPROCIDAD' ? 'bg-blue-100 text-blue-800' : 'bg-slate-200 text-slate-700'
+                pestañaVisible === 'SIN_RECIPROCIDAD' ? 'bg-blue-100 text-blue-800' : 'bg-slate-200 text-slate-700'
               }`}
             >
               {sinReciprocidad.length}
@@ -223,18 +271,18 @@ export const SelectorTransparenteCandidatosUS: React.FC<SelectorTransparenteCand
         {/* Pestaña B: Incompatibles */}
         <button
           type="button"
-          onClick={() => setPestañaActiva('INCOMPATIBLES')}
+          onClick={() => seleccionarPestaña('INCOMPATIBLES')}
           className={`py-2 px-2.5 rounded-lg font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
-            pestañaActiva === 'INCOMPATIBLES'
+            pestañaVisible === 'INCOMPATIBLES'
               ? 'bg-white text-rose-900 shadow-xs border border-rose-200'
               : 'text-slate-600 hover:text-slate-900'
           }`}
         >
-          <XCircle className={`w-3.5 h-3.5 ${pestañaActiva === 'INCOMPATIBLES' ? 'text-rose-600' : 'text-slate-400'}`} />
+          <XCircle className={`w-3.5 h-3.5 ${pestañaVisible === 'INCOMPATIBLES' ? 'text-rose-600' : 'text-slate-400'}`} />
           <span className="truncate">Incompatibles</span>
           <span
             className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
-              pestañaActiva === 'INCOMPATIBLES' ? 'bg-rose-100 text-rose-800' : 'bg-slate-200 text-slate-700'
+              pestañaVisible === 'INCOMPATIBLES' ? 'bg-rose-100 text-rose-800' : 'bg-slate-200 text-slate-700'
             }`}
           >
             {incompatibles.length}
@@ -247,7 +295,7 @@ export const SelectorTransparenteCandidatosUS: React.FC<SelectorTransparenteCand
         {/* ============================================================== */}
         {/* APARTADO A: COMPAÑEROS COMPATIBLES */}
         {/* ============================================================== */}
-        {pestañaActiva === 'COMPATIBLES' && (
+        {pestañaVisible === 'COMPATIBLES' && (
           <div className="space-y-2">
             {compatibles.length === 0 ? (
               <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 space-y-1">
@@ -358,7 +406,7 @@ export const SelectorTransparenteCandidatosUS: React.FC<SelectorTransparenteCand
         {/* ============================================================== */}
         {/* APARTADO C: SIN INTERCAMBIO RECÍPROCO VIABLE (Exclusivo Permutas) */}
         {/* ============================================================== */}
-        {modalidad === 'PERMUTA' && pestañaActiva === 'SIN_RECIPROCIDAD' && (
+        {modalidad === 'PERMUTA' && pestañaVisible === 'SIN_RECIPROCIDAD' && (
           <div className="space-y-2">
             <div className="p-2.5 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-900">
               <div className="flex items-center gap-1.5 font-bold">
@@ -436,7 +484,7 @@ export const SelectorTransparenteCandidatosUS: React.FC<SelectorTransparenteCand
         {/* ============================================================== */}
         {/* APARTADO B: COMPAÑEROS INCOMPATIBLES */}
         {/* ============================================================== */}
-        {pestañaActiva === 'INCOMPATIBLES' && (
+        {pestañaVisible === 'INCOMPATIBLES' && (
           <div className="space-y-2">
             <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-900">
               <div className="flex items-center gap-1.5 font-bold">

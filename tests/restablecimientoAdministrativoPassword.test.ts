@@ -11,6 +11,7 @@ import {
   deriveInitialCredentialsFromPersona,
   type PrivilegedPasswordResetService,
 } from '../server/adminPasswordResetService.js';
+import { resolveLoginIdentityForPasswordReset } from '../server/authIdentityResolution.js';
 import { signInWithEmailPasswordRest } from '../server/firebaseAuthRestClient.js';
 import {
   changePasswordViaServer,
@@ -296,7 +297,16 @@ class MockFirestoreRestServer {
 }
 
 class MockIdentityToolkitAuth {
-  readonly usersByEmail = new Map<string, { localId: string; email: string; password: string }>();
+  readonly usersByEmail = new Map<
+    string,
+    {
+      localId: string;
+      email: string;
+      password: string;
+      disabled?: boolean;
+      providerIds?: string[];
+    }
+  >();
   private seq = 1;
 
   newFirebaseUid(mockFs: MockFirestoreRestServer): string {
@@ -311,10 +321,21 @@ class MockIdentityToolkitAuth {
     return candidate;
   }
 
-  seed(email: string, password: string, localId?: string) {
+  seed(
+    email: string,
+    password: string,
+    localId?: string,
+    options?: { disabled?: boolean; providerIds?: string[] }
+  ) {
     const clean = email.trim().toLowerCase();
     const uid = localId || `fb-uid-${this.seq++}`;
-    this.usersByEmail.set(clean, { localId: uid, email: clean, password });
+    this.usersByEmail.set(clean, {
+      localId: uid,
+      email: clean,
+      password,
+      disabled: options?.disabled === true,
+      providerIds: options?.providerIds || ['password'],
+    });
     return uid;
   }
 
@@ -408,27 +429,59 @@ function buildPrivilegedStub(mockAuth: MockIdentityToolkitAuth): PrivilegedPassw
       const candidates = Array.from(
         new Set(candidateEmails.map((e) => String(e || '').trim().toLowerCase()).filter(Boolean))
       );
-      for (const email of candidates) {
-        const user = mockAuth.usersByEmail.get(email);
-        if (!user) continue;
-        const ownUid = user.localId === cuentaUid;
-        const linkedUid =
-          typeof authLinkFirebaseUid === 'string' && authLinkFirebaseUid.trim().length > 0
-            ? user.localId === authLinkFirebaseUid.trim()
-            : false;
-        if (!ownUid && !linkedUid) {
-          throw new AdminPasswordResetError(
-            'IDENTITY_ACCOUNT_MISMATCH',
-            'La identidad de Firebase Authentication no corresponde a esta cuenta histórica (ni por UID ni por vínculo verificado). Operación detenida sin modificar nada.'
-          );
-        }
-        user.password = newPassword; // Toda la credencial nueva vive solo en memoria del mock.
-        return { uid: user.localId, email, preservedCorrespondence: true };
+      // Mismo orden e idéntica semántica que el login real y que el servicio
+      // de producción: primera identidad EXISTENTE con contraseña; si no
+      // corresponde a la cuenta (o contradice el vínculo) → fail-closed.
+      const existingIdentities = candidates
+        .map((email) => {
+          const user = mockAuth.usersByEmail.get(email);
+          if (!user) return null;
+          return {
+            uid: user.localId,
+            email: user.email,
+            disabled: user.disabled === true,
+            providerIds: user.providerIds || ['password'],
+            hasPassword: (user.providerIds || ['password']).includes('password'),
+          };
+        })
+        .filter((u): u is NonNullable<typeof u> => Boolean(u));
+      const resolution = resolveLoginIdentityForPasswordReset({
+        loginCandidateEmails: candidates,
+        existingIdentities,
+        cuentaUid,
+        verifiedPasswordLinkUid: authLinkFirebaseUid,
+      });
+      if (resolution.kind === 'AUTH_IDENTITY_NOT_FOUND') {
+        throw new AdminPasswordResetError(
+          'AUTH_IDENTITY_NOT_FOUND',
+          'No existe una identidad en Firebase Authentication para este usuario histórico. Utiliza «Activación inicial» para el primer acceso.'
+        );
       }
-      throw new AdminPasswordResetError(
-        'AUTH_IDENTITY_NOT_FOUND',
-        'No existe una identidad en Firebase Authentication para este usuario histórico. Utiliza «Activación inicial» para el primer acceso.'
-      );
+      if (resolution.kind === 'AUTH_IDENTITY_DISABLED') {
+        throw new AdminPasswordResetError(
+          'AUTH_IDENTITY_DISABLED',
+          'La identidad de Firebase Authentication que utilizaría este usuario está deshabilitada.'
+        );
+      }
+      if (resolution.kind === 'IDENTITY_ACCOUNT_MISMATCH') {
+        throw new AdminPasswordResetError(
+          'IDENTITY_ACCOUNT_MISMATCH',
+          'La identidad de Firebase Authentication no corresponde a esta cuenta histórica (ni por UID ni por vínculo verificado). Operación detenida sin modificar nada.'
+        );
+      }
+      if (resolution.kind === 'IDENTITY_LINK_CONFLICT') {
+        throw new AdminPasswordResetError(
+          'IDENTITY_LINK_CONFLICT',
+          'La primera identidad con contraseña del usuario no coincide con el vínculo PASSWORD_LOCAL verificado de su cuenta. No se ha modificado ninguna credencial.'
+        );
+      }
+      const user = mockAuth.usersByEmail.get(resolution.matchedCandidate)!;
+      user.password = newPassword; // Toda la credencial nueva vive solo en memoria del mock.
+      return {
+        uid: user.localId,
+        email: resolution.matchedCandidate,
+        preservedCorrespondence: true,
+      };
     },
   };
 }
@@ -994,6 +1047,130 @@ async function run() {
 
   const apiServer = http.createServer(app);
   await new Promise<void>((resolve) => apiServer.listen(0, '127.0.0.1', () => resolve()));
+  // DOBLE IDENTIDAD (regresión del defecto real de acceso):
+  // cuenta con identidad canónica PROPIA (la que usa el login) y, además, un
+  // vínculo PASSWORD_LOCAL histórico a otra identidad heredada. El reset debe
+  // actuar sobre la canónica y NO sobre la heredada vinculada.
+  mockFs.docs.set('cuentas/user-doble-identidad-24', {
+    id: 'user-doble-identidad-24',
+    uid: 'user-doble-identidad-24',
+    personaId: null,
+    username: 'dobleidentidadrol1',
+    email: 'dobleidentidad.rol1@portal.es',
+    nombre: 'DOBLE IDENTIDAD',
+    rol: 'USUARIO',
+    tipoServicio: 'GUARDIA',
+    activo: true,
+    requiereCambioCredenciales: false,
+    fechaCreacion: nowIso,
+    ultimoAcceso: nowIso,
+  });
+  mockAuth.seed(
+    'dobleidentidadrol1@grupo.local',
+    'ClaveCanonica#Vigente2026!',
+    'user-doble-identidad-24'
+  );
+  const dobleLegacyUid = mockAuth.seed(
+    'dobleidentidad.rol1@portal.es',
+    'ClaveHeredada#Vigente2026!'
+  );
+  mockFs.docs.set(`auth_links/${dobleLegacyUid}`, {
+    firebaseUid: dobleLegacyUid,
+    cuentaUid: 'user-doble-identidad-24',
+    personaId: null,
+    authMethod: 'PASSWORD_LOCAL',
+    technicalEmail: 'dobleidentidad.rol1@portal.es',
+    fechaVinculacion: nowIso,
+  });
+
+  // Identidad canónica deshabilitada en Firebase Auth.
+  mockFs.docs.set('cuentas/user-auth-deshabilitado-25', {
+    id: 'user-auth-deshabilitado-25',
+    uid: 'user-auth-deshabilitado-25',
+    personaId: null,
+    username: 'authdeshabilitadorol1',
+    email: 'authdeshabilitadorol1@grupo.local',
+    nombre: 'AUTH DESHABILITADO',
+    rol: 'USUARIO',
+    tipoServicio: 'GUARDIA',
+    activo: true,
+    requiereCambioCredenciales: false,
+    fechaCreacion: nowIso,
+    ultimoAcceso: nowIso,
+  });
+  mockAuth.seed(
+    'authdeshabilitadorol1@grupo.local',
+    'ClaveDeshabilitada#2026!',
+    'user-auth-deshabilitado-25',
+    { disabled: true }
+  );
+
+  // Conflicto: el login usaría una identidad canónica AJENA, pero el vínculo
+  // PASSWORD_LOCAL verificado apunta a otra identidad. No se escribe nada.
+  mockFs.docs.set('cuentas/user-conflicto-vinculo-26', {
+    id: 'user-conflicto-vinculo-26',
+    uid: 'user-conflicto-vinculo-26',
+    personaId: null,
+    username: 'conflictovinculorol2',
+    email: 'conflictovinculorol2@grupo.local',
+    nombre: 'CONFLICTO VINCULO',
+    rol: 'USUARIO',
+    tipoServicio: 'GUARDIA',
+    activo: true,
+    requiereCambioCredenciales: false,
+    fechaCreacion: nowIso,
+    ultimoAcceso: nowIso,
+  });
+  mockAuth.seed('conflictovinculorol2@grupo.local', 'ClaveAjena#2026!', 'uid-canonico-ajeno');
+  const conflictoLegacyUid = mockAuth.seed(
+    'conflicto.vinculo.rol2@portal.es',
+    'ClaveVinculada#2026!'
+  );
+  mockFs.docs.set(`auth_links/${conflictoLegacyUid}`, {
+    firebaseUid: conflictoLegacyUid,
+    cuentaUid: 'user-conflicto-vinculo-26',
+    personaId: null,
+    authMethod: 'PASSWORD_LOCAL',
+    technicalEmail: 'conflicto.vinculo.rol2@portal.es',
+    fechaVinculacion: nowIso,
+  });
+
+  // Cuenta sin identidad Auth (pendiente real): debe indicar activación inicial.
+  mockFs.docs.set('cuentas/user-sin-identidad-27', {
+    id: 'user-sin-identidad-27',
+    uid: 'user-sin-identidad-27',
+    personaId: null,
+    username: 'sinidentidadrol1',
+    email: 'sinidentidadrol1@grupo.local',
+    nombre: 'SIN IDENTIDAD',
+    rol: 'USUARIO',
+    tipoServicio: 'GUARDIA',
+    activo: true,
+    requiereCambioCredenciales: false,
+    fechaCreacion: nowIso,
+    ultimoAcceso: nowIso,
+  });
+
+  // Identidad canónica sólo Google (sin proveedor password): no es usable por
+  // el formulario de usuario/contraseña.
+  mockFs.docs.set('cuentas/user-solo-google-28', {
+    id: 'user-solo-google-28',
+    uid: 'user-solo-google-28',
+    personaId: null,
+    username: 'sologooglerol1',
+    email: 'sologooglerol1@grupo.local',
+    nombre: 'SOLO GOOGLE',
+    rol: 'USUARIO',
+    tipoServicio: 'GUARDIA',
+    activo: true,
+    requiereCambioCredenciales: false,
+    fechaCreacion: nowIso,
+    ultimoAcceso: nowIso,
+  });
+  mockAuth.seed('sologooglerol1@grupo.local', 'NoUsable#2026!', 'user-solo-google-28', {
+    providerIds: ['google.com'],
+  });
+
   const apiBase = `http://127.0.0.1:${(apiServer.address() as AddressInfo).port}`;
   const failServer = http.createServer(appFailing);
   await new Promise<void>((resolve) => failServer.listen(0, '127.0.0.1', () => resolve()));
@@ -1073,6 +1250,128 @@ async function run() {
       assert.equal(manual.json.authUid, 'admin-2-uid');
       // Restablecer la clave de ADMIN2 para próximas pruebas de A dirigidas a GARCÍA
       mockAuth.usersByEmail.get('admin2@grupo.local')!.password = 'Admin2#ClaveReal2026!';
+    });
+
+    // T-01B — Doble identidad: el login usa la CANÓNICA; la temporal debe
+    // cambiar la canónica y dejar intacta la heredada vinculada.
+    await test('T-01B: reset con identidad canónica propia + heredada vinculada cambia la canónica (login real)', async () => {
+      const legacyPasswordBefore = mockAuth.usersByEmail.get(
+        'dobleidentidad.rol1@portal.es'
+      )!.password;
+      const r = await postJson(apiBase, '/api/admin/cuentas/restablecer-password', adminDirectToken, {
+        cuentaUid: 'user-doble-identidad-24',
+        mode: 'MANUAL',
+        temporaryPassword: 'Temporal#Doble2026!',
+        confirm: true,
+      });
+      assert.equal(r.status, 200, JSON.stringify(r.json));
+      assert.equal(r.json.identityEmail, 'dobleidentidadrol1@grupo.local');
+      assert.equal(r.json.authUid, 'user-doble-identidad-24');
+      assert.equal(r.json.identityCorrespondence, 'AUTH_UID_IGUAL_CUENTA_UID');
+      assert.equal(
+        mockAuth.usersByEmail.get('dobleidentidad.rol1@portal.es')!.password,
+        legacyPasswordBefore,
+        'la identidad heredada vinculada NO debe modificarse'
+      );
+      assert.equal(
+        mockAuth.usersByEmail.get('dobleidentidadrol1@grupo.local')!.password,
+        'Temporal#Doble2026!'
+      );
+
+      // El formulario entra con el identificador canónico y la temporal nueva.
+      const login = await loginViaServer({
+        identifier: 'dobleidentidadrol1',
+        password: 'Temporal#Doble2026!',
+        enableLegacyDomainFallback: true,
+        clientAuthAdapter: {
+          signInWithEmailAndPassword: async (technicalId, pwd) => {
+            const found = mockAuth.usersByEmail.get(technicalId);
+            if (!found || found.password !== pwd) {
+              const err: any = new Error('auth/invalid-credential');
+              err.code = 'auth/invalid-credential';
+              throw err;
+            }
+            const token = signTestFirebaseIdToken({
+              uid: found.localId,
+              email: found.email,
+              signInProvider: 'password',
+            });
+            return { getIdToken: async () => token };
+          },
+          signOut: async () => {},
+          fetchImpl: ((url: any, init?: any) => fetch(`${apiBase}${url}`, init)) as typeof fetch,
+        },
+      });
+      assert.equal(login.success, true, `login con temporal: ${login.error}`);
+      assert.equal(login.cuenta?.uid, 'user-doble-identidad-24');
+      assert.equal(login.passwordChangeRequired, true);
+    });
+
+    // T-01C — Identidad Auth deshabilitada: no se cambia contraseña.
+    await test('T-01C: identidad canónica deshabilitada en Auth → 409 y credencial intacta', async () => {
+      const before = mockAuth.usersByEmail.get('authdeshabilitadorol1@grupo.local')!.password;
+      const accountBefore = JSON.stringify(mockFs.docs.get('cuentas/user-auth-deshabilitado-25'));
+      const r = await postJson(apiBase, '/api/admin/cuentas/restablecer-password', adminDirectToken, {
+        cuentaUid: 'user-auth-deshabilitado-25',
+        mode: 'GENERATE',
+        confirm: true,
+      });
+      assert.equal(r.status, 409, JSON.stringify(r.json));
+      assert.equal(r.json.code, 'AUTH_IDENTITY_DISABLED');
+      assert.equal(
+        mockAuth.usersByEmail.get('authdeshabilitadorol1@grupo.local')!.password,
+        before
+      );
+      assert.equal(
+        JSON.stringify(mockFs.docs.get('cuentas/user-auth-deshabilitado-25')),
+        accountBefore,
+        'la cuenta no debe marcarse para cambio si no se escribió la identidad'
+      );
+    });
+
+    // T-01D — Conflicto identidad de login vs vínculo verificado.
+    await test('T-01D: conflicto identidad canónica/vínculo → 409 IDENTITY_LINK_CONFLICT, cero escrituras', async () => {
+      const canonicaBefore = mockAuth.usersByEmail.get('conflictovinculorol2@grupo.local')!.password;
+      const legacyBefore = mockAuth.usersByEmail.get('conflicto.vinculo.rol2@portal.es')!.password;
+      const r = await postJson(apiBase, '/api/admin/cuentas/restablecer-password', adminDirectToken, {
+        cuentaUid: 'user-conflicto-vinculo-26',
+        mode: 'GENERATE',
+        confirm: true,
+      });
+      assert.equal(r.status, 409, JSON.stringify(r.json));
+      assert.equal(r.json.code, 'IDENTITY_LINK_CONFLICT');
+      assert.equal(
+        mockAuth.usersByEmail.get('conflictovinculorol2@grupo.local')!.password,
+        canonicaBefore
+      );
+      assert.equal(
+        mockAuth.usersByEmail.get('conflicto.vinculo.rol2@portal.es')!.password,
+        legacyBefore
+      );
+    });
+
+    // T-01E — /cuentas sin Auth → activación inicial, sin crear nada.
+    await test('T-01E: cuenta sin identidad Auth → 409 AUTH_IDENTITY_NOT_FOUND y sin altas', async () => {
+      const sizeBefore = mockAuth.usersByEmail.size;
+      const r = await postJson(apiBase, '/api/admin/cuentas/restablecer-password', adminDirectToken, {
+        cuentaUid: 'user-sin-identidad-27',
+        mode: 'GENERATE',
+        confirm: true,
+      });
+      assert.equal(r.status, 409, JSON.stringify(r.json));
+      assert.equal(r.json.code, 'AUTH_IDENTITY_NOT_FOUND');
+      assert.equal(mockAuth.usersByEmail.size, sizeBefore);
+    });
+
+    // T-01F — Sólo identidad Google: no usable por usuario/contraseña.
+    await test('T-01F: identidad canónica sólo Google → 409 AUTH_IDENTITY_NOT_FOUND', async () => {
+      const r = await postJson(apiBase, '/api/admin/cuentas/restablecer-password', adminDirectToken, {
+        cuentaUid: 'user-solo-google-28',
+        mode: 'GENERATE',
+        confirm: true,
+      });
+      assert.equal(r.status, 409, JSON.stringify(r.json));
+      assert.equal(r.json.code, 'AUTH_IDENTITY_NOT_FOUND');
     });
 
     // T-02 — No autorizado
