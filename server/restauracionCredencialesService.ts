@@ -400,7 +400,10 @@ export async function fetchAllFirebaseAuthUsers(
     if (nextPageToken) url.searchParams.set('nextPageToken', nextPageToken);
     const resp = await fetchImpl(url.toString(), {
       method: 'GET',
-      headers: { Authorization: `Bearer ${accessToken}`, 'x-goog-user-project': cfg.projectId },
+      // Sin `x-goog-user-project`: en Identity Toolkit puede exigir permisos
+      // adicionales de Service Usage al token del propietario. La autorización
+      // real la aplica Google IAM con el permiso firebaseauth.users.get.
+      headers: { Authorization: `Bearer ${accessToken}` },
       signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS),
     });
     const json = await parseStrictJsonResponse(resp, 'Firebase Authentication (accounts:batchGet)', accessToken);
@@ -411,6 +414,73 @@ export async function fetchAllFirebaseAuthUsers(
     nextPageToken = typeof json.nextPageToken === 'string' ? json.nextPageToken : '';
   } while (nextPageToken);
   return users;
+}
+
+/**
+ * Lectura DIRIGIDA de identidades por correo y/o UID (`accounts:lookup`).
+ *
+ * Se usa para activación/restablecimiento individual: no descarga el censo
+ * completo de Authentication y evita convertir una consulta de una cuenta en
+ * un barrido global. Lanza errores HTTP tipificados para que el llamador
+ * distinga token inválido/caducado (401) de permisos IAM insuficientes (403).
+ */
+export async function fetchAuthUsersByCandidates(
+  cfg: FirestoreConfig,
+  accessToken: string,
+  candidates: { emails?: Array<string | null | undefined>; localIds?: Array<string | null | undefined> }
+): Promise<AuthUserLookup[]> {
+  const fetchImpl = cfg.fetchImpl ?? fetch;
+  const emails = Array.from(
+    new Set(
+      (candidates.emails || [])
+        .map((e) => String(e || '').trim().toLowerCase())
+        .filter(Boolean)
+    )
+  );
+  const localIds = Array.from(
+    new Set(
+      (candidates.localIds || [])
+        .map((u) => String(u || '').trim())
+        .filter(Boolean)
+    )
+  );
+  const users = new Map<string, AuthUserLookup>();
+  const lookup = async (body: Record<string, unknown>) => {
+    const resp = await fetchImpl(
+      `${IDENTITY_TOOLKIT_V1}/projects/${encodeURIComponent(cfg.projectId)}/accounts:lookup`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS),
+      }
+    );
+    const json: any = await resp.json().catch(() => null);
+    if (!resp.ok) {
+      const safeMsg = redact(
+        String(json?.error?.message || json?.error?.status || resp.statusText || 'error'),
+        [accessToken]
+      );
+      throw new Error(
+        `Firebase Authentication (accounts:lookup) rechazado (HTTP ${resp.status}): ${safeMsg}`
+      );
+    }
+    for (const raw of Array.isArray(json?.users) ? json.users : []) {
+      const uid = String(raw?.localId || '').trim();
+      if (uid && !users.has(uid)) users.set(uid, raw as AuthUserLookup);
+    }
+  };
+
+  for (let i = 0; i < emails.length; i += 100) {
+    await lookup({ email: emails.slice(i, i + 100) });
+  }
+  for (let i = 0; i < localIds.length; i += 100) {
+    await lookup({ localId: localIds.slice(i, i + 100) });
+  }
+  return Array.from(users.values());
 }
 
 export interface RestauracionInventory {
@@ -752,17 +822,27 @@ export async function resetPasswordForExistingIdentityWithOwnerToken(params: {
   const { cfg, accessToken, cuentaUid, candidateEmails, newPassword, authLinkFirebaseUid } = params;
   const { AdminPasswordResetError } = await import('./adminPasswordResetService.js');
 
-  // Lectura íntegra (1 sola llamada) de identidades; fail-closed ante rechazo de Google.
+  // Lectura DIRIGIDA de las identidades implicadas (candidatos de login y
+  // vínculo declarado). Evita depender de accounts:batchGet/listado completo,
+  // que exige un permiso más amplio y es innecesario para una sola cuenta.
   let authUsers: AuthUserLookup[];
   try {
-    authUsers = await fetchAllFirebaseAuthUsers(cfg, accessToken);
+    authUsers = await fetchAuthUsersByCandidates(cfg, accessToken, {
+      emails: candidateEmails,
+      localIds: [cuentaUid, authLinkFirebaseUid],
+    });
   } catch (err: any) {
     const raw = String(err?.message || 'error');
     const safe = raw.split(accessToken).join('[redactado]');
-    // token rechazado → 401 tipificado (el endpoint lo mapea sin tocar nada)
-    if (/\bHTTP 40[13]\b/.test(safe)) {
+    // token rechazado/caducado o permiso IAM insuficiente → error tipificado
+    if (/\bHTTP 401\b/.test(safe)) {
       throw new OwnerOauthTokenRejectedError(
-        'Google rechazó el token OAuth2 del propietario (caducado, fuera de alcance o sin permisos de administrador). Ninguna cuenta ha sido modificada.'
+        'Google rechazó el token OAuth2 del propietario (caducado o inválido). Ninguna cuenta ha sido modificada.'
+      );
+    }
+    if (/\bHTTP 403\b/.test(safe)) {
+      throw new OwnerOauthTokenRejectedError(
+        'El token OAuth2 es válido pero su principal no tiene permiso firebaseauth.users.get sobre este proyecto. Ninguna cuenta ha sido modificada.'
       );
     }
     throw new AdminPasswordResetError(

@@ -425,6 +425,49 @@ class MockIdentityToolkitAuth {
 function buildPrivilegedStub(mockAuth: MockIdentityToolkitAuth): PrivilegedPasswordResetService {
   return {
     mode: 'admin-sdk',
+    async lookupAuthIdentities(request) {
+      // El arnés modela una consulta real de Admin SDK: sólo se marca VERIFIED
+      // porque el doble de Auth conoce providerIds y password de cada identidad.
+      const emails = Array.from(
+        new Set((request.emails || []).map((e) => String(e || '').trim().toLowerCase()).filter(Boolean))
+      );
+      const uids = Array.from(
+        new Set((request.uids || []).map((u) => String(u || '').trim()).filter(Boolean))
+      );
+      const found = new Map<string, any>();
+      for (const email of emails) {
+        const user = mockAuth.usersByEmail.get(email);
+        if (!user) continue;
+        const providerIds = user.providerIds || ['password'];
+        found.set(user.localId, {
+          uid: user.localId,
+          email: user.email,
+          disabled: user.disabled === true,
+          providerIds,
+          hasPassword: providerIds.includes('password'),
+        });
+      }
+      for (const uid of uids) {
+        for (const user of mockAuth.usersByEmail.values()) {
+          if (user.localId !== uid) continue;
+          const providerIds = user.providerIds || ['password'];
+          found.set(user.localId, {
+            uid: user.localId,
+            email: user.email,
+            disabled: user.disabled === true,
+            providerIds,
+            hasPassword: providerIds.includes('password'),
+          });
+        }
+      }
+      return {
+        ok: true,
+        verified: true,
+        source: 'admin-sdk',
+        identities: Array.from(found.values()),
+        hasProviderData: true,
+      };
+    },
     async setPasswordForExistingIdentity({ cuentaUid, candidateEmails, newPassword, authLinkFirebaseUid }) {
       const candidates = Array.from(
         new Set(candidateEmails.map((e) => String(e || '').trim().toLowerCase()).filter(Boolean))
@@ -1632,13 +1675,27 @@ async function run() {
       assert.equal(r3.status, 409);
       assert.equal(r3.json.code, 'DUPLICATE_PERSONA_ACCOUNTS');
 
-      // d) Identidad Google de recuperación vinculada a la persona
+      // d) La recuperación Google vinculada NO impide activar el acceso
+      // ordinario independiente: se conserva el vínculo y se crea una
+      // identidad de contraseña distinta, sin duplicar la identidad Google.
+      const vegaGoogleLinkBefore = JSON.stringify(mockFs.docs.get(`auth_links/${vegaGoogleFbUid}`));
       const r4 = await postJson(apiBase, '/api/admin/cuentas/activacion-inicial', adminDirectToken, {
         cuentaUid: 'user-pers-vega-8',
         confirm: true,
       });
-      assert.equal(r4.status, 409);
-      assert.equal(r4.json.code, 'IDENTITY_ALREADY_LINKED');
+      assert.equal(r4.status, 200, JSON.stringify(r4.json));
+      assert.equal(r4.json.success, true);
+      assert.equal(r4.json.accountState?.passwordAuthStatus, 'ACTIVE');
+      assert.equal(r4.json.accountState?.hasGoogleRecoveryLink, true);
+      assert.ok(
+        mockAuth.usersByEmail.has('vegarol2@grupo.local'),
+        'debe crearse la identidad ordinaria derivada, no reutilizar la Google'
+      );
+      assert.equal(
+        JSON.stringify(mockFs.docs.get(`auth_links/${vegaGoogleFbUid}`)),
+        vegaGoogleLinkBefore,
+        'el vínculo Google de recuperación debe conservarse intacto'
+      );
 
       // e) EMAIL_EXISTS en Auth para el identificador derivado: detener sin sobrescribir
       const claveAjena = mockAuth.usersByEmail.get('blancorol2@grupo.local')!.password;

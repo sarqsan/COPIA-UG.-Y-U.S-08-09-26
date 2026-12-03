@@ -13,7 +13,7 @@
  */
 
 import { validateAliasAgainstPolicy, ALIAS_POLICY_VERSION } from '../server/aliasPolicyService';
-import { resolveCurrentAlias } from '../src/utils/aliasHelper';
+import { resolveApprovedAlias } from '../src/utils/aliasHelper';
 import { generateInitialMockPersonas } from '../src/services/seedService';
 
 export interface AliasAuditSummary {
@@ -39,7 +39,10 @@ export function auditarColeccionLocalDemo(): AliasAuditSummary {
   const hallazgos: AliasAuditSummary['hallazgosTecnicos'] = [];
 
   for (const p of demoPersonas) {
-    const alias = resolveCurrentAlias(null, p as any);
+    // Sólo se auditan alias expresamente aprobados. Los nombres históricos se
+    // representan enmascarados y no son alias: contarlos como tales produciría
+    // falsos incumplimientos masivos (39/39) sobre datos que no son alias.
+    const alias = resolveApprovedAlias(p);
     if (!alias) {
       sinAlias++;
       continue;

@@ -62,6 +62,14 @@ export interface PrivilegedPasswordResetResult {
 export interface PrivilegedPasswordResetService {
   readonly mode: 'admin-sdk' | 'unconfigured';
   /**
+   * Lectura puntual de identidades reales para estado/activación coherente.
+   * Opcional: las implementaciones de prueba antiguas no la declaran.
+   */
+  lookupAuthIdentities?(request: {
+    emails?: string[];
+    uids?: string[];
+  }): Promise<import('./authIdentityLookup.js').AuthIdentityLookupResult>;
+  /**
    * Sobrescribe la contraseña de la PRIMERA identidad EXISTENTE entre `candidateEmails`
    * (canónico primero y luego heredados, en orden de confianza).
    * Verifica la correspondencia con `cuentaUid` (auth uid === cuenta.uid, o
@@ -82,6 +90,15 @@ interface FirebaseAdminAuthLike {
     email?: string | null;
     disabled?: boolean;
     providerData?: Array<{ providerId?: string | null }>;
+  }>;
+  getUsers(identifiers: Array<{ uid: string } | { email: string }>): Promise<{
+    users: Array<{
+      uid: string;
+      email?: string | null;
+      disabled?: boolean;
+      providerData?: Array<{ providerId?: string | null }>;
+    }>;
+    notFound: unknown[];
   }>;
   updateUser(uid: string, properties: { password?: string }): Promise<{ uid: string }>;
 }
@@ -128,6 +145,14 @@ export function createAdminPasswordResetServiceFromEnv(): PrivilegedPasswordRese
     mode: process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim() || process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim()
       ? 'admin-sdk'
       : 'unconfigured',
+
+    async lookupAuthIdentities(request) {
+      const { createAdminSdkAuthIdentityLookup } = await import('./authIdentityLookup.js');
+      const lookup = createAdminSdkAuthIdentityLookup({
+        getAuth: async () => (await getAuth()) as any,
+      });
+      return lookup.lookup(request);
+    },
 
     async setPasswordForExistingIdentity({ cuentaUid, candidateEmails, newPassword, authLinkFirebaseUid }) {
       const auth = await getAuth();

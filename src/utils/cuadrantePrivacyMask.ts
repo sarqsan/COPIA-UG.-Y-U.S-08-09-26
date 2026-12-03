@@ -17,7 +17,7 @@
  * operativas de U.G. / U.S.
  */
 
-import { maskDisplayName } from './nameMask';
+import { MASK_VISIBLE_PREFIX, maskDisplayName } from './nameMask';
 
 export interface CuadranteExportPrivacyOptions {
   /** true únicamente para administradores (Administrador Principal y ADMIN2). */
@@ -40,18 +40,10 @@ export interface CuadranteExportPrivacyOptions {
  * - "Al"       -> "Al"
  */
 export function maskThirdPartyAlias(rawText: string): string {
-  if (typeof rawText !== 'string') return '';
-  const trimmed = rawText.trim();
-  if (!trimmed) return '';
-
-  const chars = Array.from(trimmed);
-  if (chars.length <= 3) {
-    return trimmed;
-  }
-
-  const visiblePrefix = chars.slice(0, 3).join('');
-  const maskedSuffix = '*'.repeat(chars.length - 3);
-  return `${visiblePrefix}${maskedSuffix}`;
+  // Una sola fuente de verdad: misma máscara que listados, exportaciones y
+  // directorio. Conserva 3 caracteres alfanuméricos Unicode y oculta también
+  // espacios/signos (evita delatar la estructura del nombre).
+  return maskDisplayName(rawText, MASK_VISIBLE_PREFIX);
 }
 
 /**

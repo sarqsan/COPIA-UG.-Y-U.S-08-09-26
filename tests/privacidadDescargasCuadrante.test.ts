@@ -439,7 +439,10 @@ async function main() {
 
     // Rol indeterminable (sin options) => FAIL-CLOSED: se enmascara el texto recibido
     assert.equal(formatAliasForCuadranteExport('Arquero', 'ug-p3'), 'Arq****');
-    assert.equal(formatAliasForCuadranteExport('MARTINEZ GARCIA'), 'MAR***** ******');
+    assert.equal(
+      formatAliasForCuadranteExport('MARTINEZ GARCIA'),
+      maskDisplayName('MARTINEZ GARCIA')
+    );
   });
 
   await runTest('P1-03: Excel U.G. descargado por Administrador Principal y ADMIN2 muestra todos los alias completos', async () => {

@@ -111,37 +111,35 @@ export function buildUnitRosterForMonthlyCuadranteUG(
 
   const rosterById = new Map<string, Persona>();
 
-  if (idsEnCuadrante.size > 0) {
-    // 1. Incluir a todas las personas U.G. conocidas que participan en el cuadrante
-    ugPersonas.forEach((p) => {
-      if (idsEnCuadrante.has(p.id)) {
-        rosterById.set(p.id, p);
-      }
-    });
-
-    // 2. Respaldo seguro sin PII para cualquier ID asignado en servicios ausente en directorio
-    idsEnCuadrante.forEach((id) => {
-      if (!rosterById.has(id)) {
-        const neutral = getNeutralTemporaryAlias('GUARDIA');
-        rosterById.set(id, {
-          id,
-          nombre: neutral,
-          empleo: empleoInferidoPorId.get(id) || 'ROL 2',
-          grupo: 'U.G.',
-          tipoServicio: 'GUARDIA',
-          telefono: '',
-          activo: true,
-          notas: '',
-          fechaCreacion: '',
-          fechaActualizacion: '',
-        });
-      }
-    });
-  } else {
-    ugPersonas
-      .filter((p) => p.activo)
-      .forEach((p) => rosterById.set(p.id, p));
-  }
+  // Se conserva SIEMPRE la plantilla U.G. activa conocida, aunque los
+  // servicios cargados sean parciales (p. ej. sólo el cuadrante propio o una
+  // lectura desde caché). La versión anterior, cuando había IDs en servicios,
+  // descartaba a cualquier compañero que no apareciera en ellos: el cuadrante
+  // podía mostrar a una persona y, a la vez, la permuta afirmar que no existía.
+  // Los IDs asignados que falten en el directorio siguen teniendo respaldo
+  // neutro sin PII; nunca se pierden por una proyección incompleta.
+  ugPersonas.forEach((p) => {
+    if (p.activo || idsEnCuadrante.has(p.id)) {
+      rosterById.set(p.id, p);
+    }
+  });
+  idsEnCuadrante.forEach((id) => {
+    if (!rosterById.has(id)) {
+      const neutral = getNeutralTemporaryAlias('GUARDIA');
+      rosterById.set(id, {
+        id,
+        nombre: neutral,
+        empleo: empleoInferidoPorId.get(id) || 'ROL 2',
+        grupo: 'U.G.',
+        tipoServicio: 'GUARDIA',
+        telefono: '',
+        activo: true,
+        notas: '',
+        fechaCreacion: '',
+        fechaActualizacion: '',
+      });
+    }
+  });
 
   const sortByRotacionYAlias = (a: Persona, b: Persona) => {
     const ordA = a.ordenRotacion ?? 999;

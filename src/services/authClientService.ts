@@ -1788,6 +1788,17 @@ export interface CuentaAuthStatusItem {
   accesoSuspensionFecha?: string | null;
   accesoSuspensionAdminUid?: string | null;
   accesoReactivacionFecha?: string | null;
+  /**
+   * Estado de acceso resuelto por la MISMA fuente compartida del servidor.
+   * `authAccessVerified` sólo es true si se contrastó contra Firebase Auth
+   * (Admin SDK / token propietario); un vínculo histórico no basta.
+   */
+  authAccessState?: 'ACTIVATED' | 'PENDING_ACTIVATION' | 'CONFLICT' | 'NOT_FOUND';
+  authAccessCode?: string;
+  authAccessVerified?: boolean;
+  authAccessMessage?: string;
+  authAccessCanActivateInitial?: boolean;
+  authAccessCanResetPassword?: boolean;
 }
 
 export interface GrupoAuthSummary {
@@ -1986,6 +1997,8 @@ export async function activarAccesoCuentaAdmin(params: {
   temporaryPassword?: string;
   existingPassword?: string;
   newPassword?: string;
+  /** Token OAuth2 de corta duración aportado por el propietario; sólo en memoria. */
+  ownerOauthToken?: string;
 }): Promise<ActivarAccesoCuentaResult> {
   if (!getAuthSessionToken()) {
     return { success: false, error: 'Sesión no autenticada.' };
@@ -2005,6 +2018,79 @@ export async function activarAccesoCuentaAdmin(params: {
     };
   } catch {
     return { success: false, error: 'Error de conexión al activar las credenciales.' };
+  }
+}
+
+export interface DiagnosticoAuthCuentaItem {
+  cuentaUid: string;
+  username: string;
+  verification: 'VERIFIED' | 'UNVERIFIED';
+  state: 'ACTIVATED' | 'PENDING_ACTIVATION' | 'CONFLICT' | 'NOT_FOUND';
+  code: string;
+  message: string;
+  canActivateInitial: boolean;
+  canResetPassword: boolean;
+  loginCandidates: string[];
+  matchedIdentity: {
+    uid: string;
+    email: string;
+    providerIds: string[];
+    disabled: boolean;
+  } | null;
+  identityCount: number;
+  linksCount: number;
+}
+
+/**
+ * Diagnóstico puntual de identidades reales con token OAuth2 del propietario.
+ *
+ * El token viaja una sola vez y nunca se almacena ni devuelve. La autorización
+ * efectiva la concede Google IAM (`firebaseauth.users.get`) sobre el proyecto
+ * configurado en servidor; no se afirma una verificación local de propiedad.
+ *
+ * NO escribe datos de negocio ni modifica Firebase Auth. El servidor SÍ puede
+ * persistir un registro mínimo de auditoría en auditLogs, sin token ni secretos.
+ */
+export async function diagnosticarAccesoAuthAdmin(params: {
+  cuentaUids: string[];
+  ownerOauthToken: string;
+}): Promise<{
+  success: boolean;
+  verified?: boolean;
+  source?: string;
+  cuentas?: DiagnosticoAuthCuentaItem[];
+  authorization?: {
+    actor: 'ADMIN_EXPLICITAMENTE_AUTORIZADO';
+    requiredPermission: 'firebaseauth.users.get';
+    projectId: string;
+    auditPersisted: true;
+    businessWrites: false;
+    authWrites: false;
+  };
+  code?: string;
+  error?: string;
+}> {
+  if (!getAuthSessionToken()) {
+    return { success: false, error: 'Sesión no autenticada.' };
+  }
+  try {
+    const res = await fetch('/api/admin/cuentas/estado-auth/diagnostico', {
+      method: 'POST',
+      headers: buildAuthenticatedHeaders(),
+      cache: 'no-store',
+      body: JSON.stringify({
+        cuentaUids: params.cuentaUids.slice(0, 25),
+        ownerOauthToken: params.ownerOauthToken,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    return {
+      ...(data as any),
+      success: Boolean(res.ok && data?.success),
+      error: res.ok && data?.success ? undefined : data?.error || 'No se pudo completar el diagnóstico.',
+    };
+  } catch {
+    return { success: false, error: 'Error de conexión al diagnosticar el acceso.' };
   }
 }
 
@@ -2087,6 +2173,8 @@ export async function activacionInicialCuentaAdmin(params: {
   confirm: true;
   mode?: 'GENERATE' | 'MANUAL';
   temporaryPassword?: string;
+  /** Token OAuth2 de corta duración aportado por el propietario; sólo en memoria. */
+  ownerOauthToken?: string;
 }): Promise<ActivacionInicialCuentaResult> {
   if (!getAuthSessionToken()) {
     return { success: false, error: 'Sesión no autenticada.' };
@@ -2120,11 +2208,13 @@ export interface ActivarAccesoLoteResponse {
     errors: number;
   };
   results?: ActivarAccesoCuentaResult[];
+  code?: string;
   error?: string;
 }
 
 export async function activarAccesoLoteAdmin(
-  cuentaUids: string[]
+  cuentaUids: string[],
+  options?: { ownerOauthToken?: string }
 ): Promise<ActivarAccesoLoteResponse> {
   if (!getAuthSessionToken()) {
     return { success: false, error: 'Sesión no autenticada.' };
@@ -2134,12 +2224,18 @@ export async function activarAccesoLoteAdmin(
       method: 'POST',
       headers: buildAuthenticatedHeaders(),
       cache: 'no-store',
-      body: JSON.stringify({ cuentaUids }),
+      body: JSON.stringify({
+        cuentaUids,
+        ...(options?.ownerOauthToken
+          ? { ownerOauthToken: options.ownerOauthToken }
+          : {}),
+      }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data?.success) {
       return {
         success: false,
+        code: data?.code,
         error: data?.error || 'No se pudo procesar el lote de activación.',
       };
     }

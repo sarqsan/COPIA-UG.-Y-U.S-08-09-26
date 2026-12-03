@@ -862,11 +862,40 @@ async function run() {
     idTokenVerifyOptions: zeroIamVerifyOptions,
   });
 
+  const privilegedLookupStub = {
+    mode: 'admin-sdk' as const,
+    async lookupAuthIdentities(request: { emails?: string[]; uids?: string[] }) {
+      const found = new Map<string, any>();
+      const emails = new Set((request.emails || []).map((e) => String(e || '').trim().toLowerCase()));
+      const uids = new Set((request.uids || []).map((u) => String(u || '').trim()));
+      for (const user of fakeAuth.usersByUid.values()) {
+        if (!emails.has(user.email.toLowerCase()) && !uids.has(user.localId)) continue;
+        found.set(user.localId, {
+          uid: user.localId,
+          email: user.email,
+          disabled: user.disabled === true,
+          providerIds: [user.provider],
+          hasPassword: user.provider === 'password',
+        });
+      }
+      return {
+        ok: true,
+        verified: true,
+        source: 'admin-sdk' as const,
+        identities: Array.from(found.values()),
+        hasProviderData: true,
+      };
+    },
+    async setPasswordForExistingIdentity() {
+      throw new Error('no usado por esta suite');
+    },
+  };
   const { app } = await createServerApp({
     enableFrontendMiddleware: false,
     disableRateLimit: true,
     store: zeroIamStore,
     zeroIamVerifyOptions,
+    privilegedPasswordService: privilegedLookupStub,
   });
 
   const appServer = http.createServer(app);
