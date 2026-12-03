@@ -16,6 +16,7 @@ import {
   ADMIN_2_DATA,
 } from './seedService';
 import { reportDataAccessIssue, clearDataAccessIssue } from './dataAccessDiagnostics';
+import { recordFirestoreRead } from './firestoreReadUsage';
 import { sanitizeForFirestore } from '../utils/firestoreSanitizer';
 import { hashPasswordPbkdf2, generateSalt } from '../utils/cryptoHelper';
 import { validateStrongPassword } from '../utils/passwordPolicy';
@@ -68,6 +69,7 @@ export const clearCuentasMemoryCache = () => {
 export const getCuentas = async (): Promise<Cuenta[]> => {
   try {
     const snap = await getDocs(collection(db, CUENTAS_COLLECTION));
+    recordFirestoreRead('cuentas', 'getDocs', snap.size);
     if (!snap.empty) {
       const list: Cuenta[] = [];
       snap.forEach((d) => {
@@ -118,6 +120,7 @@ export const getCuentaByUid = async (uid: string): Promise<Cuenta | null> => {
   if (!uid) return null;
   try {
     const snap = await getDoc(doc(db, CUENTAS_COLLECTION, uid));
+    recordFirestoreRead('cuentas', 'getDoc', snap.exists() ? 1 : 0);
     if (snap.exists()) {
       const data = snap.data() as Cuenta;
       return sanitizeCuentaForClient({
@@ -194,7 +197,13 @@ export const crearCuenta = async (
   cuentaData: Omit<Cuenta, 'id' | 'fechaCreacion' | 'ultimoAcceso' | 'activo'> & {
     activo?: boolean;
   },
-  adminInfo: { uid: string; nombre: string }
+  adminInfo: { uid: string; nombre: string },
+  options?: {
+    /** Lista ya cargada para reconciliar sin otra lectura completa. */
+    existingCuentas?: Cuenta[];
+    /** Evita releer /cuentas tras una alta dentro de un lote. */
+    skipReload?: boolean;
+  }
 ): Promise<Cuenta> => {
   assertNotImpersonating('crearCuenta');
 
@@ -229,10 +238,12 @@ export const crearCuenta = async (
     console.warn('Escritura Firestore diferida para cuenta:', error);
   }
 
-  const actuales = await getCuentas();
-  const filtered = actuales.filter((c) => c.uid !== newCuenta.uid);
-  filtered.push(sanitizeCuentaForClient(newCuenta));
-  saveLocalCuentas(filtered);
+  if (!options?.skipReload) {
+    const actuales = options?.existingCuentas || (await getCuentas());
+    const filtered = actuales.filter((c) => c.uid !== newCuenta.uid);
+    filtered.push(sanitizeCuentaForClient(newCuenta));
+    saveLocalCuentas(filtered);
+  }
 
   await registrarAuditLog({
     adminUid: adminInfo.uid,
@@ -502,9 +513,11 @@ export const asegurarCuentasParaPersonas = async (
         activo: p.activo ?? true,
         requiereCambioCredenciales: true,
       },
-      { uid: 'sistema-sync', nombre: 'Sistema' }
+      { uid: 'sistema-sync', nombre: 'Sistema' },
+      { existingCuentas: updatedList, skipReload: true }
     );
     updatedList.push(created);
+    byPersonaId.set(p.id, created);
   }
 
   saveLocalCuentas(updatedList);

@@ -25,6 +25,7 @@ import {
 import { db } from '../firebase/config';
 import { assertNotImpersonating, isImpersonating } from '../utils/impersonationGuard';
 import { getApprovedAliasUS } from '../utils/aliasHelper';
+import { recordFirestoreRead } from './firestoreReadUsage';
 import {
   fetchOperationalAusenciasUSViaServer,
   sincronizarIndicesZeroIamAdmin,
@@ -1127,6 +1128,7 @@ export const subscribeSolicitudesAusenciaUS = (
     const unsubscribe = onSnapshot(
       q,
       (snapshot) => {
+        recordFirestoreRead('ausencias_us', 'onSnapshot', snapshot.size);
         const validFirestoreItems: SolicitudAusenciaUS[] = [];
         snapshot.forEach((docSnap) => {
           const it = docSnap.data() as SolicitudAusenciaUS & { eliminadoLogico?: boolean };

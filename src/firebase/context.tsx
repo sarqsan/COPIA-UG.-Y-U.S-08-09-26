@@ -11,7 +11,8 @@ import { doc, getDoc } from 'firebase/firestore';
 import { auth, db } from './config';
 import { Cuenta, Notificacion, Persona, RolUsuario } from '../types';
 import { getCuentaByUid, registrarAccesoCuenta } from '../services/cuentasService';
-import { getPersonas } from '../services/personasService';
+import { getPersonas, getPersonasLoadState } from '../services/personasService';
+import { DataLoadState } from '../services/dataLoadState';
 import {
   initFCMClient,
   desregistrarSuscripcionWebPushVapid,
@@ -68,6 +69,10 @@ export interface AuthContextType {
   currentPersona: Persona | null;
   currentAlias: string | null;
   personas: Persona[];
+  /** Estado de la carga de personas: éxito, caché, error o cargando. */
+  personasLoad: DataLoadState;
+  /** Reintenta la carga de personas de la sesión activa. */
+  refreshPersonas: () => Promise<void>;
   rol: RolUsuario | null;
   isAdmin: boolean;
   isUsuario: boolean;
@@ -146,6 +151,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [realAdminCuenta, setRealAdminCuenta] = useState<Cuenta | null>(null);
   const [currentPersona, setCurrentPersona] = useState<Persona | null>(null);
   const [personas, setPersonas] = useState<Persona[]>([]);
+  const [personasLoad, setPersonasLoad] = useState<DataLoadState>({
+    status: 'idle',
+    message: null,
+    at: 0,
+  });
   const [notificaciones, setNotificaciones] = useState<Notificacion[]>([]);
   const [dataProtectionStatus, setDataProtectionStatus] = useState<DataProtectionStatus | null>(null);
   const [authSessionInfo, setAuthSessionInfo] = useState<AuthSessionInfo | null>(null);
@@ -195,6 +205,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           : lista;
 
       setPersonas(hydratedLista);
+      setPersonasLoad(getPersonasLoadState());
       if (cuenta.personaId) {
         const match = hydratedLista.find((p) => p.id === cuenta.personaId) || null;
         setCurrentPersona(match);
@@ -202,7 +213,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setCurrentPersona(null);
       }
     } catch {
+      setPersonasLoad({
+        status: 'error',
+        message: 'No se ha podido cargar el personal. Reintenta antes de solicitar una permuta o un cambio.',
+        at: Date.now(),
+      });
       setCurrentPersona(null);
+    }
+  };
+
+  const refreshPersonas = async () => {
+    if (latestCuentaRef.current) {
+      await loadPersonasForSession(latestCuentaRef.current);
     }
   };
 
@@ -794,6 +816,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         currentPersona,
         currentAlias,
         personas,
+        personasLoad,
+        refreshPersonas,
         rol,
         isAdmin,
         isUsuario,

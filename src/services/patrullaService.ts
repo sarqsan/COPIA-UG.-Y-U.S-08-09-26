@@ -25,6 +25,7 @@ import {
 } from '../types/patrullaTypes';
 import { crearNotificacion } from './notificacionesService';
 import { reportDataAccessIssue, clearDataAccessIssue } from './dataAccessDiagnostics';
+import { recordFirestoreRead } from './firestoreReadUsage';
 import { getDiaSemanaUTC, generarRangoFechasPuras } from '../utils/dateUtils';
 import { esDiaEspecial } from './diasEspecialesService';
 import { obtenerPersonalEnServicioOImaginaria } from './cuadranteService';
@@ -487,6 +488,7 @@ export const getPatrullas = async (filtro?: {
     const colRef = collection(db, PATRULLAS_COLLECTION);
     const q = query(colRef, orderBy('numeroSecuencial', 'asc'));
     const snap = await getDocs(q);
+    recordFirestoreRead('patrullas', 'getDocs', snap.size);
 
     const items: Patrulla[] = [];
     snap.forEach((docSnap) => {

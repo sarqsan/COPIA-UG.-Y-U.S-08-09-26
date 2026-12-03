@@ -34,6 +34,14 @@ import {
 } from './cuadranteUSGeneratorService';
 import { generateInitialMockPersonas } from './seedService';
 import { reportDataAccessIssue, clearDataAccessIssue } from './dataAccessDiagnostics';
+import { recordFirestoreRead } from './firestoreReadUsage';
+import {
+  DataLoadState,
+  cachedState,
+  errorState,
+  loadingState,
+  successState,
+} from './dataLoadState';
 import { getPersonas } from './personasService';
 import { asegurarCuentasParaPersonas } from './cuentasService';
 import { sincronizarIndicesZeroIamAdmin } from './authClientService';
@@ -52,6 +60,17 @@ const SERVICIOS_STORAGE_KEY = 'cuadrantes_servicios_cache_v9';
 // Caché en memoria para modo Sandbox / offline
 let memoryCuadrantesCache: CuadranteMaestro[] = [];
 let memoryServiciosCache: Map<string, ServicioDia[]> = new Map();
+
+// Estado de las últimas lecturas para que la UI no confunda un fallo con un vacío.
+let lastCuadrantesLoadState: DataLoadState = { status: 'idle', message: null, at: 0 };
+const serviciosLoadStates = new Map<string, DataLoadState>();
+// Peticiones simultáneas idénticas comparten una única lectura.
+const inFlightCuadrantesReads = new Map<string, Promise<CuadranteMaestro[]>>();
+const inFlightServiciosReads = new Map<string, Promise<ServicioDia[]>>();
+
+export const getCuadrantesLoadState = (): DataLoadState => lastCuadrantesLoadState;
+export const getServiciosLoadState = (cuadranteId: string): DataLoadState =>
+  serviciosLoadStates.get(cuadranteId) || { status: 'idle', message: null, at: 0 };
 
 // Helper para normalizar tipoServicio en cualquier cuadrante
 export const normalizeCuadrante = (c: any): CuadranteMaestro => {
@@ -164,12 +183,15 @@ export const asegurarCuadranteInicial = async (tipoServicio: TipoServicio = 'GUA
 /**
  * Obtiene la lista de todos los cuadrantes (opcionalmente filtrados por grupo)
  */
-export const getCuadrantes = async (options?: { tipoServicio?: TipoServicio }): Promise<CuadranteMaestro[]> => {
+const fetchCuadrantes = async (options?: { tipoServicio?: TipoServicio }): Promise<CuadranteMaestro[]> => {
+  lastCuadrantesLoadState = loadingState();
   loadLocalCache();
   const reqTipo = options?.tipoServicio || 'GUARDIA';
   try {
     const colRef = collection(db, CUADRANTES_COLLECTION);
     const byId = new Map<string, CuadranteMaestro>();
+    let unitServedFromCacheOnly = false;
+    let globalFromCacheOnly = false;
 
     if (options?.tipoServicio) {
       // C-02: Consultas filtradas compatibles con firestore.rules ("Rules are not filters")
@@ -187,6 +209,19 @@ export const getCuadrantes = async (options?: { tipoServicio?: TipoServicio }): 
             ];
 
       const settled = await Promise.allSettled(unitQueries.map((uq) => getDocs(uq)));
+      let allSuccessfulFromCache = true;
+      let totalDocs = 0;
+      let successfulQueries = 0;
+      for (const res of settled) {
+        if (res.status === 'fulfilled') {
+          successfulQueries += 1;
+          recordFirestoreRead('cuadrantes', 'getDocs', res.value.size);
+          totalDocs += res.value.size;
+          if (!res.value.metadata.fromCache) allSuccessfulFromCache = false;
+        }
+      }
+      unitServedFromCacheOnly =
+        successfulQueries === settled.length && allSuccessfulFromCache && totalDocs === 0;
       let anySuccess = false;
       for (const res of settled) {
         if (res.status === 'fulfilled') {
@@ -208,6 +243,8 @@ export const getCuadrantes = async (options?: { tipoServicio?: TipoServicio }): 
       // Consulta global reservada a sesiones ADMIN (p. ej. respaldos o mantenimiento)
       const q = query(colRef, orderBy('fechaCreacion', 'desc'));
       const snapshot = await getDocs(q);
+      recordFirestoreRead('cuadrantes', 'getDocs', snapshot.size);
+      globalFromCacheOnly = snapshot.metadata.fromCache && snapshot.empty;
       snapshot.forEach((docSnap) => {
         const item = docSnap.data() as CuadranteMaestro & { eliminadoLogico?: boolean };
         if (!item.eliminadoLogico) {
@@ -217,8 +254,35 @@ export const getCuadrantes = async (options?: { tipoServicio?: TipoServicio }): 
       });
     }
 
-    // Consulta ejecutada con éxito (con o sin documentos): el panel puede diferenciar "sin datos" de "fallo"
+    const fromCacheOnly = options?.tipoServicio ? unitServedFromCacheOnly : globalFromCacheOnly;
+    if (fromCacheOnly) {
+      // Firestore resolvió sin servidor y sin documentos. Solo puede afirmarse
+      // que hay datos si existen en este dispositivo para la unidad solicitada.
+      const localForType = options?.tipoServicio
+        ? memoryCuadrantesCache.filter(
+            (c) => (c.tipoServicio || 'GUARDIA') === options.tipoServicio
+          )
+        : memoryCuadrantesCache;
+      if (localForType.length > 0) {
+        lastCuadrantesLoadState = cachedState();
+        clearDataAccessIssue('cuadrantes');
+        return localForType;
+      }
+      // No se inicializa un cuadrante nuevo a partir de una lectura no
+      // confirmada por el servidor: eso podría crear datos por un falso vacío.
+      lastCuadrantesLoadState = errorState(
+        'No se han podido cargar los cuadrantes: el servidor no ha respondido y no hay datos guardados en este dispositivo.'
+      );
+      reportDataAccessIssue(
+        'cuadrantes',
+        Object.assign(new Error('Firestore sirvió una consulta vacía solo desde caché local.'), {
+          code: 'unavailable',
+        })
+      );
+      return [] as CuadranteMaestro[];
+    }
     clearDataAccessIssue('cuadrantes');
+    lastCuadrantesLoadState = successState();
 
     const todosCuadrantes = Array.from(byId.values());
     
@@ -269,6 +333,10 @@ export const getCuadrantes = async (options?: { tipoServicio?: TipoServicio }): 
   } catch (err: any) {
     reportDataAccessIssue('cuadrantes', err);
     console.warn('Lectura Firestore de cuadrantes diferida (usando memoria):', err.message || err);
+    lastCuadrantesLoadState =
+      memoryCuadrantesCache.length > 0
+        ? cachedState()
+        : errorState('No se han podido cargar los cuadrantes. Reintenta antes de continuar.');
   }
 
   const filtered = [...memoryCuadrantesCache]
@@ -285,6 +353,26 @@ export const getCuadrantes = async (options?: { tipoServicio?: TipoServicio }): 
   }
 
   return filtered;
+};
+
+/**
+ * Obtiene cuadrantes compartiendo la misma petición cuando varias vistas la
+ * solicitan a la vez. La deduplicación sólo dura mientras la lectura está en
+ * vuelo: nunca sirve datos obsoletos tras una escritura.
+ */
+export const getCuadrantes = async (options?: {
+  tipoServicio?: TipoServicio;
+}): Promise<CuadranteMaestro[]> => {
+  const key = options?.tipoServicio || '__ALL__';
+  const existing = inFlightCuadrantesReads.get(key);
+  if (existing) return existing;
+  const promise = fetchCuadrantes(options).finally(() => {
+    if (inFlightCuadrantesReads.get(key) === promise) {
+      inFlightCuadrantesReads.delete(key);
+    }
+  });
+  inFlightCuadrantesReads.set(key, promise);
+  return promise;
 };
 
 /**
@@ -307,18 +395,33 @@ export const getCuadranteById = async (
   return found ? normalizeCuadrante(found) : null;
 };
 
-/**
- * Obtiene todos los servicios (días) pertenecientes a un cuadrante
- */
-export const getServiciosByCuadranteId = async (
+const fetchServiciosByCuadranteId = async (
   cuadranteId: string
 ): Promise<ServicioDia[]> => {
+  serviciosLoadStates.set(cuadranteId, loadingState());
   const cachedLocal = memoryServiciosCache.get(cuadranteId) || [];
   let servicios: ServicioDia[] = [];
+  let readFailed = false;
   try {
     const srvCol = collection(db, CUADRANTES_COLLECTION, cuadranteId, 'servicios');
     const q = query(srvCol, orderBy('fecha', 'asc'));
     const snapshot = await getDocs(q);
+    recordFirestoreRead('servicios', 'getDocs', snapshot.size);
+    const servedFromCacheOnly = snapshot.metadata.fromCache && snapshot.empty;
+    const servedFromCacheWithData = snapshot.metadata.fromCache && !snapshot.empty;
+    if (servedFromCacheWithData) {
+      serviciosLoadStates.set(cuadranteId, cachedState());
+    }
+    if (servedFromCacheOnly && cachedLocal.length > 0) {
+      // Hay datos locales del cuadrante: se sirven como caché, no como vacío.
+      serviciosLoadStates.set(cuadranteId, cachedState());
+      servicios = cachedLocal;
+    } else if (servedFromCacheOnly) {
+      throw Object.assign(
+        new Error('Firestore sirvió servicios vacíos solo desde caché local.'),
+        { code: 'unavailable' }
+      );
+    }
     snapshot.forEach((docSnap) => {
       servicios.push(docSnap.data() as ServicioDia);
     });
@@ -348,11 +451,24 @@ export const getServiciosByCuadranteId = async (
       saveLocalCache();
     }
   } catch (err: any) {
+    readFailed = true;
+    reportDataAccessIssue('cuadrantes', err);
     console.warn('Lectura de servicios de cuadrante diferida (usando memoria):', err.message || err);
   }
 
   if (servicios.length === 0) {
     servicios = cachedLocal;
+  }
+
+  if (readFailed) {
+    serviciosLoadStates.set(
+      cuadranteId,
+      servicios.length > 0
+        ? cachedState()
+        : errorState('No se han podido cargar los servicios del cuadrante. Reintenta antes de continuar.')
+    );
+  } else if (getServiciosLoadState(cuadranteId).status !== 'cached') {
+    serviciosLoadStates.set(cuadranteId, successState());
   }
 
   // Si son servicios de la U.S. y no tienen ediciones manuales previas, aplicar normalización estricta (7h/laborable, 24 y 31 Dic festivos 0h)
@@ -382,6 +498,25 @@ export const getServiciosByCuadranteId = async (
   }
 
   return servicios;
+};
+
+
+/**
+ * Comparte lecturas simultáneas del mismo cuadrante; no mantiene caché temporal
+ * para no servir servicios anteriores a una permuta o modificación recién escrita.
+ */
+export const getServiciosByCuadranteId = async (
+  cuadranteId: string
+): Promise<ServicioDia[]> => {
+  const existing = inFlightServiciosReads.get(cuadranteId);
+  if (existing) return existing;
+  const promise = fetchServiciosByCuadranteId(cuadranteId).finally(() => {
+    if (inFlightServiciosReads.get(cuadranteId) === promise) {
+      inFlightServiciosReads.delete(cuadranteId);
+    }
+  });
+  inFlightServiciosReads.set(cuadranteId, promise);
+  return promise;
 };
 
 /**
