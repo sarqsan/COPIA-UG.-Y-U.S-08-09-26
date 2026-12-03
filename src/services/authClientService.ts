@@ -273,6 +273,15 @@ export function mapFirebaseClientAuthError(
     };
   }
 
+  if (upperCode === 'FIRESTORE_QUOTA_EXHAUSTED') {
+    return {
+      code: 'FIRESTORE_QUOTA_EXHAUSTED',
+      message:
+        options?.fallbackMessage ||
+        'El servicio de datos ha agotado temporalmente su capacidad gratuita diaria. Inténtalo de nuevo más tarde.',
+    };
+  }
+
   if (
     lowerCode === 'auth/popup-closed-by-user' ||
     lowerCode === 'auth/cancelled-popup-request' ||

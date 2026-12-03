@@ -38,6 +38,15 @@ const INITIAL_NOTIFICATIONS: Notificacion[] = [
 // Caché en memoria para entorno de desarrollo / fallback sin conexión
 let memoryNotificacionesCache: Notificacion[] = [...INITIAL_NOTIFICATIONS];
 
+// Lecturas recientes y suscripciones compartidas: la misma sesión puede tener
+// AuthContext + Header + Portal escuchando exactamente las mismas consultas.
+// Se comparte el listener de Firestore, no la entrega ni el filtrado por usuario.
+const NOTIFICACIONES_READ_CACHE_TTL_MS = 8000;
+const notificacionesReadCache = new Map<
+  string,
+  { expiresAt: number; promise: Promise<Notificacion[]> }
+>();
+
 const notifyLocalListeners = () => {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('notificaciones_updated'));
@@ -67,6 +76,9 @@ const saveNotifStorage = (notify: boolean = true) => {
     console.warn('Error guardando notificaciones en localStorage:', e);
   }
   if (notify) {
+    // Las escrituras locales invalidan la caché de lectura para no servir datos
+    // anteriores a la propia acción del usuario.
+    notificacionesReadCache.clear();
     notifyLocalListeners();
   }
 };
@@ -173,7 +185,7 @@ export const crearNotificacion = async (params: {
  * C-02: Para usuarios ordinarios ejecuta exclusivamente consultas filtradas compatibles
  * con firestore.rules (destinatarioPersonaId, destinatarioUid y globales de su unidad).
  */
-export const getNotificaciones = async (
+const fetchNotificaciones = async (
   personaId?: string | null,
   uid?: string | null,
   isAdmin: boolean = false,
@@ -327,8 +339,43 @@ export const getNotificaciones = async (
 };
 
 /**
+ * Lectura deduplicada durante unos segundos. AuthContext, Header, Portal y el
+ * modal pueden pedir la misma lista al abrirse; se reutiliza la misma promesa
+ * sin alterar el filtrado final por persona/UID/rol.
+ */
+export const getNotificaciones = (
+  personaId?: string | null,
+  uid?: string | null,
+  isAdmin: boolean = false,
+  tipoServicio?: TipoServicio
+): Promise<Notificacion[]> => {
+  const key = JSON.stringify([personaId || '', uid || '', isAdmin, tipoServicio || '']);
+  const now = Date.now();
+  const cached = notificacionesReadCache.get(key);
+  if (cached && cached.expiresAt > now) {
+    return cached.promise;
+  }
+  const promise = fetchNotificaciones(personaId, uid, isAdmin, tipoServicio);
+  notificacionesReadCache.set(key, {
+    expiresAt: now + NOTIFICACIONES_READ_CACHE_TTL_MS,
+    promise,
+  });
+  return promise;
+};
+
+interface SharedNotifSubscription {
+  callbacks: Set<(notificaciones: Notificacion[]) => void>;
+  lastResult: Notificacion[] | null;
+  unsubscribe: () => void;
+}
+
+const sharedNotifSubscriptions = new Map<string, SharedNotifSubscription>();
+
+/**
  * Suscripción en tiempo real a las notificaciones para sincronización instantánea entre dispositivos.
  * C-02: Para usuarios ordinarios utiliza únicamente suscripciones filtradas compatibles con firestore.rules.
+ * Varias vistas con la misma sesión comparten los listeners de Firestore; cada una
+ * conserva su callback y el aislamiento de destinatario.
  */
 export const subscribeNotificaciones = (
   callback: (notificaciones: Notificacion[]) => void,
@@ -337,6 +384,41 @@ export const subscribeNotificaciones = (
   isAdmin: boolean = false,
   tipoServicio?: TipoServicio
 ): (() => void) => {
+  const subscriptionKey = JSON.stringify([
+    personaId || '',
+    uid || '',
+    isAdmin,
+    tipoServicio || '',
+  ]);
+
+  const existing = sharedNotifSubscriptions.get(subscriptionKey);
+  if (existing) {
+    existing.callbacks.add(callback);
+    // Los listeners ya establecidos no repiten su snapshot inicial: se entrega
+    // el último resultado conocido para conservar la semántica de suscripción.
+    if (existing.lastResult) {
+      const snapshot = existing.lastResult;
+      queueMicrotask(() => {
+        if (existing.callbacks.has(callback)) {
+          try {
+            callback(snapshot);
+          } catch {
+            // Un consumidor no puede romper la entrega al resto.
+          }
+        }
+      });
+    }
+    return () => {
+      const current = sharedNotifSubscriptions.get(subscriptionKey);
+      if (!current) return;
+      current.callbacks.delete(callback);
+      if (current.callbacks.size === 0) {
+        current.unsubscribe();
+        sharedNotifSubscriptions.delete(subscriptionKey);
+      }
+    };
+  }
+
   try {
     const colRef = collection(db, NOTIFICACIONES_COLLECTION);
     const targetQueries = isAdmin
@@ -358,6 +440,8 @@ export const subscribeNotificaciones = (
     if (targetQueries.length === 0) {
       return () => {};
     }
+
+    const callbacks = new Set<(notificaciones: Notificacion[]) => void>([callback]);
 
     const emitFiltered = (firestoreNotifs: Notificacion[]) => {
       const mergedMap = new Map<string, Notificacion>();
@@ -431,7 +515,14 @@ export const subscribeNotificaciones = (
         })
         .sort((a, b) => new Date(b.fechaCreacion).getTime() - new Date(a.fechaCreacion).getTime());
 
-      callback(resultado);
+      shared.lastResult = resultado;
+      callbacks.forEach((cb) => {
+        try {
+          cb(resultado);
+        } catch {
+          // Un consumidor no puede romper la entrega al resto.
+        }
+      });
     };
 
     const unsubscribers = targetQueries.map((qItem) =>
@@ -451,8 +542,23 @@ export const subscribeNotificaciones = (
       )
     );
 
+    const shared: SharedNotifSubscription = {
+      callbacks,
+      lastResult: null,
+      unsubscribe: () => {
+        unsubscribers.forEach((u) => u());
+      },
+    };
+    sharedNotifSubscriptions.set(subscriptionKey, shared);
+
     return () => {
-      unsubscribers.forEach((u) => u());
+      const current = sharedNotifSubscriptions.get(subscriptionKey);
+      if (!current) return;
+      current.callbacks.delete(callback);
+      if (current.callbacks.size === 0) {
+        current.unsubscribe();
+        sharedNotifSubscriptions.delete(subscriptionKey);
+      }
     };
   } catch (err: any) {
     console.warn('Error configurando listener de notificaciones:', err.message || err);

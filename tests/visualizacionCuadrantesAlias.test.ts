@@ -448,6 +448,8 @@ function buildMockAuthContext(params: {
       textoIdVigente: PROTECCION_DATOS_TEXTO_ID,
       aceptacionActual: null,
     },
+    notificaciones: [],
+    refreshNotificaciones: async () => {},
     dataProtectionAccepted: true,
     acceptDataProtectionNotice: async () => ({ success: true }),
     saveAliasDecision: async () => ({ success: true, estado: 'MANTENIDO' }),

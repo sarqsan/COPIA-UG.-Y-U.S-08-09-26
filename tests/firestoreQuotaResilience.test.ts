@@ -1,0 +1,338 @@
+/**
+ * Regresión: agotamiento de cuota diaria gratuita de Firestore y amplificación de lecturas.
+ *
+ * - El login no debe convertir un RESOURCE_EXHAUSTED en error interno genérico ni en
+ *   credenciales inválidas. Debe responder 503 con código/mensaje público seguro.
+ * - El mapeo cliente debe preservar ese código y ese mensaje.
+ * - Las optimizaciones de lecturas deben mantenerse: una sola consulta de incidencias y
+ *   patrullas por carga del portal, canal de notificaciones compartido, auditoría
+ *   administrativa bajo demanda y mantenimiento admin deduplicado por sesión.
+ */
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import type { AddressInfo } from 'node:net';
+
+import { createServerApp } from '../server';
+import { createInMemoryServerStore } from '../server/firebaseAdminStore';
+import { FirestoreRestError } from '../server/firestoreRestClient';
+import {
+  FIRESTORE_QUOTA_EXHAUSTED_CODE,
+  FIRESTORE_QUOTA_EXHAUSTED_PUBLIC_MESSAGE,
+  isFirestoreQuotaExhaustedError,
+} from '../server/firestoreQuota';
+import { mapFirebaseClientAuthError } from '../src/services/authClientService';
+import { getNotificaciones } from '../src/services/notificacionesService';
+import { hashPasswordScrypt } from '../server/securityConfig';
+import type { Cuenta, Persona } from '../src/types';
+
+const REPO_ROOT = process.cwd();
+let passed = 0;
+let failed = 0;
+
+async function test(name: string, fn: () => Promise<void> | void) {
+  try {
+    await fn();
+    passed += 1;
+    console.log(`  [PASS] ${name}`);
+  } catch (err: any) {
+    failed += 1;
+    console.error(`  [FAIL] ${name}`);
+    console.error(`         ${err?.stack || err?.message || err}`);
+  }
+}
+
+function readRepoFile(rel: string): string {
+  return fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+}
+
+async function listen(app: any): Promise<{ baseUrl: string; close: () => Promise<void> }> {
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const { port } = server.address() as AddressInfo;
+  return {
+    baseUrl: `http://127.0.0.1:${port}`,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+async function postJson(baseUrl: string, urlPath: string, body: any) {
+  const res = await fetch(`${baseUrl}${urlPath}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const raw = await res.text();
+  let parsed: any = null;
+  try {
+    parsed = raw ? JSON.parse(raw) : null;
+  } catch {
+    parsed = raw;
+  }
+  return { status: res.status, body: parsed, raw };
+}
+
+function buildAdmin(passwordHash: string, passwordSalt: string): Cuenta {
+  return {
+    id: 'admin-quota-1',
+    uid: 'admin-quota-1',
+    personaId: null,
+    username: 'adminquota',
+    email: 'admin.quota@example.invalid',
+    nombre: 'Administrador Cuota',
+    rol: 'ADMIN',
+    tipoServicio: 'GUARDIA',
+    activo: true,
+    requiereCambioCredenciales: false,
+    passwordHash,
+    passwordSalt,
+    hashAlgorithm: 'scrypt-v1',
+    mfaEnabled: false,
+    fechaCreacion: '2026-09-08T00:00:00.000Z',
+    ultimoAcceso: '2026-09-08T00:00:00.000Z',
+  } as Cuenta;
+}
+
+function countMatches(src: string, pattern: RegExp): number {
+  return (src.match(pattern) || []).length;
+}
+
+async function main() {
+  console.log('\n=== FIRESTORE QUOTA RESILIENCE & READ AMPLIFICATION ===\n');
+
+  process.env.AUTH_SESSION_SECRET =
+    process.env.AUTH_SESSION_SECRET || 'test-session-secret-0123456789abcdef0123456789abcdef';
+  process.env.CSV_HMAC_SECRET =
+    process.env.CSV_HMAC_SECRET || 'test-hmac-secret-fedcba9876543210fedcba9876543210';
+
+  const adminPassword = 'Adm1n!Cuota#2026$Ok';
+  const adminScrypt = hashPasswordScrypt(adminPassword);
+  const persona: Persona = {
+    id: 'pers-quota-1',
+    nombre: 'GARCIA CUOTA',
+    empleo: 'ROL 1',
+    grupo: 'U.G.',
+    tipoServicio: 'GUARDIA',
+    activo: true,
+    telefono: '600000000',
+  } as Persona;
+
+  // ---------- Clasificador de cuota ----------
+  await test('Q-01 clasifica RESOURCE_EXHAUSTED de Admin SDK y REST sin confundir otros errores', () => {
+    assert.equal(
+      isFirestoreQuotaExhaustedError(
+        new FirestoreRestError(429, 'RESOURCE_EXHAUSTED', 'Quota exceeded for quota metric.')
+      ),
+      true
+    );
+    assert.equal(
+      isFirestoreQuotaExhaustedError(
+        Object.assign(new Error('8 RESOURCE_EXHAUSTED: Quota exceeded.'), { code: 8 })
+      ),
+      true
+    );
+    assert.equal(isFirestoreQuotaExhaustedError(new Error('PERMISSION_DENIED')), false);
+    assert.equal(isFirestoreQuotaExhaustedError(new Error('network timeout')), false);
+    assert.equal(isFirestoreQuotaExhaustedError(null), false);
+  });
+
+  // ---------- Login real Express con fallo de lectura inyectado ----------
+  await test('Q-02 login devuelve 503 seguro cuando la lectura de cuenta agota cuota', async () => {
+    const baseStore = createInMemoryServerStore({
+      accounts: [buildAdmin(adminScrypt.hash, adminScrypt.salt)],
+      personas: [persona],
+    });
+    const quotaError = Object.assign(
+      new Error(
+        "Quota exceeded for quota metric 'Free daily read units per project (free tier database)'."
+      ),
+      { code: 8 }
+    );
+    const store = {
+      ...baseStore,
+      findAccountByIdentifier: async () => {
+        throw quotaError;
+      },
+    } as typeof baseStore;
+
+    const { app } = await createServerApp({
+      store,
+      allowedOrigins: ['https://portal-ug.example.com'],
+      enableFrontendMiddleware: false,
+      disableRateLimit: true,
+    });
+    const { baseUrl, close } = await listen(app);
+    try {
+      const res = await postJson(baseUrl, '/api/auth/login', {
+        identifier: 'adminquota',
+        password: adminPassword,
+      });
+      assert.equal(res.status, 503);
+      assert.equal(res.body?.success, false);
+      assert.equal(res.body?.code, FIRESTORE_QUOTA_EXHAUSTED_CODE);
+      assert.equal(res.body?.error, FIRESTORE_QUOTA_EXHAUSTED_PUBLIC_MESSAGE);
+      assert.ok(!String(res.raw).includes('Free daily read units'));
+      assert.ok(!String(res.raw).includes('firestore.googleapis.com'));
+      assert.ok(!String(res.raw).includes('project_number'));
+      assert.ok(!String(res.raw).includes('Error interno durante la verificación'));
+    } finally {
+      await close();
+    }
+  });
+
+  await test('Q-03 login conserva 401 de credenciales inválidas y 200 de acceso correcto', async () => {
+    const store = createInMemoryServerStore({
+      accounts: [buildAdmin(adminScrypt.hash, adminScrypt.salt)],
+      personas: [persona],
+    });
+    const { app } = await createServerApp({
+      store,
+      allowedOrigins: ['https://portal-ug.example.com'],
+      enableFrontendMiddleware: false,
+      disableRateLimit: true,
+    });
+    const { baseUrl, close } = await listen(app);
+    try {
+      const bad = await postJson(baseUrl, '/api/auth/login', {
+        identifier: 'adminquota',
+        password: 'ClaveIncorrecta!123',
+      });
+      assert.equal(bad.status, 401);
+      assert.equal(bad.body?.error, 'Usuario o contraseña incorrectos.');
+
+      const ok = await postJson(baseUrl, '/api/auth/login', {
+        identifier: 'adminquota',
+        password: adminPassword,
+      });
+      assert.equal(ok.status, 200);
+      assert.equal(ok.body?.success, true);
+      assert.ok(typeof ok.body?.sessionToken === 'string' && ok.body.sessionToken.length > 30);
+    } finally {
+      await close();
+    }
+  });
+
+  await test('Q-04 el mapeo cliente expone el mensaje temporal de cuota y no el error interno', () => {
+    const mapped = mapFirebaseClientAuthError(
+      { code: FIRESTORE_QUOTA_EXHAUSTED_CODE },
+      { fallbackMessage: FIRESTORE_QUOTA_EXHAUSTED_PUBLIC_MESSAGE }
+    );
+    assert.equal(mapped.code, FIRESTORE_QUOTA_EXHAUSTED_CODE);
+    assert.equal(mapped.message, FIRESTORE_QUOTA_EXHAUSTED_PUBLIC_MESSAGE);
+    assert.ok(!mapped.message.includes('Error interno durante la verificación'));
+    assert.ok(!mapped.message.includes('RESOURCE_EXHAUSTED'));
+  });
+
+  // ---------- Controles estáticos de amplificación ----------
+  await test('Q-05 el portal lee incidencias una vez por carga y filtra por cuadrante en memoria', () => {
+    const src = readRepoFile('src/pages/UserPortalPage.tsx');
+    assert.ok(src.includes('incidenciasCargadas = await getIncidenciasAusencia()'));
+    assert.ok(src.includes('incidenciasCargadas.filter((i) => i.cuadranteId === c.id)'));
+    assert.equal(
+      countMatches(src, /await getIncidenciasAusencia\(/g),
+      1,
+      'UserPortalPage no debe repetir la consulta completa de incidencias dentro del bucle'
+    );
+  });
+
+  await test('Q-06 el portal comparte una sola lectura de patrullas y actualiza desde caché local', () => {
+    const src = readRepoFile('src/pages/UserPortalPage.tsx');
+    assert.equal(
+      countMatches(src, /await getPatrullas\(/g),
+      1,
+      'UserPortalPage debe leer la colección de patrullas una sola vez por carga'
+    );
+    assert.ok(src.includes('todasPats.filter('));
+    assert.ok(src.includes('p.personaId === currentPersona.id || p.personaOriginalId === currentPersona.id'));
+    assert.ok(src.includes('getPatrullasDesdeCacheLocal({ personaId: currentPersona.id })'));
+    assert.ok(!src.includes('await getPatrullas({ personaId: currentPersona.id })'));
+  });
+
+  await test('Q-07 el canal de notificaciones se comparte por sesión y conserva entrega aislada', () => {
+    const service = readRepoFile('src/services/notificacionesService.ts');
+    assert.ok(service.includes('const sharedNotifSubscriptions = new Map<string, SharedNotifSubscription>()'));
+    assert.ok(service.includes('const NOTIFICACIONES_READ_CACHE_TTL_MS = 8000'));
+    assert.ok(service.includes('existing.callbacks.add(callback)'));
+    assert.ok(service.includes('lastResult'));
+    assert.ok(service.includes('notificacionesReadCache.clear()'));
+    assert.ok(service.includes("where('destinatarioPersonaId', '==', personaId)"));
+    assert.ok(service.includes("where('destinatarioUid', '==', uid)"));
+    assert.ok(service.includes("where('esParaTodos', '==', true)"));
+
+    const context = readRepoFile('src/firebase/context.tsx');
+    assert.ok(context.includes('const unsubscribe = subscribeNotificaciones('));
+    assert.ok(context.includes('dispatcher.processIncomingNotifications(notifs)'));
+    assert.ok(context.includes('refreshNotificaciones'));
+
+    const header = readRepoFile('src/components/common/Header.tsx');
+    assert.ok(!header.includes('subscribeNotificaciones'));
+    assert.ok(!header.includes('getNotificaciones'));
+
+    const portal = readRepoFile('src/pages/UserPortalPage.tsx');
+    assert.ok(!portal.includes('subscribeNotificaciones'));
+    assert.ok(!portal.includes('getNotificaciones'));
+    assert.ok(!portal.includes("addEventListener('notificaciones_updated'"));
+  });
+
+  await test('Q-07b lecturas concurrentes de notificaciones comparten exactamente la misma promesa', () => {
+    const p1 = getNotificaciones('persona-x', 'uid-x', false, 'GUARDIA');
+    const p2 = getNotificaciones('persona-x', 'uid-x', false, 'GUARDIA');
+    const p3 = getNotificaciones('persona-y', 'uid-y', false, 'GUARDIA');
+    assert.equal(p1, p2, 'misma sesión/clave debe reutilizar la promesa durante 8s');
+    assert.notEqual(p1, p3, 'destinatarios distintos no deben compartir lectura');
+    return Promise.allSettled([p1, p3]).then(() => undefined);
+  });
+
+  await test('Q-08 AdminLayout carga auditoría sólo bajo demanda y deduplica mantenimiento de sesión', () => {
+    const src = readRepoFile('src/components/layout/AdminLayout.tsx');
+    assert.ok(!src.includes('getAuditLogs({ maxResults: 100 }),'));
+    assert.ok(src.includes('const loadAuditLogsForView = async'));
+    assert.ok(src.includes("persona || tab === 'historial' ? 100 : tab === 'inicio' ? 5 : 0"));
+    assert.ok(src.includes('ensureAdminSessionMaintenance'));
+    assert.ok(src.includes('hasAdminSessionFlag'));
+    assert.ok(src.includes('obtenerFechaDiaStr()'));
+    assert.ok(src.includes('auditLogsRequestRef'));
+    assert.ok(src.includes('latestAuditRequestKeyRef'));
+    // El mantenimiento ya no se lanza dentro del fetch de datos.
+    const fetchStart = src.indexOf('const fetchAllData = async () => {');
+    const fetchEnd = src.indexOf('const verificarAvisoProgramado');
+    const fetchBody = src.slice(fetchStart, fetchEnd);
+    assert.ok(!fetchBody.includes('asegurarBackupDiario'));
+    assert.ok(!fetchBody.includes('sincronizarIndicesZeroIamAdmin'));
+  });
+
+  await test('Q-09 AdminDashboard deduplica recargas operativas y el foco ya no es un bucle de lecturas', () => {
+    const src = readRepoFile('src/pages/AdminDashboardPage.tsx');
+    assert.ok(src.includes('const operationalLoadRef'));
+    assert.ok(src.includes('if (operationalLoadRef.current.inFlight)'));
+    assert.ok(src.includes('cargarDatosOperativos({ force: true })'));
+    assert.ok(src.includes('Date.now() - operationalLoadRef.current.lastStartedAt >= 60_000'));
+    assert.ok(!src.includes("window.addEventListener('notificaciones_updated', handleActualizacion)"));
+  });
+
+  await test('Q-10 la configuración del aviso programado cachea lecturas remotas y reintentos fallidos', () => {
+    const src = readRepoFile('src/services/emailAvisoManualService.ts');
+    assert.ok(src.includes('const CONFIG_REMOTE_CACHE_TTL_MS = 10 * 60 * 1000'));
+    assert.ok(src.includes('if (cacheFresh)'));
+    assert.ok(src.includes('cachedConfigFetchedAtMs = Date.now();'));
+  });
+
+  await test('Q-11 server.ts conserva 503 público de cuota también en rutas Zero-IAM', () => {
+    const src = readRepoFile('server.ts');
+    assert.ok(src.includes('isFirestoreQuotaExhaustedError(resolveErr)'));
+    assert.ok(src.includes('isFirestoreQuotaExhaustedError(err)'));
+    assert.ok(src.includes("error: 'Error interno durante la verificación de credenciales.'"));
+    const quotaResponses = countMatches(src, /code: FIRESTORE_QUOTA_EXHAUSTED_CODE/g);
+    assert.ok(quotaResponses >= 2, 'login y al menos otra ruta autenticada deben mapear cuota');
+  });
+
+  console.log(`\nRESULTADO CUOTA: ${passed} PASS / ${failed} FAIL\n`);
+  if (failed > 0) process.exit(1);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

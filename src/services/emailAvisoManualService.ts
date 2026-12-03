@@ -30,6 +30,8 @@ const STORAGE_SLOTS_KEY = 'aviso_programado_slots_completados_v1';
 
 let cachedConfig: EmailProgramacionConfig = { ...CONFIG_PROGRAMACION_DEFAULT };
 let cachedHistorial: RegistroEjecucionProgramada[] = [];
+let cachedConfigFetchedAtMs = 0;
+const CONFIG_REMOTE_CACHE_TTL_MS = 10 * 60 * 1000;
 
 export const notificarActualizacionAvisoProgramado = () => {
   if (typeof window !== 'undefined') {
@@ -63,7 +65,9 @@ const addSlotCompletadoLocal = (slotKey: string) => {
 /**
  * Carga la configuración del aviso programado reutilizando el documento configuracion_sistema/email_personal.
  */
-export const getAvisoProgramadoConfig = async (): Promise<EmailProgramacionConfig> => {
+export const getAvisoProgramadoConfig = async (options?: {
+  forceRemote?: boolean;
+}): Promise<EmailProgramacionConfig> => {
   try {
     const raw = localStorage.getItem(STORAGE_CONFIG_KEY);
     if (raw) {
@@ -71,8 +75,19 @@ export const getAvisoProgramadoConfig = async (): Promise<EmailProgramacionConfi
     }
   } catch {}
 
+  // La configuración casi nunca cambia. Reutilizar la última lectura remota evita
+  // que el temporizador del panel admin consuma una lectura cada pocos segundos.
+  const cacheFresh =
+    !options?.forceRemote &&
+    cachedConfigFetchedAtMs > 0 &&
+    Date.now() - cachedConfigFetchedAtMs < CONFIG_REMOTE_CACHE_TTL_MS;
+  if (cacheFresh) {
+    return cachedConfig;
+  }
+
   try {
     const snap = await getDoc(doc(db, CONFIG_COLLECTION, CONFIG_DOC_ID));
+    cachedConfigFetchedAtMs = Date.now();
     if (snap.exists()) {
       const data = snap.data() as Record<string, any>;
       cachedConfig = {
@@ -106,6 +121,8 @@ export const getAvisoProgramadoConfig = async (): Promise<EmailProgramacionConfi
       } catch {}
     }
   } catch (err) {
+    // Evita reintentos agresivos cuando Firestore está sin cuota o sin permisos.
+    cachedConfigFetchedAtMs = Date.now();
     console.warn('[AvisoProgramado] Lectura Firestore diferida, usando caché local:', err);
   }
 

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   User,
   onAuthStateChanged,
@@ -9,7 +9,7 @@ import {
 } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
 import { auth, db } from './config';
-import { Cuenta, Persona, RolUsuario } from '../types';
+import { Cuenta, Notificacion, Persona, RolUsuario } from '../types';
 import { getCuentaByUid, registrarAccesoCuenta } from '../services/cuentasService';
 import { getPersonas } from '../services/personasService';
 import {
@@ -17,7 +17,10 @@ import {
   desregistrarSuscripcionWebPushVapid,
 } from '../services/pushNotificationService';
 import { desregistrarDispositivoFCM } from '../services/fcmTokenService';
-import { subscribeNotificaciones } from '../services/notificacionesService';
+import {
+  getNotificaciones as subscribeNotificacionesRefresh,
+  subscribeNotificaciones,
+} from '../services/notificacionesService';
 import { BrowserNotificationDispatcher } from '../services/browserNotificationDeliveryService';
 import {
   acceptDataProtectionNoticeViaServer,
@@ -76,6 +79,9 @@ export interface AuthContextType {
   impersonationState: ImpersonationState;
   dataProtectionStatus: DataProtectionStatus | null;
   dataProtectionAccepted: boolean;
+  /** Notificaciones ya filtradas para la sesión activa (canal compartido). */
+  notificaciones: Notificacion[];
+  refreshNotificaciones: () => Promise<void>;
   acceptDataProtectionNotice: () => Promise<{ success: boolean; error?: string }>;
   saveAliasDecision: (params: {
     decision: AliasDecisionType;
@@ -140,6 +146,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [realAdminCuenta, setRealAdminCuenta] = useState<Cuenta | null>(null);
   const [currentPersona, setCurrentPersona] = useState<Persona | null>(null);
   const [personas, setPersonas] = useState<Persona[]>([]);
+  const [notificaciones, setNotificaciones] = useState<Notificacion[]>([]);
   const [dataProtectionStatus, setDataProtectionStatus] = useState<DataProtectionStatus | null>(null);
   const [authSessionInfo, setAuthSessionInfo] = useState<AuthSessionInfo | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -318,8 +325,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       isImpersonating: impersonationState.active,
     });
 
+    // Único canal de notificaciones de la sesión: actualiza el estado compartido
+    // (Header/Portal) y mantiene intacto el dispatcher de navegador.
     const unsubscribe = subscribeNotificaciones(
       (notifs) => {
+        setNotificaciones(notifs);
         dispatcher.processIncomingNotifications(notifs).catch(() => {});
       },
       activeNotifPersonaId,
@@ -330,6 +340,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     return () => {
       unsubscribe();
+      setNotificaciones([]);
       dispatcher.reset(false);
     };
   }, [
@@ -741,6 +752,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const refreshNotificaciones = useCallback(async () => {
+    if (!currentCuenta?.uid || impersonationState.active) {
+      setNotificaciones([]);
+      return;
+    }
+    const sessionIsAdmin = currentCuenta.rol === 'ADMIN';
+    const notifs = await subscribeNotificacionesRefresh(
+      activeNotifPersonaId,
+      currentCuenta.uid,
+      sessionIsAdmin,
+      sessionIsAdmin ? undefined : activeNotifTipoServicio
+    );
+    setNotificaciones(notifs);
+  }, [
+    currentCuenta?.uid,
+    currentCuenta?.rol,
+    activeNotifPersonaId,
+    activeNotifTipoServicio,
+    impersonationState.active,
+  ]);
+
   const rol: RolUsuario | null = currentCuenta?.rol || null;
   const isAdmin = rol === 'ADMIN' && !impersonationState.active;
   const isUsuario = rol === 'USUARIO' || impersonationState.active;
@@ -773,6 +805,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         impersonationState,
         dataProtectionStatus,
         dataProtectionAccepted,
+        notificaciones,
+        refreshNotificaciones,
         acceptDataProtectionNotice,
         saveAliasDecision,
         updateMyAlias,

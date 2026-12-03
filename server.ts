@@ -118,6 +118,11 @@ import {
   ACCOUNT_NOT_SUSPENDED_MESSAGE,
 } from './server/suspensionAccesoService.js';
 import { readConfiguredFirestoreDatabaseId } from './server/firestoreRestClient.js';
+import {
+  FIRESTORE_QUOTA_EXHAUSTED_CODE,
+  FIRESTORE_QUOTA_EXHAUSTED_PUBLIC_MESSAGE,
+  isFirestoreQuotaExhaustedError,
+} from './server/firestoreQuota.js';
 import { validateStrongPassword } from './src/utils/passwordPolicy.js';
 import {
   findDisallowedProfileFields,
@@ -757,6 +762,13 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             try {
               account = await store.resolveAuthenticatedAccountByFirebaseUid!(verified.uid);
             } catch (resolveErr: any) {
+              if (isFirestoreQuotaExhaustedError(resolveErr)) {
+                return res.status(503).json({
+                  success: false,
+                  code: FIRESTORE_QUOTA_EXHAUSTED_CODE,
+                  error: FIRESTORE_QUOTA_EXHAUSTED_PUBLIC_MESSAGE,
+                });
+              }
               if (resolveErr?.code === 'RULES_TRANSITION_PENDING') {
                 return res.status(503).json({
                   success: false,
@@ -1222,6 +1234,13 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       });
     } catch (err: any) {
       console.error('[Auth Login] Error interno:', err?.message || err);
+      if (isFirestoreQuotaExhaustedError(err)) {
+        return res.status(503).json({
+          success: false,
+          code: FIRESTORE_QUOTA_EXHAUSTED_CODE,
+          error: FIRESTORE_QUOTA_EXHAUSTED_PUBLIC_MESSAGE,
+        });
+      }
       return res.status(500).json({
         success: false,
         error: 'Error interno durante la verificación de credenciales.',
@@ -1247,62 +1266,73 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
   });
 
   app.get('/api/auth/me', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
-    const account = await store.getAccountByUid(req.authUser!.uid);
-    if (!account) {
-      return res.status(404).json({ success: false, error: 'Cuenta no encontrada.' });
-    }
-    const acceptance = await store.getDataProtectionAcceptance(account.uid);
-    const proteccionDatos = buildDataProtectionStatus(acceptance);
-    const tipoServicio: TipoServicio = account.tipoServicio === 'US' ? 'US' : 'GUARDIA';
+    try {
+      const account = await store.getAccountByUid(req.authUser!.uid);
+      if (!account) {
+        return res.status(404).json({ success: false, error: 'Cuenta no encontrada.' });
+      }
+      const acceptance = await store.getDataProtectionAcceptance(account.uid);
+      const proteccionDatos = buildDataProtectionStatus(acceptance);
+      const tipoServicio: TipoServicio = account.tipoServicio === 'US' ? 'US' : 'GUARDIA';
 
-    // NC-11: Emitir Custom Token renovado si se solicita o al recargar para evitar bloqueos por expiración
-    const firebaseCustomToken = await store.createFirebaseCustomToken(account.uid, {
-      rol: account.rol,
-      personaId: account.personaId ?? null,
-      tipoServicio,
-      activo: account.activo,
-      pdVersion: proteccionDatos.aceptadoVigente ? PROTECCION_DATOS_AVISO_VERSION : null,
-    });
+      // NC-11: Emitir Custom Token renovado si se solicita o al recargar para evitar bloqueos por expiración
+      const firebaseCustomToken = await store.createFirebaseCustomToken(account.uid, {
+        rol: account.rol,
+        personaId: account.personaId ?? null,
+        tipoServicio,
+        activo: account.activo,
+        pdVersion: proteccionDatos.aceptadoVigente ? PROTECCION_DATOS_AVISO_VERSION : null,
+      });
 
-    const persona = account.personaId
-      ? await store.getPersonaById(account.personaId).catch(() => null)
-      : null;
-    const ultimaDecisionAlias = await store.getLatestAliasDecision(account.uid);
-    const propuestaPendiente = await store.getPendingAliasProposalForUser(account.uid);
-    const aliasActual = resolveApprovedAlias(account, persona);
-    const aliasVisible = aliasActual || getNeutralTemporaryAlias(tipoServicio);
+      const persona = account.personaId
+        ? await store.getPersonaById(account.personaId).catch(() => null)
+        : null;
+      const ultimaDecisionAlias = await store.getLatestAliasDecision(account.uid);
+      const propuestaPendiente = await store.getPendingAliasProposalForUser(account.uid);
+      const aliasActual = resolveApprovedAlias(account, persona);
+      const aliasVisible = aliasActual || getNeutralTemporaryAlias(tipoServicio);
 
-    const isGoogleRecoverySession = isExternalOrGoogleAuthSession({
-      firebaseEmail: req.authUser?.firebaseEmail ?? null,
-      signInProvider: req.authUser?.signInProvider ?? null,
-      account,
-    });
-    const isCanonicalPasswordIdentity =
-      !isGoogleRecoverySession &&
-      (Boolean(req.authUser?.firebaseEmail)
-        ? isCanonicalTechnicalEmailForAccount(req.authUser?.firebaseEmail, account)
-        : true);
-
-    return res.status(200).json({
-      success: true,
-      cuenta: sanitizeAccountForClient(account),
-      persona: projectOwnPersonaSummary(persona, tipoServicio),
-      authSessionInfo: {
+      const isGoogleRecoverySession = isExternalOrGoogleAuthSession({
+        firebaseEmail: req.authUser?.firebaseEmail ?? null,
         signInProvider: req.authUser?.signInProvider ?? null,
-        isCanonicalPasswordIdentity,
-        isGoogleRecoverySession,
-      },
-      proteccionDatos,
-      perfilAlias: {
-        aliasActual,
-        aliasVisible,
-        tieneAlias: Boolean(aliasActual),
-        camposEditables: ['alias'],
-        propuestaPendiente,
-        ultimaDecisionAlias,
-      },
-      firebaseCustomToken,
-    });
+        account,
+      });
+      const isCanonicalPasswordIdentity =
+        !isGoogleRecoverySession &&
+        (Boolean(req.authUser?.firebaseEmail)
+          ? isCanonicalTechnicalEmailForAccount(req.authUser?.firebaseEmail, account)
+          : true);
+
+      return res.status(200).json({
+        success: true,
+        cuenta: sanitizeAccountForClient(account),
+        persona: projectOwnPersonaSummary(persona, tipoServicio),
+        authSessionInfo: {
+          signInProvider: req.authUser?.signInProvider ?? null,
+          isCanonicalPasswordIdentity,
+          isGoogleRecoverySession,
+        },
+        proteccionDatos,
+        perfilAlias: {
+          aliasActual,
+          aliasVisible,
+          tieneAlias: Boolean(aliasActual),
+          camposEditables: ['alias'],
+          propuestaPendiente,
+          ultimaDecisionAlias,
+        },
+        firebaseCustomToken,
+      });
+    } catch (err: any) {
+      if (isFirestoreQuotaExhaustedError(err)) {
+        return res.status(503).json({
+          success: false,
+          code: FIRESTORE_QUOTA_EXHAUSTED_CODE,
+          error: FIRESTORE_QUOTA_EXHAUSTED_PUBLIC_MESSAGE,
+        });
+      }
+      throw err;
+    }
   });
 
   // Renovación nativa de Firebase ID Token en modo Zero-IAM
@@ -1333,25 +1363,36 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
   // NC-11: Renovación dedicada de Firebase Custom Token para evitar bloqueos tras recarga/expiración
   app.post('/api/auth/firebase-token', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
-    const account = await store.getAccountByUid(req.authUser!.uid);
-    if (!account || !account.activo) {
-      return res.status(403).json({ success: false, error: 'Cuenta inactiva o no encontrada.' });
+    try {
+      const account = await store.getAccountByUid(req.authUser!.uid);
+      if (!account || !account.activo) {
+        return res.status(403).json({ success: false, error: 'Cuenta inactiva o no encontrada.' });
+      }
+      const acceptance = await store.getDataProtectionAcceptance(account.uid);
+      const proteccionDatos = buildDataProtectionStatus(acceptance);
+      const tipoServicio: TipoServicio = account.tipoServicio === 'US' ? 'US' : 'GUARDIA';
+      const firebaseCustomToken = await store.createFirebaseCustomToken(account.uid, {
+        rol: account.rol,
+        personaId: account.personaId ?? null,
+        tipoServicio,
+        activo: account.activo,
+        pdVersion: proteccionDatos.aceptadoVigente ? PROTECCION_DATOS_AVISO_VERSION : null,
+      });
+      return res.status(200).json({
+        success: true,
+        firebaseCustomToken,
+        proteccionDatos,
+      });
+    } catch (err: any) {
+      if (isFirestoreQuotaExhaustedError(err)) {
+        return res.status(503).json({
+          success: false,
+          code: FIRESTORE_QUOTA_EXHAUSTED_CODE,
+          error: FIRESTORE_QUOTA_EXHAUSTED_PUBLIC_MESSAGE,
+        });
+      }
+      throw err;
     }
-    const acceptance = await store.getDataProtectionAcceptance(account.uid);
-    const proteccionDatos = buildDataProtectionStatus(acceptance);
-    const tipoServicio: TipoServicio = account.tipoServicio === 'US' ? 'US' : 'GUARDIA';
-    const firebaseCustomToken = await store.createFirebaseCustomToken(account.uid, {
-      rol: account.rol,
-      personaId: account.personaId ?? null,
-      tipoServicio,
-      activo: account.activo,
-      pdVersion: proteccionDatos.aceptadoVigente ? PROTECCION_DATOS_AVISO_VERSION : null,
-    });
-    return res.status(200).json({
-      success: true,
-      firebaseCustomToken,
-      proteccionDatos,
-    });
   });
 
   app.post(
@@ -1790,6 +1831,13 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       });
     } catch (err: any) {
       console.error('[Protección de Datos] Error consultando estado:', err?.message || err);
+      if (isFirestoreQuotaExhaustedError(err)) {
+        return res.status(503).json({
+          success: false,
+          code: FIRESTORE_QUOTA_EXHAUSTED_CODE,
+          error: FIRESTORE_QUOTA_EXHAUSTED_PUBLIC_MESSAGE,
+        });
+      }
       return res.status(500).json({
         success: false,
         error: 'No se pudo consultar el estado de protección de datos.',
