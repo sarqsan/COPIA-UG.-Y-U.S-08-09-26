@@ -1,92 +1,105 @@
 #!/usr/bin/env node
 /**
- * DIAGNÓSTICO A9-41807 — Cuenta(s) U.S. con correo de Firebase Auth incompatible
- * con el identificador que genera el login de producción 418af07.
+ * Diagnóstico acotado de seis afectados comunicados.
  *
- * ESTRICTAMENTE DE SOLO LECTURA (verificado antes de entregar):
- *   - Únicamente peticiones HTTP GET (cualquier otro método aborta).
- *   - Endpoints de escritura bloqueados por fragmento (batchCreate, signUp,
- *     delete, update, commit, batchWrite, write, signInWithPassword, ...).
- *   - Usa el token OAuth2 del propietario vía `gcloud auth print-access-token`
- *     solo en memoria; nunca se imprime ni se persiste.
- *   - NO ejecuta signInWithPassword ni ninguna otra autenticación.
- *   - NO escribe en Firestore, Auth, ni ninguna API.
- *   - Salida EXCLUSIVAMENTE booleana / numérica / enumeraciones cerradas.
- *     Puerta fail-closed: si la salida contuviera cualquier dato real
- *     (correo, localPart, UID, username almacenado), se suprime entera.
+ * ESTRICTAMENTE DE SOLO LECTURA Y SIN BARRIDOS:
+ *   - Peticiones HTTP: únicamente GET a documentos exactos de Firestore.
+ *   - Firestore: hasta 24 lecturas en total para seis casos. No se descargan
+ *     colecciones completas.
+ *   - Firebase Auth: se lee un snapshot local mínimo de los UID declarados.
+ *     No se llama a endpoints Auth remotos. La lectura Auth puntual por GET no
+ *     está disponible; si el snapshot no contiene el UID, queda NO_RESUELTO.
+ *   - Identidad: se resuelve sólo por cuentas.uid === Auth.localId, o por un
+ *     único auth_links válido, activo e inequívoco para la cuenta.
+ *   - Salida: anónima por índice de caso, sin nombres, apellidos, UID,
+ *     correos, usernames ni tokens. Puerta fail-closed antes de imprimir.
+ *   - No existe modo operador ni flujo A9/precheck ejecutable.
  *
- * Preguntas que responde (una línea por candidata A9; se espera 1):
- *   Q1. ¿El correo Auth coincide exactamente con el canónico `<username_norm>@grupo.local`?
- *   Q2. ¿La única diferencia está en el dominio? ¿En qué bucket de dominio cae?
- *   Q3. ¿La diferencia se explica por tildes/ñ (NFD/NFC), mayúsculas, puntos, espacios u otra transformación?
- *   Q4. ¿Coincide con alguno de los identificadores legacy que el login 418af07 sí acepta?
- *   Q5. ¿La identidad tiene credencial de contraseña configurada y está correctamente vinculada a /cuentas?
+ * Uso (desde la raíz del repo en Cloud Shell, con `gcloud auth login`):
+ *   node scripts/diagnosticoA9UsSoloLectura.mjs \
+ *     --afectados \
+ *     --censo-afectados=/ruta/fuera/del/repo/manifiesto.json \
+ *     --auth-snapshot=/ruta/fuera/del/repo/auth-snapshot.json
  *
- * Alcance real del código 418af07 (verificado en src/utils/authIdentifierHelper.ts):
- *   el login prueba 1 canónico + hasta 5 legacy (2 dominios heredados + variante
- *   con/sin punto en el sufijo rolN, en esos 2 dominios y en el canónico).
- *
- * Selección de candidatas (documentada): cuenta clasificada como U.S. (cuenta
- * tipoServicio=US, o persona vinculada tipoServicio=US o grupo=US_SEGURIDAD) cuyo
- * correo de Firebase Auth resuelto NO coincide con el canónico. Q4 indica si,
- * aun así, el login entraría vía un fallback legacy. Se informa SIEMPRE
- * `cuentasUsA9_ningunCandidato` (ninguna vía de acceso por contraseña) para que
- * el resultado no dependa de la definición exacta con que tu diagnóstico etiquetó
- * `A9_authEmailIncompatible418`. Si no hay candidatas, se informa 0 y se detiene.
- *
- * Uso (Google Cloud Shell, desde la raíz del repo, con `gcloud auth login` hecho):
- *   node diagnosticoA9UsSoloLectura.mjs                  # sondeo A9 (como antes)
- *   node diagnosticoA9UsSoloLectura.mjs --unidad=ug      # sondeo solo U.G.; --unidad=todas barre todas las cuentas
- *   node diagnosticoA9UsSoloLectura.mjs --precheck-b     # PRECHECK Opción B (¿destino libre?), GET-only
- *   node diagnosticoA9UsSoloLectura.mjs --modo-operador --confirmo-operador
- *      # localiza US-A9-1 e imprime LOS VALORES (uid, correos, username) ÚNICAMENTE
- *      # en el terminal del administrador ejecutor. NUNCA pegar la salida en
- *      # chats, tickets, informes ni Git. Uso único: ejecutar Opción B autorizada.
- * Validación offline SIN producción (fixture sintética embebida):
- *   node diagnosticoA9UsSoloLectura.mjs --selftest
+ * Validación offline SIN producción ni datos reales:
+ *   node scripts/diagnosticoA9UsSoloLectura.mjs --selftest
  */
 
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const PROJECT_CONFIG_FILE = 'firebase-applet-config.json';
 const NETWORK_TIMEOUT_MS = 20000;
 const FIRESTORE_V1 = 'https://firestore.googleapis.com/v1';
-const IDENTITY_TOOLKIT_V1 = 'https://identitytoolkit.googleapis.com/v1';
+const AFECTADOS = ['PARRES', 'GALLEGO', 'LEON_SALAS', 'MIRA', 'GIMENEZ', 'RAMOS'];
+// Presupuesto: por caso, cuentas(1) + persona(0..1) + auth_links(0..2)
+// = 6 cuentas + 6 personas + 12 vínculos = 24 lecturas como máximo.
+const MAX_FIRESTORE_READS = 24;
+const MAX_AUTH_SNAPSHOT_RECORDS = 18;
+const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/;
+const MAX_OUTPUT_LINES = 260;
+const MAX_CANDIDATE_AUTH_UIDS = 2;
+const UID_PATTERN = /^[A-Za-z0-9._@:-]{1,128}$/;
+const COLLECTION_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 const FORBIDDEN_ENDPOINT_FRAGMENTS = [
   ':batchCreate', ':signUp', ':signInWithPassword', ':signInWithCustomToken',
   ':sendPasswordResetEmail', ':setAccountInfo', ':update', ':delete',
   ':batchWrite', ':commit', ':write', ':import', ':upload', ':sendOobCode',
   ':accounts:create', ':accounts:delete', ':accounts:update', ':accounts:lookup',
+  ':batchGet', 'auth:export', '/sessions', '/accounts:',
+  ':runQuery', ':runAggregationQuery', ':listCollectionIds', ':listDocuments',
+  ':partitionQuery', ':batchGetDocuments', ':listen', ':write',
 ];
+
+const FIRESTORE_DOCUMENT_URL_PATTERN = /^https:\/\/firestore\.googleapis\.com\/v1\/projects\/[A-Za-z0-9-]+\/databases\/[A-Za-z0-9_()-]+\/documents\/[A-Za-z0-9_-]+\/(?:[A-Za-z0-9._@-]|%[0-9A-Fa-f]{2})+$/;
 
 // --------------------------------------------------------------------------
 // Envoltura estricta de SOLO LECTURA
 // --------------------------------------------------------------------------
 async function readOnlyFetch(input, init = {}) {
   const method = String(init?.method || 'GET').toUpperCase();
-  const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : String(input?.url || '');
+  const url = typeof input === 'string'
+    ? input
+    : input instanceof URL
+      ? input.toString()
+      : String(input?.url || '');
   if (method !== 'GET') {
-    throw new Error(`Operación detenida: método bloqueado (${method}). Esta comprobación es exclusivamente de lectura.`);
+    throw new Error('Operación detenida: método bloqueado. Esta comprobación es exclusivamente GET.');
   }
-  for (const frag of FORBIDDEN_ENDPOINT_FRAGMENTS) {
-    if (url.includes(frag)) {
-      throw new Error(`Operación detenida: endpoint bloqueado (${frag}).`);
+  if (!FIRESTORE_DOCUMENT_URL_PATTERN.test(url)) {
+    throw new Error('Operación detenida: sólo se permite GET de documentos exactos de Firestore.');
+  }
+  const rawId = url.slice(url.lastIndexOf('/') + 1);
+  let decodedId = '';
+  try {
+    decodedId = decodeURIComponent(rawId);
+  } catch {
+    throw new Error('Operación detenida: identificador URL inválido.');
+  }
+  if (!UID_PATTERN.test(decodedId) || decodedId.includes('/') || decodedId.includes('?') || decodedId.includes('#')) {
+    throw new Error('Operación detenida: el documento exacto no admite rutas, acciones ni parámetros.');
+  }
+  for (const fragment of FORBIDDEN_ENDPOINT_FRAGMENTS) {
+    if (url.includes(fragment)) {
+      throw new Error(`Operación detenida: endpoint bloqueado (${fragment}).`);
     }
   }
-  return fetch(input, { ...init, method: 'GET', signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS) });
+  return fetch(input, {
+    ...init,
+    method: 'GET',
+    signal: AbortSignal.timeout(NETWORK_TIMEOUT_MS),
+  });
 }
 
 // --------------------------------------------------------------------------
-// Normalización IDÉNTICA a producción 418af07 (src/utils/authIdentifierHelper.ts)
-// Verificada contra el módulo real con tsx sobre matriz sintética.
+// Normalización idéntica al helper de producción
 // --------------------------------------------------------------------------
 const CANONICAL_DOMAIN = 'grupo.local';
 const LEGACY_DOMAINS = ['portal.local', 'portal.es'];
-const COMBINING = /[̀-ͯ]/g;
 
 function normalizeAccountUsername(raw) {
   return String(raw ?? '')
@@ -123,164 +136,589 @@ function buildLegacyTechnicalEmailCandidates(usernameOrRaw) {
   const push = (email) => {
     if (email && email !== canonical && !out.includes(email)) out.push(email);
   };
-  for (const d of LEGACY_DOMAINS) push(`${localPart}@${d}`);
+  for (const domain of LEGACY_DOMAINS) push(`${localPart}@${domain}`);
   const rol = localPart.match(/^([a-z0-9_-]+?)(rol1|rol2)$/);
   if (rol && rol[1] && !rol[1].endsWith('.')) {
     const dotted = `${rol[1]}.${rol[2]}`;
     push(`${dotted}@${CANONICAL_DOMAIN}`);
-    for (const d of LEGACY_DOMAINS) push(`${dotted}@${d}`);
+    for (const domain of LEGACY_DOMAINS) push(`${dotted}@${domain}`);
   }
   const dottedRol = localPart.match(/^([a-z0-9_-]+)\.(rol1|rol2)$/);
   if (dottedRol && dottedRol[1]) {
     const compact = `${dottedRol[1]}${dottedRol[2]}`;
     push(`${compact}@${CANONICAL_DOMAIN}`);
-    for (const d of LEGACY_DOMAINS) push(`${compact}@${d}`);
+    for (const domain of LEGACY_DOMAINS) push(`${compact}@${domain}`);
   }
   return out;
 }
 
 // --------------------------------------------------------------------------
-// Firestore REST (GET, paginado) con decodificado mínimo
+// Decodificación Firestore (sólo documentos individuales)
 // --------------------------------------------------------------------------
-function decodeFirestoreValue(v) {
-  if (!v || typeof v !== 'object') return null;
-  if ('stringValue' in v) return v.stringValue;
-  if ('booleanValue' in v) return Boolean(v.booleanValue);
-  if ('integerValue' in v) return Number(v.integerValue);
-  if ('doubleValue' in v) return Number(v.doubleValue);
-  if ('timestampValue' in v) return String(v.timestampValue);
-  if ('nullValue' in v) return null;
-  if ('arrayValue' in v) return (v.arrayValue?.values || []).map(decodeFirestoreValue);
-  if ('mapValue' in v) {
+function decodeFirestoreValue(value) {
+  if (!value || typeof value !== 'object') return null;
+  if ('stringValue' in value) return value.stringValue;
+  if ('booleanValue' in value) return Boolean(value.booleanValue);
+  if ('integerValue' in value) return Number(value.integerValue);
+  if ('doubleValue' in value) return Number(value.doubleValue);
+  if ('timestampValue' in value) return String(value.timestampValue);
+  if ('nullValue' in value) return null;
+  if ('arrayValue' in value) return (value.arrayValue?.values || []).map(decodeFirestoreValue);
+  if ('mapValue' in value) {
     const out = {};
-    for (const [k, vv] of Object.entries(v.mapValue?.fields || {})) out[k] = decodeFirestoreValue(vv);
+    for (const [key, nested] of Object.entries(value.mapValue?.fields || {})) {
+      out[key] = decodeFirestoreValue(nested);
+    }
     return out;
   }
   return null;
 }
+
 function decodeFirestoreDocument(doc) {
   const name = String(doc?.name || '');
   const id = name.includes('/') ? name.slice(name.lastIndexOf('/') + 1) : '';
   const data = {};
-  for (const [k, v] of Object.entries(doc?.fields || {})) data[k] = decodeFirestoreValue(v);
+  for (const [key, value] of Object.entries(doc?.fields || {})) {
+    data[key] = decodeFirestoreValue(value);
+  }
   return { id, data };
 }
 
-async function fetchCollection(cfg, collection, token, readOnly) {
-  const docs = [];
-  let pageToken = '';
-  do {
-    const url = new URL(`${FIRESTORE_V1}/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(cfg.firestoreDatabaseId)}/documents/${encodeURIComponent(collection)}`);
-    url.searchParams.set('pageSize', '300');
-    if (pageToken) url.searchParams.set('pageToken', pageToken);
-    const resp = await readOnly(url.toString(), {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${token}`, 'x-goog-user-project': cfg.projectId },
-    });
-    if (!resp.ok) throw new Error(`Firestore /${collection} respondió HTTP ${resp.status}. Operación detenida (solo lectura, sin detalles para no exponer datos).`);
-    const json = await resp.json();
-    for (const raw of json.documents || []) docs.push(decodeFirestoreDocument(raw));
-    pageToken = typeof json.nextPageToken === 'string' ? json.nextPageToken : '';
-  } while (pageToken);
-  return docs;
-}
-
-async function fetchAllAuthUsers(cfg, token, readOnly) {
-  const users = [];
-  let nextPageToken = '';
-  do {
-    const url = new URL(`${IDENTITY_TOOLKIT_V1}/projects/${encodeURIComponent(cfg.projectId)}/accounts:batchGet`);
-    url.searchParams.set('maxResults', '1000');
-    if (nextPageToken) url.searchParams.set('nextPageToken', nextPageToken);
-    const resp = await readOnly(url.toString(), {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${token}`, 'x-goog-user-project': cfg.projectId },
-    });
-    if (!resp.ok) throw new Error(`Firebase Auth accounts:batchGet respondió HTTP ${resp.status}. Operación detenida (solo lectura, sin detalles).`);
-    const json = await resp.json();
-    for (const u of json.users || []) users.push(u);
-    nextPageToken = typeof json.nextPageToken === 'string' ? json.nextPageToken : '';
-  } while (nextPageToken);
-  return users;
-}
-
-// Clasificación de proveedor IDÉNTICA a classifyFirebaseAuthUserProvider del repo.
-function authUserHasPasswordCredential(u) {
-  const providers = (Array.isArray(u?.providerUserInfo) ? u.providerUserInfo : [])
-    .map((p) => String(p?.providerId ?? p?.providerId?.toLowerCase?.() ?? '').trim().toLowerCase())
-    .filter(Boolean);
-  const hash = typeof u?.passwordHash === 'string' ? u.passwordHash.trim() : '';
-  const hasPasswordHash = hash.length > 0 && hash.toUpperCase() !== 'REDACTED';
-  return hasPasswordHash || providers.includes('password');
-}
-function authUserHasGoogleProvider(u) {
-  const providers = (Array.isArray(u?.providerUserInfo) ? u.providerUserInfo : [])
-    .map((p) => String(p?.providerId ?? '').trim().toLowerCase());
-  return providers.includes('google.com');
-}
-
 // --------------------------------------------------------------------------
-// Probes booleanas por candidata A9 (NUNCA devuelven valores reales)
+// Utilidades de validación y presupuesto
 // --------------------------------------------------------------------------
-function probeCandidate(cuenta, persona, authUser, authLinks) {
-  const canonicalEmail = buildCanonicalTechnicalEmailForAccount(cuenta);
-  const fallbacks = buildLegacyTechnicalEmailCandidates(resolveHistoricalAccountUsername(cuenta));
-  const storedUsernameRaw = String(cuenta?.username ?? '');
-  const canonLocal = canonicalEmail.split('@')[0] || '';
-  const authEmailRaw = String(authUser?.email ?? '');
-  const authEmail = authEmailRaw.trim().toLowerCase();
-  const authLocal = authEmail.includes('@') ? authEmail.split('@')[0] : '';
-  const authDomain = authEmail.includes('@') ? authEmail.split('@')[1] : '';
-  const nfdStrip = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+function parseUid(value, label) {
+  const uid = String(value ?? '').trim();
+  if (!UID_PATTERN.test(uid)) throw new Error(`${label} inválido.`);
+  return uid;
+}
 
-  const link = authLinks.get(String(authUser?.localId ?? '').trim());
-  const linkCuentaUid = link && typeof link.data?.cuentaUid === 'string' ? link.data.cuentaUid : null;
-  const via = authUser && String(authUser.localId || '').trim() === String(cuenta?.uid || cuenta?.id || '').trim()
-    ? 'directo'
-    : (link && linkCuentaUid === String(cuenta?.uid || cuenta?.id || '').trim() ? 'auth_link' : 'ninguna');
+function assertSafeLocalInput(filePath, label) {
+  if (!filePath || typeof filePath !== 'string') {
+    throw new Error(`Falta ${label}. La ruta --afectados exige ficheros locales fuera del repositorio.`);
+  }
+  const resolved = path.resolve(filePath);
+  const relative = path.relative(process.cwd(), resolved);
+  if (relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))) {
+    throw new Error(`${label} debe estar FUERA del repositorio para no versionar identificadores reales.`);
+  }
+  if (!fs.existsSync(resolved)) {
+    throw new Error(`No encuentro ${label}. No se realiza ninguna consulta remota.`);
+  }
+  return resolved;
+}
 
-  const nfdAuthLocal = nfdStrip(authLocal);
-  const minuscOnly = authLocal !== canonLocal && authLocal.toLowerCase() === canonLocal;
-  const nfdExplains = nfdAuthLocal === canonLocal && authLocal !== canonLocal
-    || nfdStrip(authEmailRaw.trim()) === canonicalEmail;
-  const enyeOrCombining = /[ñÑ]|ñ/i.test(authEmailRaw) || /[̀-ͯ]/.test(authEmailRaw);
-  const dotsExplain = authLocal.replace(/\./g, '') === canonLocal && authLocal !== canonLocal;
-  const underscoreExplain = authLocal.replace(/_/g, '.') === (canonLocal.match(/^([a-z0-9_-]+?)(rol[12])$/) ? `${canonLocal.match(/^([a-z0-9_-]+?)(rol[12])$/)[1]}.${canonLocal.match(/^([a-z0-9_-]+?)(rol[12])$/)[2]}` : '\u0000')
-    || authLocal.replace(/_/g, '') === canonLocal;
-  const storedHadSpaces = /\s/.test(storedUsernameRaw.trim());
-  const storedHadDiacritics = /[^\x00-\x7F]/.test(storedUsernameRaw) || /[̀-ͯ]/.test(storedUsernameRaw.normalize('NFD'));
-  const nonAsciiAuth = /[^\x20-\x7e]/.test(authEmailRaw);
+function parseAffectedManifest(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Manifiesto inválido: se esperaba un objeto.');
+  }
+  const projectId = String(raw.projectId || '').trim();
+  if (!projectId || !/^[a-z0-9-]{4,64}$/.test(projectId)) {
+    throw new Error('Manifiesto inválido: projectId ausente o no válido.');
+  }
+  const list = Array.isArray(raw.casos) ? raw.casos : [];
+  if (list.length !== AFECTADOS.length) {
+    throw new Error(`El manifiesto debe contener exactamente ${AFECTADOS.length} casos.`);
+  }
+  const seenAccounts = new Set();
+  const seenAuth = new Set();
+  const errors = [];
+  const casos = list.map((entry, index) => {
+    const expectedCase = AFECTADOS[index];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      errors.push(`Caso ${index + 1} inválido.`);
+      return {
+        caso: expectedCase,
+        cuentaUid: '',
+        authUids: [],
+        authUidsCompletos: false,
+      };
+    }
+    const caseLabel = String(entry.caso || '').trim().toUpperCase();
+    if (caseLabel !== expectedCase) errors.push(`Caso ${index + 1} fuera del orden requerido.`);
+    let cuentaUid = '';
+    let authUids = [];
+    try {
+      cuentaUid = parseUid(entry.cuentaUid, `cuentaUid del caso ${index + 1}`);
+      if (seenAccounts.has(cuentaUid)) errors.push(`Cuenta duplicada en caso ${index + 1}.`);
+      seenAccounts.add(cuentaUid);
+      if (entry.authUids !== undefined && !Array.isArray(entry.authUids)) {
+        errors.push(`authUids del caso ${index + 1} debe ser un array si se declara.`);
+      }
+      const rawAuthUids = Array.isArray(entry.authUids) ? entry.authUids : [];
+      if (rawAuthUids.length > MAX_CANDIDATE_AUTH_UIDS) {
+        errors.push(`Máximo ${MAX_CANDIDATE_AUTH_UIDS} authUids candidatos por caso.`);
+      }
+      authUids = rawAuthUids.map((uid, candidateIndex) =>
+        parseUid(uid, `authUids[${candidateIndex}] del caso ${index + 1}`));
+      for (const uid of authUids) {
+        if (seenAuth.has(uid)) errors.push(`UID Auth candidato duplicado entre casos.`);
+        seenAuth.add(uid);
+      }
+    } catch (error) {
+      errors.push(String(error?.message || error));
+    }
+    const authUidsCompletos = entry.authUidsCompletos === true;
+    return { caso: expectedCase, cuentaUid, authUids, authUidsCompletos };
+  });
+  if (errors.length > 0) throw new Error(`Manifiesto inválido: ${errors.join(' ')}`);
+  return { projectId, casos };
+}
 
-  const fallbackMatches = fallbacks.map((f) => String(f).toLowerCase() === authEmail);
-
-  const domainBucket = authDomain === CANONICAL_DOMAIN ? 'grupo.local'
-    : authDomain === 'portal.local' ? 'portal.local'
-    : authDomain === 'portal.es' ? 'portal.es'
-    : (authDomain ? 'otro' : 'sin_dominio');
-
+function createReadBudget(limit = MAX_FIRESTORE_READS) {
+  let used = 0;
   return {
-    q1_authEmailCoincideCanonico: authEmail === canonicalEmail,
-    q2_mismaLocalPartDominioDistinto: authLocal === canonLocal && authDomain !== CANONICAL_DOMAIN,
-    q2_dominioBucket: domainBucket,
-    q3_coincideTrasNfdSinDiacriticos: nfdExplains,
-    q3_soloMayusculas: minuscOnly,
-    q3_coincideTrasQuitarPuntos: dotsExplain,
-    q3_coincideTrasGuionBajoAPuntoOVacio: underscoreExplain,
-    q3_localPartNoAscii: nonAsciiAuth,
-    q3_localPartContieneEnyeOCombinatorios: enyeOrCombining,
-    q3_usernameAlmacenadoTeniaEspacios: storedHadSpaces,
-    q3_usernameAlmacenadoTeniaDiacriticos: storedHadDiacritics,
-    q3_longitudLocalPartDelta: authLocal.length - canonLocal.length,
-    q4_fallbacksCoinciden: fallbackMatches,
-    q4_fallbackCoincidenteIndex: fallbackMatches.findIndex(Boolean),
-    q5_viaResolucion: via,
-    q5_passwordConfigurada: authUser ? authUserHasPasswordCredential(authUser) : false,
-    q5_googleVinculado: authUser ? authUserHasGoogleProvider(authUser) : false,
-    q5_authDisabled: Boolean(authUser?.disabled === true),
-    q5_vinculoAuthLinkActivo: link ? link.data?.activo !== false : 'n/a',
-    q5_vinculoApuntaAEstaCuenta: link ? linkCuentaUid === String(cuenta?.uid || cuenta?.id || '').trim() : 'n/a',
-    cuentaActivo: cuenta?.activo !== false,
+    get used() { return used; },
+    consume(count = 1) {
+      used += count;
+      if (used > limit) throw new Error('Presupuesto de lecturas agotado. Operación detenida sin barridos.');
+    },
   };
+}
+
+function createFirestoreDocumentReader({ cfg, token, readOnly, budget }) {
+  const base = `${FIRESTORE_V1}/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(cfg.firestoreDatabaseId)}/documents`;
+  const calls = [];
+  const cache = new Map();
+  const readDocument = async (collection, id) => {
+    const safeCollection = String(collection || '').trim();
+    const safeId = String(id || '').trim();
+    if (!COLLECTION_PATTERN.test(safeCollection) || !UID_PATTERN.test(safeId)
+      || safeId.includes('/') || safeId.includes('?') || safeId.includes('#')) {
+      throw new Error('Identificador de documento no válido.');
+    }
+    const cacheKey = `${safeCollection}/${safeId}`;
+    if (cache.has(cacheKey)) return cache.get(cacheKey);
+    budget.consume(1);
+    const url = `${base}/${safeCollection}/${encodeURIComponent(safeId)}`;
+    calls.push({ method: 'GET', url });
+    const pending = (async () => {
+      let response;
+      try {
+        response = await readOnly(url, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${token}`, 'x-goog-user-project': cfg.projectId },
+        });
+      } catch {
+        throw new Error('CONSULTA_FALLIDA');
+      }
+      if (response.status === 404) return { exists: false, id: safeId, data: null };
+      if (!response.ok) throw new Error(`CONSULTA_HTTP_${response.status}`);
+      let json;
+      try {
+        json = await response.json();
+      } catch {
+        throw new Error('RESPUESTA_INVALIDA');
+      }
+      if (!json || typeof json !== 'object' || typeof json.name !== 'string') {
+        throw new Error('RESPUESTA_INVALIDA');
+      }
+      const decoded = decodeFirestoreDocument(json);
+      const expectedSuffix = `/${safeCollection}/${safeId}`;
+      if (!String(json.name).endsWith(expectedSuffix)) throw new Error('DOCUMENTO_NO_ESPERADO');
+      return { exists: true, id: decoded.id, data: decoded.data };
+    })();
+    cache.set(cacheKey, pending);
+    try {
+      return await pending;
+    } catch (error) {
+      cache.delete(cacheKey);
+      throw error;
+    }
+  };
+  return { readDocument, calls };
+}
+
+function parseAuthSnapshot(raw, manifest) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('El snapshot Auth debe ser un objeto con projectId y records.');
+  }
+  if (String(raw.projectId || '').trim() !== String(manifest.projectId || '').trim()) {
+    throw new Error('El snapshot Auth declara un proyecto distinto del manifiesto.');
+  }
+  if (!Array.isArray(raw.records)) throw new Error('El snapshot Auth debe contener records[].');
+  if (raw.records.length > MAX_AUTH_SNAPSHOT_RECORDS) {
+    throw new Error(`El snapshot Auth supera el máximo de ${MAX_AUTH_SNAPSHOT_RECORDS} registros.`);
+  }
+
+  const allowedUids = new Set();
+  for (const caso of manifest.casos) {
+    allowedUids.add(caso.cuentaUid);
+    for (const uid of caso.authUids) allowedUids.add(uid);
+  }
+  const byUid = new Map();
+  for (const record of raw.records) {
+    const uid = parseUid(record?.localId, 'localId del snapshot Auth');
+    if (byUid.has(uid)) throw new Error('El snapshot Auth contiene UID duplicados.');
+    if (!allowedUids.has(uid)) {
+      throw new Error('El snapshot Auth contiene un UID ajeno a los seis casos declarados. Entrada rechazada.');
+    }
+    const emailSha256 = String(record?.emailSha256 || '').trim().toLowerCase();
+    if (!SHA256_HEX_PATTERN.test(emailSha256)) {
+      throw new Error('Cada registro Auth exige emailSha256 (hash del correo normalizado).');
+    }
+    if (typeof record?.disabled !== 'boolean') {
+      throw new Error('Cada registro Auth exige disabled booleano.');
+    }
+    if (!Number.isInteger(record?.passwordConfigured) || ![0, 1].includes(record.passwordConfigured)) {
+      throw new Error('Cada registro Auth exige passwordConfigured 0/1.');
+    }
+    for (const field of ['googleLinked', 'phoneLinked', 'otherProvider']) {
+      if (!Number.isInteger(record?.[field]) || ![0, 1].includes(record[field])) {
+        throw new Error(`Cada registro Auth exige ${field} 0/1.`);
+      }
+    }
+    byUid.set(uid, {
+      localId: uid,
+      emailSha256,
+      disabled: record.disabled,
+      passwordConfigured: record.passwordConfigured === 1,
+      googleLinked: record.googleLinked === 1,
+      phoneLinked: record.phoneLinked === 1,
+      otherProvider: record.otherProvider === 1,
+      emailLocalPartLength: Number.isInteger(record.emailLocalPartLength)
+        && record.emailLocalPartLength >= 0
+        && record.emailLocalPartLength <= 320
+        ? record.emailLocalPartLength
+        : null,
+    });
+  }
+  return { byUid, total: byUid.size, projectId: String(raw.projectId).trim() };
+}
+
+function loadAuthSnapshot(filePath, manifest, label = 'el snapshot Auth') {
+  const resolved = assertSafeLocalInput(filePath, label);
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(resolved, 'utf8'));
+  } catch {
+    throw new Error('El snapshot Auth local no es JSON válido.');
+  }
+  return parseAuthSnapshot(raw, manifest);
+}
+
+function authRecordProviderFlags(record) {
+  return {
+    password: record?.passwordConfigured === true,
+    google: record?.googleLinked === true,
+    phone: record?.phoneLinked === true,
+    other: record?.otherProvider === true,
+  };
+}
+
+function sha256Hex(value) {
+  return createHash('sha256').update(String(value), 'utf8').digest('hex');
+}
+
+function resolveAuthEmailAgainstLocal(record, canonical, fallbacks) {
+  const expected = [canonical, ...fallbacks]
+    .map((email) => String(email || '').trim().toLowerCase())
+    .filter(Boolean);
+  const hash = String(record?.emailSha256 || '').trim().toLowerCase();
+  for (let index = 0; index < expected.length; index += 1) {
+    if (sha256Hex(expected[index]) === hash) {
+      return {
+        exact: index === 0,
+        fallbackIndex: index === 0 ? -1 : index - 1,
+        matched: true,
+      };
+    }
+  }
+  return { exact: false, fallbackIndex: -1, matched: false };
+}
+
+function uniqueLinkResolution(links, expectedCuentaUid) {
+  const valid = [];
+  const invalid = [];
+  for (const link of links) {
+    if (!link?.exists) continue;
+    const linkCuentaUid = String(link.data?.cuentaUid || '').trim();
+    const active = link.data?.activo !== false;
+    const matches = linkCuentaUid === expectedCuentaUid;
+    if (active && matches) valid.push(link);
+    else invalid.push({ active, matches });
+  }
+  if (valid.length > 1) return { kind: 'AMBIGUO', reason: 'VINCULOS_DUPLICADOS' };
+  if (valid.length === 1 && invalid.length > 0) {
+    return { kind: 'AMBIGUO', reason: 'VINCULOS_CONTRADICTORIOS' };
+  }
+  if (valid.length === 0) {
+    return {
+      kind: 'NO_RESUELTO',
+      reason: invalid.length
+        ? 'VINCULO_INVALIDO_ENTRE_CANDIDATOS'
+        : 'SIN_CANDIDATOS_AUTH_DECLARADOS',
+    };
+  }
+  return { kind: 'OK', link: valid[0] };
+}
+
+function noIdentityLines(reason) {
+  return [
+    `  diagnostico: ${reason}`,
+    '  identidadAuthResueltaEnVivo: false',
+    '  q5_viaResolucion: ninguna',
+    '  q1_authEmailCoincideCanonicoNormalizado: no_verificable',
+    '  qX_ningunCandidatoCoincide: no_verificable',
+    '  q2_dominioBucket: no_verificable',
+    '  q4_fallbacksCoinciden: no_verificable',
+    '  q4_fallbackCoincidenteIndex: -1',
+    '  q5_passwordConfigurada_declarada: no_verificable',
+    '  q5_googleVinculado_declarado: no_verificable',
+    '  q5_authDisabled_declarado: no_verificable',
+    '  q5_vinculoAuthLinkActivo: n/a',
+    '  q5_vinculoApuntaAEstaCuenta: n/a',
+    '  q5_vinculoUnicoEntreCandidatosDeclarados: false',
+  ];
+}
+
+async function buildAffectedCaseReport(caso, index, deps) {
+  const { readDocument, authSnapshot, budget } = deps;
+  const lines = [`afectado_${index + 1}: caso_${index + 1}`];
+  const sensitive = [caso.caso, caso.cuentaUid, ...(caso.authUids || [])];
+  const readsAtStart = budget.used;
+  const readsForCase = () => budget.used - readsAtStart;
+
+  const accountDoc = await readDocument('cuentas', caso.cuentaUid);
+  if (!accountDoc.exists) {
+    lines.push(...noIdentityLines('NO_RESUELTO_CUENTA_INEXISTENTE'));
+    return { lines, sensitive };
+  }
+  const cuenta = { id: accountDoc.id, ...accountDoc.data };
+  const cuentaUid = String(cuenta.uid || accountDoc.id || '').trim();
+  if (cuentaUid !== caso.cuentaUid) {
+    lines.push(...noIdentityLines('AMBIGUO_UID_CUENTA_NO_COINCIDE'));
+    return { lines, sensitive };
+  }
+
+  let persona = null;
+  const personaId = String(cuenta.personaId || '').trim();
+  if (personaId) {
+    const personaDoc = await readDocument('personas', personaId);
+    if (personaDoc.exists) persona = { id: personaDoc.id, ...personaDoc.data };
+    sensitive.push(personaId);
+  }
+  const isUsDirect = String(cuenta.tipoServicio || '').toUpperCase() === 'US';
+  const isUsPersona = String(persona?.tipoServicio || '').toUpperCase() === 'US'
+    || String(persona?.grupo || '').toUpperCase() === 'US_SEGURIDAD';
+  const personaDocumentoResuelto = !personaId ? 'n/a' : Boolean(persona);
+  const unidad = isUsDirect
+    ? 'US'
+    : persona
+      ? (isUsPersona ? 'US' : 'UG')
+      : 'no_verificable_sin_persona';
+  const cuentaActivo = cuenta.activo !== false;
+  const accesoSuspendido = cuenta.accesoSuspendido === true;
+  const requiereCambioCredenciales = cuenta.requiereCambioCredenciales === true;
+  const tokenValidAfterPresente = cuenta.tokenValidAfter !== undefined
+    && cuenta.tokenValidAfter !== null
+    && cuenta.tokenValidAfter !== '';
+  const tokenValidAfterPresenteOut = tokenValidAfterPresente === true;
+
+  const directAuth = authSnapshot.byUid.get(cuentaUid) || null;
+  let authRecord = null;
+  let via = 'ninguna';
+  let link = null;
+
+  if (directAuth) {
+    if (String(directAuth.localId || '').trim() !== cuentaUid) {
+      lines.push(...noIdentityLines('AMBIGUO_UID_AUTH_NO_COINCIDE'));
+      return { lines, sensitive };
+    }
+    authRecord = directAuth;
+    via = 'directo';
+  } else {
+    const expectedAuthCandidates = Array.from(new Set(caso.authUids || []));
+    if (expectedAuthCandidates.length === 0) {
+      lines.push(...noIdentityLines('NO_RESUELTO_SIN_REGISTRO_AUTH_DIRECTO_EN_SNAPSHOT'));
+      lines.push('  causa: SNAPSHOT_SIN_REGISTRO_PARA_CUENTA_UID');
+      lines.push(`  unidad: ${unidad}`);
+      lines.push(`  personaDocumentoResuelto: ${personaDocumentoResuelto}`);
+      lines.push(`  cuentaActivo: ${cuentaActivo}`);
+      lines.push(`  accesoSuspendido: ${accesoSuspendido}`);
+      lines.push(`  requiereCambioCredenciales: ${requiereCambioCredenciales}`);
+      lines.push(`  tokenValidAfterPresente: ${tokenValidAfterPresenteOut}`);
+      lines.push(`  lecturasFirestoreCaso: ${readsForCase()}`);
+      return { lines, sensitive };
+    }
+    if (!caso.authUidsCompletos) {
+      lines.push(...noIdentityLines('NO_RESUELTO_CANDIDATOS_AUTH_NO_CERTIFICADOS'));
+      lines.push('  causa: CANDIDATOS_AUTH_SIN_CERTIFICACION_DE_COMPLETITUD');
+      lines.push('  q5_vinculosUnicosSoloEntreCandidatosDeclarados: false');
+      lines.push(`  unidad: ${unidad}`);
+      lines.push(`  personaDocumentoResuelto: ${personaDocumentoResuelto}`);
+      lines.push(`  cuentaActivo: ${cuentaActivo}`);
+      lines.push(`  accesoSuspendido: ${accesoSuspendido}`);
+      lines.push(`  requiereCambioCredenciales: ${requiereCambioCredenciales}`);
+      lines.push(`  tokenValidAfterPresente: ${tokenValidAfterPresenteOut}`);
+      lines.push(`  lecturasFirestoreCaso: ${readsForCase()}`);
+      return { lines, sensitive };
+    }
+    const candidateLinks = [];
+    for (const uid of Array.from(new Set(caso.authUids || [])).slice(0, MAX_CANDIDATE_AUTH_UIDS)) {
+      candidateLinks.push(await readDocument('auth_links', uid));
+    }
+    const resolution = uniqueLinkResolution(candidateLinks, cuentaUid);
+    if (resolution.kind !== 'OK') {
+      lines.push(...noIdentityLines(resolution.kind));
+      lines.push(`  causa: ${resolution.reason}`);
+      lines.push(`  unidad: ${unidad}`);
+      lines.push(`  personaDocumentoResuelto: ${personaDocumentoResuelto}`);
+      lines.push(`  cuentaActivo: ${cuentaActivo}`);
+      lines.push(`  accesoSuspendido: ${accesoSuspendido}`);
+      lines.push(`  requiereCambioCredenciales: ${requiereCambioCredenciales}`);
+      lines.push(`  tokenValidAfterPresente: ${tokenValidAfterPresenteOut}`);
+      lines.push(`  lecturasFirestoreCaso: ${readsForCase()}`);
+      return { lines, sensitive };
+    }
+    link = resolution.link;
+    const linkedUid = String(link.id || '').trim();
+    if (!UID_PATTERN.test(linkedUid)) {
+      lines.push(...noIdentityLines('NO_RESUELTO_UID_VINCULO_INVALIDO'));
+      return { lines, sensitive };
+    }
+    const linkedAuth = authSnapshot.byUid.get(linkedUid) || null;
+    if (!linkedAuth) {
+      lines.push(...noIdentityLines('NO_RESUELTO_IDENTIDAD_AUTH_AUSENTE'));
+      lines.push('  q5_vinculoAuthLinkActivo: true');
+      lines.push('  q5_vinculoApuntaAEstaCuenta: true');
+      lines.push(`  unidad: ${unidad}`);
+      lines.push(`  personaDocumentoResuelto: ${personaDocumentoResuelto}`);
+      lines.push(`  cuentaActivo: ${cuentaActivo}`);
+      lines.push(`  accesoSuspendido: ${accesoSuspendido}`);
+      lines.push(`  requiereCambioCredenciales: ${requiereCambioCredenciales}`);
+      lines.push(`  tokenValidAfterPresente: ${tokenValidAfterPresenteOut}`);
+      lines.push(`  lecturasFirestoreCaso: ${readsForCase()}`);
+      return { lines, sensitive };
+    }
+    authRecord = linkedAuth;
+    via = 'auth_link';
+  }
+
+  const canonical = buildCanonicalTechnicalEmailForAccount(cuenta).toLowerCase();
+  const fallbacks = buildLegacyTechnicalEmailCandidates(
+    resolveHistoricalAccountUsername(cuenta)
+  ).map((fallback) => fallback.toLowerCase());
+  const emailMatch = resolveAuthEmailAgainstLocal(authRecord, canonical, fallbacks);
+  const authLocalLength = Number.isInteger(authRecord?.emailLocalPartLength)
+    ? authRecord.emailLocalPartLength
+    : null;
+  const canonLocal = canonical.split('@')[0] || '';
+  const storedUsername = String(cuenta.username ?? '');
+  const providers = authRecordProviderFlags(authRecord);
+  const authDisabled = authRecord?.disabled === true;
+
+  sensitive.push(
+    authRecord?.localId,
+    canonical,
+    cuenta.username,
+    cuenta.email,
+    cuenta.nombre,
+    link?.id,
+    link?.data?.cuentaUid,
+    link?.data?.technicalEmail
+  );
+
+  lines.push(
+    '  diagnostico: RESUELTO_EN_SNAPSHOT_DECLARADO',
+    '  identidadAuthResueltaEnVivo: false',
+    '  identidadDeclaradaEnSnapshot: true',
+    '  authFuente: SNAPSHOT_LOCAL_DECLARADO',
+    '  authVerificadoEnVivo: false',
+    `  q5_viaResolucion: ${via}`,
+    `  unidad: ${unidad}`,
+    `  personaDocumentoResuelto: ${personaDocumentoResuelto}`,
+    `  q1_authEmailCoincideCanonicoNormalizado: ${emailMatch.exact}`,
+    `  qX_ningunCandidatoCoincide: ${!emailMatch.matched}`,
+    `  q2_longitudLocalPartIgualNoCanonico: ${
+      authLocalLength !== null && authLocalLength === canonLocal.length && !emailMatch.exact
+    }`,
+    `  q2_dominioBucket: ${
+      emailMatch.matched
+        ? (emailMatch.exact ? canonical : fallbacks[emailMatch.fallbackIndex]).split('@')[1]
+        : 'no_verificable'
+    }`,
+    `  q3_coincideTrasNfdSinDiacriticos: no_verificable_sin_email`,
+    `  q3_soloMayusculas: no_verificable_sin_email`,
+    `  q3_coincideTrasQuitarPuntos: no_verificable_sin_email`,
+    `  q3_localPartNoAscii: no_verificable_sin_email`,
+    `  q3_localPartContieneEnyeOCombinatorios: no_verificable_sin_email`,
+    `  q3_usernameAlmacenadoTeniaEspacios: ${
+      /\s/.test(storedUsername.trim())
+    }`,
+    `  q3_usernameAlmacenadoTeniaDiacriticos: ${
+      /[^\x00-\x7F]/.test(storedUsername)
+      || /[̀-ͯ]/.test(storedUsername.normalize('NFD'))
+    }`,
+    `  q3_longitudLocalPartDelta: ${
+      authLocalLength === null ? 'no_verificable_sin_email' : authLocalLength - canonLocal.length
+    }`,
+    `  q4_fallbacksCoinciden: [${fallbacks.map((_, index) => emailMatch.fallbackIndex === index).join(',')}]`,
+    `  q4_fallbacksEvaluados: ${fallbacks.length}`,
+    `  q4_fallbackCoincidenteIndex: ${emailMatch.fallbackIndex}`,
+    `  q5_passwordConfigurada_declarada: ${providers.password}`,
+    `  q5_googleVinculado_declarado: ${providers.google}`,
+    `  q5_authDisabled_declarado: ${authDisabled}`,
+    `  q5_vinculoAuthLinkActivo: ${link ? link.data?.activo !== false : 'n/a'}`,
+    `  q5_vinculoUnicoEntreCandidatosDeclarados: ${
+      via === 'auth_link' ? true : 'n/a'
+    }`,
+    `  q5_vinculoApuntaAEstaCuenta: ${
+      link ? String(link.data?.cuentaUid || '').trim() === cuentaUid : 'n/a'
+    }`,
+    `  cuentaActivo: ${cuentaActivo}`,
+    `  accesoSuspendido: ${accesoSuspendido}`,
+    `  requiereCambioCredenciales: ${requiereCambioCredenciales}`,
+    `  tokenValidAfterPresente: ${tokenValidAfterPresenteOut}`,
+    `  bloqueoAccesoSegunCuenta: ${
+      !cuentaActivo || accesoSuspendido ? 'SI' : 'NO_SEGUN_CUENTA_AUTH_NO_VERIFICADO'
+    }`,
+    `  lecturasFirestoreCaso: ${readsForCase()}`
+  );
+  return { lines, sensitive };
+}
+
+async function affectedAnalysis({ manifest, authSnapshot, cfg, token, readOnly, budget }) {
+  if (String(manifest?.projectId || '') !== String(cfg?.projectId || '')) {
+    throw new Error('El projectId del manifiesto no coincide con la configuración. Sin consultas remotas.');
+  }
+  if (String(authSnapshot?.projectId || '') !== String(manifest?.projectId || '')) {
+    throw new Error('El projectId del snapshot no coincide con el manifiesto. Sin consultas remotas.');
+  }
+  const { readDocument, calls } = createFirestoreDocumentReader({ cfg, token, readOnly, budget });
+  const lines = [
+    'DIAGNÓSTICO DE AFECTADOS — 6 casos comunicados (identidad anónima por índice)',
+    'MODO: SOLO LECTURA · SIN BARRIDOS · SALIDA ANONIMIZADA',
+    `maximoLecturasFirestore: ${MAX_FIRESTORE_READS}`,
+    `afectados_total: ${AFECTADOS.length}`,
+  ];
+  const sensitive = [];
+  const seenAccounts = new Set();
+  for (let index = 0; index < manifest.casos.length; index += 1) {
+    const caso = manifest.casos[index];
+    if (seenAccounts.has(caso.cuentaUid)) {
+      lines.push(
+        `afectado_${index + 1}: caso_${index + 1}`,
+        '  diagnostico: AMBIGUO_CUENTA_DUPLICADA_EN_MANIFIESTO'
+      );
+      continue;
+    }
+    seenAccounts.add(caso.cuentaUid);
+    const probe = await buildAffectedCaseReport(caso, index, {
+      readDocument,
+      authSnapshot,
+      budget,
+    });
+    lines.push(...probe.lines);
+    sensitive.push(...probe.sensitive);
+    if (lines.length > MAX_OUTPUT_LINES) {
+      throw new Error('Límite de salida superado. Resultado inesperado; se suprime.');
+    }
+  }
+  if (budget.used > MAX_FIRESTORE_READS) throw new Error('Límite de lecturas superado.');
+  if (calls.some((call) => call.method !== 'GET')) throw new Error('Método inesperado.');
+  lines.push(`lecturasFirestoreTotales: ${budget.used}`);
+  return { text: lines.join('\n'), sensible: sensitive, calls };
 }
 
 // --------------------------------------------------------------------------
@@ -288,411 +726,298 @@ function probeCandidate(cuenta, persona, authUser, authLinks) {
 // --------------------------------------------------------------------------
 function assertAnonymized(text, sensitiveNeedles) {
   const lower = text.toLowerCase();
-  // Ningún correo completo, nunca
   if (/[A-Za-z0-9._%+-]{2,}@[A-Za-z0-9.-]{2,}\.[A-Za-z]{2,}/.test(text)) {
-    // Excepción permitida: los buckets de dominio cerrados (grupo.local, portal.local, portal.es) no llevan localPart.
-    const withoutBuckets = text.replace(/grupo\.local|portal\.local|portal\.es/g, '');
-    if (/[A-Za-z0-9._%+-]{2,}@[A-Za-z0-9.-]{2,}\.[A-Za-z]{2,}/.test(withoutBuckets)) {
-      throw new Error('PUERTA DE ANONIMIZACIÓN: la salida contiene una dirección de correo. Salida suprimida.');
-    }
+    throw new Error('PUERTA DE ANONIMIZACIÓN: la salida contiene una dirección de correo. Salida suprimida.');
   }
   for (const needle of sensitiveNeedles) {
-    const n = String(needle || '').trim().toLowerCase();
-    if (n.length >= 6 && lower.includes(n)) {
+    const normalized = String(needle || '').trim().toLowerCase();
+    if (normalized.length >= 4 && lower.includes(normalized)) {
       throw new Error('PUERTA DE ANONIMIZACIÓN: la salida contiene un identificador real. Salida suprimida.');
     }
   }
-}
-
-// --------------------------------------------------------------------------
-// Análisis principal
-// --------------------------------------------------------------------------
-function isUsCuenta(cuenta, personasById) {
-  const isUsDirect = String(cuenta?.tipoServicio || '').toUpperCase() === 'US';
-  const persona = cuenta?.personaId ? personasById.get(String(cuenta.personaId)) : undefined;
-  const isUsPersona = String(persona?.tipoServicio || '').toUpperCase() === 'US'
-    || String(persona?.grupo || '').toUpperCase() === 'US_SEGURIDAD';
-  return { isUs: isUsDirect || isUsPersona, persona };
-}
-
-function normalizeUnitArg(argv = []) {
-  const raw = String((argv.find((a) => String(a).startsWith('--unidad=')) || '').split('=')[1] || 'us').toLowerCase();
-  if (raw === 'guard' || raw === 'ug') return 'ug';
-  if (raw === 'todas' || raw === 'all') return 'todas';
-  return 'us';
-}
-const UNIT_LABELS = { us: 'cuentasUs', ug: 'cuentasUG', todas: 'cuentasTodas' };
-
-function buildUsRows(cuentas, personas, authLinks, fbUsers, unit = 'us') {
-  const personasById = new Map(personas.map((p) => [String(p.id), p.data]));
-  const authLinkByFirebaseUid = new Map(authLinks.map((l) => [String(l.id), l]));
-  const fbByLocalId = new Map(fbUsers.map((u) => [String(u?.localId || '').trim(), u]));
-
-  const usRows = [];
-  for (const c of cuentas) {
-    const { isUs, persona } = isUsCuenta(c.data, personasById);
-    if (unit === 'us' && !isUs) continue;
-    if (unit === 'ug' && isUs) continue;
-    if (!['us', 'ug', 'todas'].includes(unit)) continue;
-    const cuentaUid = String(c.data?.uid || c.id || '').trim();
-    let authUser = fbByLocalId.get(cuentaUid);
-    let viaDirect = Boolean(authUser);
-    if (!authUser) {
-      for (const [fbUid, link] of authLinkByFirebaseUid) {
-        if (String(link.data?.cuentaUid || '').trim() === cuentaUid) { authUser = fbByLocalId.get(fbUid); break; }
-      }
-    }
-    usRows.push({ cuenta: c.data, persona, authUser: authUser || null, viaDirect });
-  }
-  return usRows;
-}
-
-function collectSensitiveNeedles(cuentas, authLinks, fbUsers) {
-  const sensible = [];
-  for (const u of fbUsers) {
-    sensible.push(u?.email, u?.localId, u?.displayName, u?.phoneNumber);
-  }
-  for (const c of cuentas) sensible.push(c.id, c.data?.uid, c.data?.username, c.data?.email, c.data?.nombre);
-  for (const l of authLinks) sensible.push(l.id, l.data?.cuentaUid, l.data?.technicalEmail);
-  return sensible;
-}
-
-function analyze({ cuentas, personas, authLinks, fbUsers }, unit = 'us') {
-  const label = UNIT_LABELS[unit] || UNIT_LABELS.us;
-  const sensible = collectSensitiveNeedles(cuentas, authLinks, fbUsers);
-  const usRows = buildUsRows(cuentas, personas, authLinks, fbUsers, unit);
-  const authLinkByFirebaseUid = new Map(authLinks.map((l) => [String(l.id), l]));
-
-  const candidates = [];
-  let cuentasUsNoCanonico = 0;
-  let cuentasUsNingunCandidato = 0;
-  for (const row of usRows) {
-    if (!row.authUser || !row.authUser.email) { candidates.push({ row, unresolved: true }); continue; }
-    const canonicalEmail = buildCanonicalTechnicalEmailForAccount(row.cuenta).toLowerCase();
-    const fallbacks = buildLegacyTechnicalEmailCandidates(resolveHistoricalAccountUsername(row.cuenta)).map((f) => f.toLowerCase());
-    const authEmail = String(row.authUser.email).trim().toLowerCase();
-    const canonicalMatch = authEmail === canonicalEmail;
-    const anyMatch = canonicalMatch || fallbacks.includes(authEmail);
-    if (!canonicalMatch) cuentasUsNoCanonico += 1;
-    if (!anyMatch) cuentasUsNingunCandidato += 1;
-    // Se detallan las que NO coinciden con el canónico (ni siquiera entrando vía legacy);
-    // así Q4 revela si el login SÍ podría entrar por un fallback.
-    if (!canonicalMatch) candidates.push({ row, unresolved: false });
-  }
-
-  const lines = [];
-  lines.push('DIAGNÓSTICO A9-41807 — cuentas incompatible(s) con el canónico del login de producción 418af07');
-  lines.push('MODO: SOLO LECTURA · NINGÚN VALOR REAL IMPRESO');
-  lines.push(`unidad: ${unit}`);
-  lines.push(`${label}Evaluadas: ${usRows.length}`);
-  lines.push(`${label}A9_noCanonico: ${cuentasUsNoCanonico}`);
-  lines.push(`${label}A9_ningunCandidato: ${cuentasUsNingunCandidato}`);
-  lines.push('(el login de producción 418af07 acepta 1 canónico + hasta 5 legacy; ver q4)');
-  candidates.forEach((cand, i) => {
-    lines.push(`== candidata A9 n.º ${i + 1} ==`);
-    if (cand.unresolved) {
-      lines.push('q1_authEmailCoincideCanonico: n/d (sin correo Auth resuelto para esta cuenta)');
-      lines.push('q2_mismaLocalPartDominioDistinto: n/d');
-      lines.push('q4_fallbacksCoinciden: n/d');
-      lines.push('q5_viaResolucion: ninguna');
-      lines.push('q5_passwordConfigurada: false');
-      return;
-    }
-    const p = probeCandidate(cand.row.cuenta, cand.row.persona, cand.row.authUser, authLinkByFirebaseUid);
-    const fallbackMatches = p.q4_fallbacksCoinciden.map(Boolean);
-    const anyCandidate = p.q1_authEmailCoincideCanonico || fallbackMatches.some(Boolean);
-    lines.push(`q1_authEmailCoincideCanonico: ${p.q1_authEmailCoincideCanonico}`);
-    lines.push(`qX_ningunCandidatoCoincide: ${!anyCandidate}`);
-    lines.push(`q2_mismaLocalPartDominioDistinto: ${p.q2_mismaLocalPartDominioDistinto}`);
-    lines.push(`q2_dominioBucket: ${p.q2_dominioBucket}`);
-    lines.push(`q3_coincideTrasNfdSinDiacriticos: ${p.q3_coincideTrasNfdSinDiacriticos}`);
-    lines.push(`q3_soloMayusculas: ${p.q3_soloMayusculas}`);
-    lines.push(`q3_coincideTrasQuitarPuntos: ${p.q3_coincideTrasQuitarPuntos}`);
-    lines.push(`q3_coincideTrasGuionBajoAPuntoOColapsado: ${p.q3_coincideTrasGuionBajoAPuntoOVacio}`);
-    lines.push(`q3_localPartNoAscii: ${p.q3_localPartNoAscii}`);
-    lines.push(`q3_localPartContieneEnyeOCombinatorios: ${p.q3_localPartContieneEnyeOCombinatorios}`);
-    lines.push(`q3_usernameAlmacenadoTeniaEspacios: ${p.q3_usernameAlmacenadoTeniaEspacios}`);
-    lines.push(`q3_usernameAlmacenadoTeniaDiacriticos: ${p.q3_usernameAlmacenadoTeniaDiacriticos}`);
-    lines.push(`q3_longitudLocalPartDelta: ${p.q3_longitudLocalPartDelta}`);
-    lines.push(`q4_fallbacksCoinciden: [${p.q4_fallbacksCoinciden.map(Boolean).join(',')}]`);
-    lines.push(`q4_fallbackCoincidenteIndex: ${p.q4_fallbackCoincidenteIndex}`);
-    lines.push(`q5_viaResolucion: ${p.q5_viaResolucion}`);
-    lines.push(`q5_passwordConfigurada: ${p.q5_passwordConfigurada}`);
-    lines.push(`q5_googleVinculado: ${p.q5_googleVinculado}`);
-    lines.push(`q5_authDisabled: ${p.q5_authDisabled}`);
-    lines.push(`q5_vinculoAuthLinkActivo: ${p.q5_vinculoAuthLinkActivo}`);
-    lines.push(`q5_vinculoApuntaAEstaCuenta: ${p.q5_vinculoApuntaAEstaCuenta}`);
-    lines.push(`cuentaActivo: ${p.cuentaActivo}`);
-  });
-  return { text: lines.join('\n'), sensible };
-}
-
-// --------------------------------------------------------------------------
-// PRECHECK OPCIÓN B — ¿el destino canónico está libre y la operación está acotada?
-// Estrictamente GET. Salida booleana/numérica/enum. Referencia interna: US-A9-1.
-// --------------------------------------------------------------------------
-function precheckB({ cuentas, personas, authLinks, fbUsers }) {
-  const sensible = collectSensitiveNeedles(cuentas, authLinks, fbUsers);
-  const usRows = buildUsRows(cuentas, personas, authLinks, fbUsers);
-
-  const a9 = [];
-  for (const row of usRows) {
-    if (!row.authUser || !row.authUser.email) { a9.push({ row, unresolved: true }); continue; }
-    const canonical = buildCanonicalTechnicalEmailForAccount(row.cuenta).toLowerCase();
-    if (String(row.authUser.email).trim().toLowerCase() !== canonical) a9.push({ row, unresolved: false });
-  }
-
-  const lines = [];
-  lines.push('PRECHECK OPCIÓN B — destino canónico (SOLO LECTURA · NINGÚN VALOR IMPRESO)');
-  lines.push('referencia interna: US-A9-1 (única U.S. con A9_authEmailIncompatible418)');
-  lines.push(`candidatasA9: ${a9.length}`);
-
-  const blockers = [];
-  if (a9.length !== 1 || a9[0].unresolved) {
-    if (a9.length !== 1) blockers.push('CANDIDATAS_DISTINTAS_DE_1');
-    if (a9[0]?.unresolved) blockers.push('SIN_CORREO_AUTH_RESUELTO');
-    blockers.forEach((b) => lines.push(`bloqueo: ${b}`));
-    lines.push('resumen: BLOQUEADO');
-    return { text: lines.join('\n'), sensible, exitCode: 4 };
-  }
-
-  const row = a9[0].row;
-  const cuenta = row.cuenta;
-  const authUser = row.authUser;
-  const cuentaUid = String(cuenta?.uid || cuenta?.id || '').trim();
-  const localId = String(authUser?.localId || '').trim();
-  const canonical = buildCanonicalTechnicalEmailForAccount(cuenta);
-  const canonicalLower = canonical.toLowerCase();
-  const authEmailLower = String(authUser.email).trim().toLowerCase();
-  sensible.push(canonical, authEmailLower, cuentaUid, localId);
-
-  // ¿Existe identidad Auth propietaria del canónico destino?
-  let canonicalOwnerLocalId = null;
-  for (const u of fbUsers) {
-    if (String(u?.email || '').trim().toLowerCase() === canonicalLower) {
-      canonicalOwnerLocalId = String(u?.localId || '').trim();
-      break;
+  for (const caso of AFECTADOS) {
+    if (lower.includes(caso.toLowerCase())) {
+      throw new Error('PUERTA DE ANONIMIZACIÓN: la salida contiene un apellido. Salida suprimida.');
     }
   }
-  const canonicalLibreEnAuth = canonicalOwnerLocalId === null;
-  const canonicalOcupadoPorOtraIdentidad =
-    canonicalOwnerLocalId !== null && canonicalOwnerLocalId !== localId;
-
-  // ¿Otras cuentas referencian el canónico destino en /cuentas.email? (la propia no cuenta)
-  let canonicalReferenciadoPorOtrasCuentas = false;
-  for (const c of cuentas) {
-    const cUid = String(c.data?.uid || c.id || '').trim();
-    if (cUid === cuentaUid) continue;
-    if (normalizeAccountUsername(c.data?.email) === canonicalLower) {
-      canonicalReferenciadoPorOtrasCuentas = true;
-      break;
-    }
-  }
-  // ¿Cuántos /auth_links ya llevan ese technicalEmail?
-  let canonicalTechnicalEmailEnAuthLinks = 0;
-  for (const l of authLinks) {
-    if (normalizeAccountUsername(l.data?.technicalEmail) === canonicalLower) {
-      canonicalTechnicalEmailEnAuthLinks += 1;
-    }
-  }
-  const cuentaEmailPropioCoincideCanonico = normalizeAccountUsername(cuenta?.email) === canonicalLower;
-
-  const providers = (Array.isArray(authUser?.providerUserInfo) ? authUser.providerUserInfo : [])
-    .map((p) => String(p?.providerId || '').trim().toLowerCase())
-    .filter(Boolean);
-  const hash = typeof authUser?.passwordHash === 'string' ? authUser.passwordHash.trim() : '';
-  const tieneHashPassword = hash.length > 0 && hash.toUpperCase() !== 'REDACTED';
-  const proveedorPassword = providers.includes('password') || tieneHashPassword;
-  const proveedorGoogle = providers.includes('google.com');
-  const proveedorTelefono = providers.includes('phone');
-  const proveedorFederadoOtro = providers.some((p) => p !== 'password' && p !== 'google.com' && p !== 'phone');
-
-  const authLinkByFirebaseUid = new Map(authLinks.map((l) => [String(l.id), l]));
-  const link = authLinkByFirebaseUid.get(localId);
-  const linkCuentaUid = link && typeof link.data?.cuentaUid === 'string' ? link.data.cuentaUid.trim() : null;
-  const vinculoDirecto = localId === cuentaUid;
-  const vinculoAuthLinkPresenteYActivo = Boolean(link) && link.data?.activo !== false;
-  const vinculoAuthLinkApuntaAEstaCuenta = Boolean(link) && linkCuentaUid === cuentaUid;
-
-  const cuentaActiva = cuenta?.activo !== false;
-  const authDisabled = authUser?.disabled === true;
-  const requiereCambioCredenciales = cuenta?.requiereCambioCredenciales === true;
-  const destinoDominioGrupoLocal = canonicalLower.endsWith(`@${CANONICAL_DOMAIN}`);
-  // buildUsRows solo devuelve filas ya clasificadas como U.S.; estas líneas se
-  // imprimen por transparencia y siempre serán true en esta ruta.
-  const tipoUS = true;
-
-  if (canonicalOcupadoPorOtraIdentidad) blockers.push('DESTINO_OCUPADO_POR_OTRA_IDENTIDAD');
-  if (canonicalReferenciadoPorOtrasCuentas) blockers.push('DESTINO_REFERENCIADO_POR_CUENTAS');
-  if (!proveedorPassword) blockers.push('SIN_PROVEEDOR_PASSWORD');
-  if (proveedorGoogle || proveedorTelefono || proveedorFederadoOtro) blockers.push('PROVEEDOR_ADICIONAL_PRESENTE');
-  if (authDisabled) blockers.push('AUTH_DESHABILITADA');
-  if (!cuentaActiva) blockers.push('CUENTA_INACTIVA');
-  if (!vinculoDirecto && !vinculoAuthLinkApuntaAEstaCuenta) blockers.push('SIN_VINCULO_RESOLUBLE');
-  if (!destinoDominioGrupoLocal) blockers.push('DESTINO_DOMINIO_INESPERADO');
-  if (!tipoUS) blockers.push('NO_ES_UNIDAD_US');
-
-  lines.push('precheck_q1_identidadUnicaA9: true');
-  lines.push(`precheck_q2_vinculoDirectoPropio: ${vinculoDirecto}`);
-  lines.push(`precheck_q3_authLinkActivoApuntaAEstaCuenta: ${vinculoAuthLinkPresenteYActivo && vinculoAuthLinkApuntaAEstaCuenta}`);
-  lines.push(`precheck_q4_canonicalLibreEnAuth: ${canonicalLibreEnAuth}`);
-  lines.push(`precheck_q5_canonicalNoOcupadoPorOtraIdentidad: ${!canonicalOcupadoPorOtraIdentidad}`);
-  lines.push(`precheck_q6_canonicalNoReferenciadoPorOtrasCuentas: ${!canonicalReferenciadoPorOtrasCuentas}`);
-  lines.push(`precheck_q7_canonicalTechnicalEmailEnAuthLinks: ${canonicalTechnicalEmailEnAuthLinks}`);
-  lines.push(`precheck_q8_proveedorPassword: ${proveedorPassword}`);
-  lines.push(`precheck_q9_proveedorGoogle: ${proveedorGoogle}`);
-  lines.push(`precheck_q10_proveedorTelefono: ${proveedorTelefono}`);
-  lines.push(`precheck_q11_proveedorFederadoOtro: ${proveedorFederadoOtro}`);
-  lines.push(`precheck_q12_emailAlmacenadoEstaCuentaCoincideCanonico: ${cuentaEmailPropioCoincideCanonico}`);
-  lines.push(`precheck_q13_requiereCambioCredenciales: ${requiereCambioCredenciales}`);
-  lines.push(`precheck_q14_cuentaActiva: ${cuentaActiva}`);
-  lines.push(`precheck_q15_authNoDeshabilitada: ${!authDisabled}`);
-  lines.push(`precheck_q16_destinoDominioGrupoLocal: ${destinoDominioGrupoLocal}`);
-  for (const b of blockers) lines.push(`bloqueo: ${b}`);
-  lines.push(`resumen: ${blockers.length === 0 ? 'LISTO' : 'BLOQUEADO'}`);
-  return { text: lines.join('\n'), sensible, exitCode: blockers.length === 0 ? 0 : 4 };
-}
-
-// --------------------------------------------------------------------------
-// MODO OPERADOR — SOLO para el administrador ejecutor de la Opción B autorizada.
-// Imprime los valores (localId, correo actual, correo destino, username) ÚNICAMENTE
-// en el terminal donde se ejecuta. Nunca en chats, tickets, informes ni Git.
-// Requiere DOBLE flag: --modo-operador --confirmo-operador. Solo lectura.
-// --------------------------------------------------------------------------
-function operadorFlow({ cuentas, personas, authLinks, fbUsers }) {
-  const usRows = buildUsRows(cuentas, personas, authLinks, fbUsers);
-  const a9 = [];
-  for (const row of usRows) {
-    if (!row.authUser || !row.authUser.email) { a9.push({ row, unresolved: true }); continue; }
-    const canonical = buildCanonicalTechnicalEmailForAccount(row.cuenta).toLowerCase();
-    if (String(row.authUser.email).trim().toLowerCase() !== canonical) a9.push({ row, unresolved: false });
-  }
-  const lines = [];
-  lines.push('*** MODO OPERADOR — SALIDA CONFIDENCIAL PARA EL ADMINISTRADOR EJECUTOR ***');
-  lines.push('*** NO pegar esta salida en chats, tickets, informes ni Git. Borrarla al terminar. ***');
-  lines.push(`candidatasA9: ${a9.length}`);
-  if (a9.length !== 1 || a9[0].unresolved) {
-    lines.push('*** OPERACIÓN DETENIDA: no hay exactamente una candidata A9. No continuar. ***');
-    return { text: lines.join('\n'), exitCode: 4 };
-  }
-  const { cuenta, authUser } = a9[0].row;
-  const cuentaUid = String(cuenta?.uid || cuenta?.id || '').trim();
-  const cuentaDocId = String(cuenta?.id || cuentaUid).trim();
-  const canonical = buildCanonicalTechnicalEmailForAccount(cuenta);
-  const authEmail = String(authUser.email).trim().toLowerCase();
-  lines.push(`cuenta_documentId_firestore: ${cuentaDocId}`);
-  lines.push(`localId_identidad_auth: ${String(authUser.localId || '').trim()}`);
-  lines.push(`correo_auth_actual: ${authEmail}`);
-  lines.push(`correo_destino_objetivo: ${canonical}`);
-  lines.push(`correo_destino_almacenado_en_cuentas: ${String(cuenta?.email || '').trim()}`);
-  lines.push(`username_almacenado_en_cuentas: ${String(cuenta?.username || '').trim()}`);
-  lines.push(`emails_destino_coinciden_canonico: ${canonical.toLowerCase() === String(cuenta?.email || '').trim().toLowerCase()}`);
-  lines.push('*** Fin de la salida confidencial. No distribuir. ***');
-  return { text: lines.join('\n'), exitCode: 0 };
 }
 
 // --------------------------------------------------------------------------
 // Selftest offline (fixture sintética; NO toca red ni producción)
 // --------------------------------------------------------------------------
-function selftest() {
-  const expect = (cond, label) => {
-    if (!cond) { console.error(`SELFTEST FAIL: ${label}`); process.exit(1); }
+function syntheticFirestoreDoc(collection, id, fields) {
+  return {
+    name: `projects/synthetic/databases/(default)/documents/${collection}/${id}`,
+    fields: Object.fromEntries(
+      Object.entries(fields).map(([key, value]) => {
+        if (value === null) return [key, { nullValue: null }];
+        if (typeof value === 'boolean') return [key, { booleanValue: value }];
+        if (typeof value === 'number') return [key, { integerValue: String(value) }];
+        return [key, { stringValue: String(value) }];
+      })
+    ),
   };
+}
+
+async function selftest() {
+  let failed = false;
+  const expect = (condition, label) => {
+    if (!condition) {
+      console.error(`SELFTEST FAIL: ${label}`);
+      failed = true;
+    }
+  };
+  const expectThrows = (fn, label) => {
+    try {
+      fn();
+      expect(false, `${label} (no lanzó)`);
+    } catch {
+      expect(true, label);
+    }
+  };
+
+  // Normalización equivalente al helper de producción.
   expect(buildCanonicalTechnicalEmailForAccount({ username: 'García Rol1' }) === 'garciarol1@grupo.local', 'canónico NFD+minúsculas+sin espacios');
-  expect(JSON.stringify(buildLegacyTechnicalEmailCandidates('garciarol1')) === JSON.stringify(['garciarol1@portal.local', 'garciarol1@portal.es', 'garcia.rol1@grupo.local', 'garcia.rol1@portal.local', 'garcia.rol1@portal.es']), 'fallbacks de cuenta puntiada');
-  expect(JSON.stringify(buildLegacyTechnicalEmailCandidates('garcia.rol1')) === JSON.stringify(['garcia.rol1@portal.local', 'garcia.rol1@portal.es', 'garciarol1@grupo.local', 'garciarol1@portal.local', 'garciarol1@portal.es']), 'fallbacks inversos');
-  expect(normalizeAccountUsername('Niño ROL2') === 'ninorol2', 'ñ→n, NFD');
-  expect(resolveHistoricalAccountUsername({ uid: 'u', username: null, email: 'Apellido.Rol2@Portal.Es' }) === 'apellido.rol2', 'fallback a email para username ausente');
+  expect(JSON.stringify(buildLegacyTechnicalEmailCandidates('garciarol1')) === JSON.stringify(['garciarol1@portal.local', 'garciarol1@portal.es', 'garcia.rol1@grupo.local', 'garcia.rol1@portal.local', 'garcia.rol1@portal.es']), 'fallbacks sintéticos');
+  expect(normalizeAccountUsername('Niño ROL2') === 'ninorol2', 'ñ y espacios');
 
-  const cuentas = [
-    { id: 'uid-syn-01', data: { uid: 'uid-syn-01', username: 'syntheticalpha1', tipoServicio: 'US', activo: true } },
-    { id: 'uid-syn-02', data: { uid: 'uid-syn-02', username: 'syntheticrol2', tipoServicio: 'US', activo: true } },
-    { id: 'uid-syn-03', data: { uid: 'uid-syn-03', username: 'syntheticgamma1', tipoServicio: 'GUARDIA', activo: true } },
-  ];
-  const personas = [];
-  const authLinks = [];
-  const fbUsers = [
-    { localId: 'uid-syn-01', email: 'syntheticalpha1@grupo.local', providerUserInfo: [{ providerId: 'password' }], passwordHash: 'X'.repeat(20) },
-    { localId: 'uid-syn-02', email: 'Synthetic.Rol2@portal.local', providerUserInfo: [{ providerId: 'password' }], passwordHash: 'Y'.repeat(20), disabled: false },
-  ];
-  const { text, sensible } = analyze({ cuentas, personas, authLinks, fbUsers });
-  assertAnonymized(text, sensible);
-  expect(text.includes('cuentasUsEvaluadas: 2'), 'selftest evalúa 2 U.S.');
-  expect(text.includes('cuentasUsA9_noCanonico: 1'), 'selftest detecta 1 no canónica');
-  expect(text.includes('cuentasUsA9_ningunCandidato: 0'), 'selftest detecta vía legacy');
-  expect(text.includes('q2_dominioBucket: portal.local'), 'selftest bucket dominio');
-  expect(text.includes('q4_fallbacksCoinciden: [false,false,false,true,false]'), 'selftest fallback punteado portal.local (índice 3)');
-  expect(text.includes('q4_fallbackCoincidenteIndex: 3'), 'selftest índice 3');
-  expect(text.includes('q3_coincideTrasQuitarPuntos: true'), 'selftest diferencia explicada por puntos');
-  expect(text.includes('qX_ningunCandidatoCoincide: false'), 'selftest hay un candidato que coincide');
-  expect(text.includes('q5_viaResolucion: directo'), 'selftest vía directa');
+  // Manifiesto sintético: seis casos con identificadores inequívocos.
+  const syntheticCaseNames = ['PARRES', 'GALLEGO', 'LEON_SALAS', 'MIRA', 'GIMENEZ', 'RAMOS'];
+  const manifest = parseAffectedManifest({
+    projectId: 'synthetic-project',
+    casos: syntheticCaseNames.map((caso, index) => ({
+      caso,
+      cuentaUid: `syn-account-${index + 1}`,
+      authUids: index === 1 ? ['syn-auth-candidate-2'] : [],
+    })),
+  });
+  expect(manifest.casos.length === 6, 'manifiesto seis casos');
+  expectThrows(() => parseAffectedManifest({ casos: manifest.casos.slice(0, 5) }), 'manifiesto incompleto bloqueado');
+  expectThrows(() => parseAffectedManifest({ projectId: 'synthetic-project', casos: manifest.casos.slice(0, 5) }), 'manifiesto incompleto con proyecto bloqueado');
+  expectThrows(() => parseAffectedManifest({
+    projectId: 'synthetic-project',
+    casos: manifest.casos.map((caso, index) => index === 1
+      ? { ...caso, cuentaUid: manifest.casos[0].cuentaUid }
+      : caso),
+  }), 'cuenta duplicada bloqueada en manifiesto');
 
-  // PRECHECK OPCIÓN B — caso LISTO (destino libre)
-  const pre = precheckB({ cuentas, personas, authLinks, fbUsers });
-  assertAnonymized(pre.text, pre.sensible);
-  expect(pre.text.includes('candidatasA9: 1'), 'precheck detecta 1 candidata');
-  expect(pre.text.includes('precheck_q4_canonicalLibreEnAuth: true'), 'precheck destino libre');
-  expect(pre.text.includes('precheck_q8_proveedorPassword: true'), 'precheck proveedor password');
-  expect(pre.text.includes('precheck_q16_destinoDominioGrupoLocal: true'), 'precheck dominio destino');
-  expect(pre.text.includes('resumen: LISTO'), 'precheck resumen LISTO');
+  const authSnapshot = {
+    projectId: 'synthetic-project',
+    byUid: new Map([
+      ['syn-account-1', {
+        localId: 'syn-account-1',
+        emailSha256: sha256Hex('synthetic.uno@portal.local'),
+        emailLocalPartLength: 'synthetic.uno'.length,
+        disabled: false,
+        passwordConfigured: true,
+        googleLinked: false,
+        phoneLinked: false,
+        otherProvider: false,
+      }],
+      ['syn-auth-candidate-2', {
+        localId: 'syn-auth-candidate-2',
+        emailSha256: sha256Hex('syntheticdos@portal.es'),
+        emailLocalPartLength: 'syntheticdos'.length,
+        disabled: false,
+        passwordConfigured: true,
+        googleLinked: false,
+        phoneLinked: false,
+        otherProvider: false,
+      }],
+      ['syn-account-6', {
+        localId: 'syn-account-6',
+        emailSha256: sha256Hex('syntheticsix@grupo.local'),
+        emailLocalPartLength: 'syntheticsix'.length,
+        disabled: false,
+        passwordConfigured: true,
+        googleLinked: false,
+        phoneLinked: false,
+        otherProvider: false,
+      }],
+    ]),
+    total: 3,
+  };
 
-  // PRECHECK OPCIÓN B — caso BLOQUEADO (destino ocupado por otra identidad)
-  const fbUsersOccupied = [
-    ...fbUsers,
-    { localId: 'uid-syn-99', email: 'syntheticrol2@grupo.local', providerUserInfo: [{ providerId: 'password' }], passwordHash: 'Z'.repeat(20) },
-  ];
-  const preBlocked = precheckB({ cuentas, personas, authLinks, fbUsers: fbUsersOccupied });
-  assertAnonymized(preBlocked.text, preBlocked.sensible);
-  expect(preBlocked.text.includes('precheck_q5_canonicalNoOcupadoPorOtraIdentidad: false'), 'precheck detecta destino ocupado');
-  expect(preBlocked.text.includes('bloqueo: DESTINO_OCUPADO_POR_OTRA_IDENTIDAD'), 'precheck bloqueo por destino ocupado');
-  expect(preBlocked.text.includes('resumen: BLOQUEADO'), 'precheck resumen BLOQUEADO');
+  const cuentas = new Map([
+    ['syn-account-1', { uid: 'syn-account-1', username: 'synthetic.uno', tipoServicio: 'US', activo: true }],
+    ['syn-account-2', { uid: 'syn-account-2', username: 'syntheticdos', personaId: 'syn-person-2', tipoServicio: 'UG', activo: true }],
+    ['syn-account-3', { uid: 'syn-account-3', username: 'synthetictres', tipoServicio: 'US', activo: true }],
+    ['syn-account-4', { uid: 'syn-account-4', username: 'synthetichu', tipoServicio: 'US', activo: true }],
+    ['syn-account-5', { uid: 'syn-account-5', username: 'synthetichu', tipoServicio: 'US', activo: true, accesoSuspendido: true }],
+    ['syn-account-6', { uid: 'syn-account-6', username: 'syntheticsix', tipoServicio: 'UG', activo: false }],
+  ]);
+  const personas = new Map([
+    ['syn-person-2', { tipoServicio: 'UG', grupo: 'GUARDIA' }],
+  ]);
+  const authLinks = new Map([
+    ['syn-auth-candidate-2', { cuentaUid: 'syn-account-2', activo: true }],
+    ['syn-auth-duplicate-a', { cuentaUid: 'syn-account-4', activo: true }],
+    ['syn-auth-duplicate-b', { cuentaUid: 'syn-account-4', activo: true }],
+    ['syn-auth-contradictory', { cuentaUid: 'syn-account-5', activo: true }],
+    ['syn-auth-contradictory-2', { cuentaUid: 'syn-account-5', activo: false }],
+  ]);
 
-  // MODO OPERADOR — fixture sintética (verifica selección y marcadores; sin red)
-  const op = operadorFlow({ cuentas, personas, authLinks, fbUsers });
-  expect(op.exitCode === 0, 'operador exitCode 0 con 1 candidata');
-  expect(op.text.includes('candidatasA9: 1'), 'operador detecta 1 candidata');
-  expect(op.text.includes('correo_auth_actual: synthetic.rol2@portal.local'), 'operador imprime dato sintético esperado');
-  expect(op.text.includes('MODO OPERADOR'), 'operador muestra banner de confidencialidad');
-  const opZero = operadorFlow({ cuentas: cuentas.slice(0, 1), personas, authLinks, fbUsers: fbUsers.filter((u) => u.localId === 'uid-syn-01') });
-  expect(opZero.exitCode === 4, 'operador aborta sin candidata A9');
+  const seenReads = [];
+  const readOnly = async (url, init) => {
+    if (init?.method !== 'GET') throw new Error('método no GET en selftest');
+    seenReads.push(url);
+    if (url.includes('/documents/cuentas/')) {
+      const id = decodeURIComponent(url.split('/documents/cuentas/')[1]);
+      const data = cuentas.get(id);
+      if (!data) return new Response('{}', { status: 404 });
+      return new Response(JSON.stringify(syntheticFirestoreDoc('cuentas', id, data)), {
+        status: 200, headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url.includes('/documents/personas/')) {
+      const id = decodeURIComponent(url.split('/documents/personas/')[1]);
+      const data = personas.get(id);
+      if (!data) return new Response('{}', { status: 404 });
+      return new Response(JSON.stringify(syntheticFirestoreDoc('personas', id, data)), {
+        status: 200, headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url.includes('/documents/auth_links/')) {
+      const id = decodeURIComponent(url.split('/documents/auth_links/')[1]);
+      const data = authLinks.get(id);
+      if (!data) return new Response('{}', { status: 404 });
+      return new Response(JSON.stringify(syntheticFirestoreDoc('auth_links', id, data)), {
+        status: 200, headers: { 'content-type': 'application/json' },
+      });
+    }
+    throw new Error('URL inesperada en selftest');
+  };
 
-  const todas = analyze({ cuentas, personas, authLinks, fbUsers }, 'todas');
-  assertAnonymized(todas.text, todas.sensible);
-  expect(todas.text.includes('unidad: todas'), 'selftest todas unidad');
-  expect(todas.text.includes('cuentasTodasEvaluadas: 3'), 'selftest todas evalúa 3');
-  expect(todas.text.includes('cuentasTodasA9_noCanonico: 1'), 'selftest todas detecta 1 no canónica');
-  const ug = analyze({ cuentas, personas, authLinks, fbUsers }, 'ug');
-  expect(ug.text.includes('cuentasUGEvaluadas: 1'), 'selftest ug evalúa 1');
+  const affectedManifest = parseAffectedManifest({
+    projectId: 'synthetic-project',
+    casos: [
+      { caso: 'PARRES', cuentaUid: 'syn-account-1' },
+      { caso: 'GALLEGO', cuentaUid: 'syn-account-2', authUids: ['syn-auth-candidate-2'], authUidsCompletos: true },
+      { caso: 'LEON_SALAS', cuentaUid: 'syn-account-3' },
+      { caso: 'MIRA', cuentaUid: 'syn-account-4', authUids: ['syn-auth-duplicate-a', 'syn-auth-duplicate-b'], authUidsCompletos: true },
+      { caso: 'GIMENEZ', cuentaUid: 'syn-account-5', authUids: ['syn-auth-contradictory', 'syn-auth-contradictory-2'], authUidsCompletos: true },
+      { caso: 'RAMOS', cuentaUid: 'syn-account-6' },
+    ],
+  });
+  const budget = createReadBudget(MAX_FIRESTORE_READS);
+  const result = await affectedAnalysis({
+    manifest: affectedManifest,
+    authSnapshot,
+    cfg: { projectId: 'synthetic-project', firestoreDatabaseId: '(default)' },
+    token: 'synthetic-token',
+    readOnly,
+    budget,
+  });
+  assertAnonymized(result.text, [...result.sensible, 'synthetic-token']);
+  expect(result.text.includes('afectado_1: caso_1'), 'índice caso 1');
+  expect(result.text.includes('afectado_1: caso_1\n  diagnostico: RESUELTO_EN_SNAPSHOT_DECLARADO\n  identidadAuthResueltaEnVivo: false\n  identidadDeclaradaEnSnapshot: true\n  authFuente: SNAPSHOT_LOCAL_DECLARADO\n  authVerificadoEnVivo: false\n  q5_viaResolucion: directo'), 'UID directo correcto');
+  expect(result.text.includes('afectado_2: caso_2\n  diagnostico: RESUELTO_EN_SNAPSHOT_DECLARADO\n  identidadAuthResueltaEnVivo: false\n  identidadDeclaradaEnSnapshot: true\n  authFuente: SNAPSHOT_LOCAL_DECLARADO\n  authVerificadoEnVivo: false\n  q5_viaResolucion: auth_link'), 'vínculo único activo correcto');
+  expect(result.text.includes('afectado_3: caso_3\n  diagnostico: NO_RESUELTO'), 'cuenta sin identidad Auth bloqueada');
+  expect(result.text.includes('afectado_4: caso_4\n  diagnostico: AMBIGUO'), 'duplicados bloqueados');
+  expect(result.text.includes('causa: VINCULOS_DUPLICADOS'), 'causa duplicados');
+  expect(result.text.includes('afectado_5: caso_5\n  diagnostico: AMBIGUO'), 'contradictorios bloqueados');
+  expect(result.text.includes('causa: VINCULOS_CONTRADICTORIOS'), 'causa contradictorios');
+  expect(result.text.includes('afectado_6: caso_6\n  diagnostico: RESUELTO_EN_SNAPSHOT_DECLARADO\n  identidadAuthResueltaEnVivo: false\n  identidadDeclaradaEnSnapshot: true\n  authFuente: SNAPSHOT_LOCAL_DECLARADO\n  authVerificadoEnVivo: false\n  q5_viaResolucion: directo'), 'directo con cuenta inactiva resuelto sin heredar identidad ajena');
+  expect(result.text.includes('unidad: UG'), 'apellidos compartidos no seleccionan otra cuenta');
+  expect(result.calls.every((call) => call.method === 'GET'), 'todas las consultas son GET');
+  expect(result.calls.every((call) => /\/documents\/(cuentas|personas|auth_links)\/[^/]+$/.test(call.url)), 'sólo documentos exactos');
+  expect(result.calls.every((call) => !call.url.includes('batchGet') && !call.url.includes('accounts:lookup')), 'sin barridos Auth ni lookup');
+  expect(!result.text.includes('syn-account-'), 'sin UID en salida');
+  expect(!/synthetic(?:uno|dos|tres|cuatro|cinco|seis)@/i.test(result.text), 'sin correos en salida');
+  expect(result.calls.length === budget.used, 'presupuesto coincide con llamadas');
+  expect(budget.used <= MAX_FIRESTORE_READS, 'máximo de lecturas respetado');
 
-  console.log(text);
-  console.log('SELFTEST OK (fixture sintética, sin red; incluye PRECHECK y MODO OPERADOR)');
+  // La puerta debe fallar si se cuela un identificador, un apellido o un correo.
+  const gate = () => assertAnonymized('afectado_1: caso_1\n  uid: syn-account-1', ['syn-account-1']);
+  let gateFailed = false;
+  try { gate(); } catch { gateFailed = true; }
+  expect(gateFailed, 'puerta de anonimización obligatoria');
+  let surnameGateFailed = false;
+  try { assertAnonymized('PARRES', []); } catch { surnameGateFailed = true; }
+  expect(surnameGateFailed, 'apellidos suprimidos');
+  let emailGateFailed = false;
+  try { assertAnonymized('correo synthetic.person@example.com', []); } catch { emailGateFailed = true; }
+  let technicalEmailGateFailed = false;
+  try { assertAnonymized('correo synthetic.person@portal.local', []); } catch { technicalEmailGateFailed = true; }
+  expect(technicalEmailGateFailed, 'correos con dominio técnico suprimidos');
+  expect(emailGateFailed, 'correos suprimidos');
+
+  // Sin barridos en el código ejecutable.
+  const source = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
+  const forbiddenA = 'accounts:' + 'batchGet';
+  const forbiddenB = 'fetchAll' + 'AuthUsers';
+  const forbiddenC = 'operador' + 'Flow';
+  expect(source.indexOf(forbiddenA) === source.lastIndexOf(forbiddenA), 'batchGet sólo aparece en el bloqueo, sin llamada');
+  expect(!source.includes(forbiddenB), 'sin función barrido Auth');
+  expect(!source.includes(forbiddenC), 'sin flujo operador');
+  expect(source.includes("'--afectados'"), 'modo afectados activo');
+
+  if (failed) process.exit(1);
+  console.log('SELFTEST OK');
+  console.log('fixture: 6 casos sintéticos; UID directo, auth_link único, duplicados, contradictorios y ausente');
+  console.log(`consultasFirestore: ${result.calls.length} GET de documentos exactos; máximo ${MAX_FIRESTORE_READS}`);
+  console.log('puertaAnonimizacion: OK (UID, apellidos y correos bloqueados)');
+  console.log('sinRed: true; sinProduccion: true; sinEscrituras: true');
 }
 
 // --------------------------------------------------------------------------
-// Main
+// Main: sólo --selftest o --afectados
 // --------------------------------------------------------------------------
 async function main() {
-  if (process.argv.includes('--selftest')) return selftest();
+  if (process.argv.includes('--selftest')) {
+    await selftest();
+    return;
+  }
 
-  const precheckMode = process.argv.includes('--precheck-b');
-  const operadorMode = process.argv.includes('--modo-operador');
-  const unit = normalizeUnitArg(process.argv);
-  if (unit !== 'us' && (precheckMode || operadorMode)) {
-    throw new Error('--unidad solo aplica al sondeo A9; --precheck-b y --modo-operador operan sobre la única candidata U.S.');
+  const affectedMode = process.argv.includes('--afectados');
+  const hasRejectedFlag = [
+    '--precheck-b',
+    '--modo-operador',
+    '--confirmo-operador',
+    '--unidad',
+    '--unidad=ug',
+    '--unidad=todas',
+  ].some((flag) => process.argv.some((arg) => arg === flag || arg.startsWith(`${flag}=`)));
+  if (!affectedMode || hasRejectedFlag) {
+    throw new Error(
+      'Sólo se permite --afectados con sus dos ficheros locales, o --selftest. ' +
+        'Los modos A9, precheck y operador están retirados para evitar barridos y salida confidencial.'
+    );
   }
-  if (operadorMode && !process.argv.includes('--confirmo-operador')) {
-    throw new Error('--modo-operador requiere también --confirmo-operador. Su salida es CONFIDENCIAL: solo en el terminal del administrador ejecutor; nunca en chats, tickets, informes ni Git.');
+
+  const manifestPath = (process.argv.find((arg) => arg.startsWith('--censo-afectados=')) || '')
+    .slice('--censo-afectados='.length);
+  const authSnapshotPath = (process.argv.find((arg) => arg.startsWith('--auth-snapshot=')) || '')
+    .slice('--auth-snapshot='.length);
+
+  const manifestFile = assertSafeLocalInput(manifestPath, 'el manifiesto de afectados');
+  let manifestRaw;
+  try {
+    manifestRaw = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+  } catch {
+    throw new Error('El manifiesto de afectados no es JSON válido. Sin consultas remotas.');
   }
+  const manifest = parseAffectedManifest(manifestRaw);
+  const authSnapshot = loadAuthSnapshot(authSnapshotPath, manifest);
+
   const cfgPath = path.resolve(process.cwd(), PROJECT_CONFIG_FILE);
   if (!fs.existsSync(cfgPath)) {
     throw new Error(`No encuentro ${PROJECT_CONFIG_FILE} en el directorio actual. Ejecuta desde la raíz del repo en Cloud Shell.`);
   }
-  const rawCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+  let rawCfg;
+  try {
+    rawCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+  } catch {
+    throw new Error(`${PROJECT_CONFIG_FILE} no es JSON válido.`);
+  }
   const cfg = {
     projectId: String(rawCfg.projectId || '').trim(),
     firestoreDatabaseId: String(rawCfg.firestoreDatabaseId || '(default)').trim(),
   };
   if (!cfg.projectId) throw new Error('firebase-applet-config.json incompleto: falta projectId.');
+  if (manifest.projectId !== cfg.projectId) {
+    throw new Error('El projectId del manifiesto no coincide con firebase-applet-config.json.');
+  }
 
   let accessToken = '';
   try {
@@ -704,36 +1029,23 @@ async function main() {
   }
   if (!accessToken) throw new Error('Token OAuth2 vacío. Ejecuta `gcloud auth login`.');
 
-  const [cuentas, personas, authLinks, fbUsers] = await Promise.all([
-    fetchCollection(cfg, 'cuentas', accessToken, readOnlyFetch),
-    fetchCollection(cfg, 'personas', accessToken, readOnlyFetch),
-    fetchCollection(cfg, 'auth_links', accessToken, readOnlyFetch),
-    fetchAllAuthUsers(cfg, accessToken, readOnlyFetch),
-  ]);
+  const budget = createReadBudget(MAX_FIRESTORE_READS);
+  const { text, sensible } = await affectedAnalysis({
+    manifest,
+    authSnapshot,
+    cfg,
+    token: accessToken,
+    readOnly: readOnlyFetch,
+    budget,
+  });
 
-  if (operadorMode) {
-    // MODO OPERADOR: imprime valores CONFIDENCIALES en el terminal del ejecutor.
-    // Sin puerta de anonimización (es el punto del modo) pero con banner y doble flag.
-    const result = operadorFlow({ cuentas, personas, authLinks, fbUsers });
-    console.log(result.text);
-    process.exitCode = result.exitCode;
-    return;
-  }
-
-  const { text, sensible } = precheckMode
-    ? precheckB({ cuentas, personas, authLinks, fbUsers })
-    : analyze({ cuentas, personas, authLinks, fbUsers }, unit);
+  // PUERTA FAIL-CLOSED: si lanza, main().catch no emite resultado diagnóstico.
   assertAnonymized(text, [...sensible, accessToken]);
   console.log(text);
   console.log('PUERTA DE ANONIMIZACIÓN: OK');
-  if (precheckMode) {
-    process.exitCode = text.includes('resumen: LISTO') ? 0 : 4;
-  }
+  console.log('FIN: diagnóstico acotado; sin escrituras; sin barridos.');
 }
 
-// Export de las funciones puras APENAS para verificación offline de equivalencia
-// con src/utils/authIdentifierHelper.ts. main() solo corre cuando el fichero
-// se ejecuta como script (import.meta.url === argv[1]), no al importarlo.
 const isDirectRun = (() => {
   try {
     const entry = process.argv[1] ? pathToFileURL(process.argv[1]).href : '';
@@ -742,17 +1054,25 @@ const isDirectRun = (() => {
     return false;
   }
 })();
+
 if (isDirectRun) {
-  main().catch((err) => {
-    // Nunca imprimir datos; los errores de este script no interpolan valores reales.
-    console.error(`OPERACIÓN DETENIDA (solo lectura): ${String(err?.message || err).slice(0, 300)}`);
+  main().catch((error) => {
+    console.error(`OPERACIÓN DETENIDA (solo lectura): ${String(error?.message || error).slice(0, 300)}`);
     process.exit(1);
   });
 }
 
 export {
   normalizeAccountUsername,
+  parseAuthSnapshot,
+  assertAnonymized,
+  createFirestoreDocumentReader,
+  createReadBudget,
   resolveHistoricalAccountUsername,
   buildCanonicalTechnicalEmailForAccount,
   buildLegacyTechnicalEmailCandidates,
+  parseAffectedManifest,
+  uniqueLinkResolution,
+  affectedAnalysis,
+  readOnlyFetch,
 };
