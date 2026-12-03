@@ -27,11 +27,18 @@
  */
 
 import { normalizeAccountUsername } from '../src/utils/authIdentifierHelper.js';
+import {
+  normalizeAuthIdentityFromProviderData,
+  resolveLoginIdentityForPasswordReset,
+  type AuthIdentityForLoginResolution,
+} from './authIdentityResolution.js';
 
 export type AdminPasswordResetErrorCode =
   | 'ADMIN_SDK_NOT_CONFIGURED'
   | 'AUTH_IDENTITY_NOT_FOUND'
+  | 'AUTH_IDENTITY_DISABLED'
   | 'IDENTITY_ACCOUNT_MISMATCH'
+  | 'IDENTITY_LINK_CONFLICT'
   | 'AUTH_OPERATION_FAILED';
 
 export class AdminPasswordResetError extends Error {
@@ -70,7 +77,12 @@ export interface PrivilegedPasswordResetService {
 }
 
 interface FirebaseAdminAuthLike {
-  getUserByEmail(email: string): Promise<{ uid: string }>;
+  getUserByEmail(email: string): Promise<{
+    uid: string;
+    email?: string | null;
+    disabled?: boolean;
+    providerData?: Array<{ providerId?: string | null }>;
+  }>;
   updateUser(uid: string, properties: { password?: string }): Promise<{ uid: string }>;
 }
 
@@ -128,18 +140,26 @@ export function createAdminPasswordResetServiceFromEnv(): PrivilegedPasswordRese
       const candidates = Array.from(
         new Set(candidateEmails.map((e) => String(e || '').trim().toLowerCase()).filter(Boolean))
       );
-      let record: { uid: string } | null = null;
-      let matchedEmail = '';
+
+      // Lectura de TODAS las identidades de los candidatos, en el orden exacto
+      // que probaría el formulario. No se detiene en la primera existente: debe
+      // poder detectar una identidad deshabilitada/ajena y no escribir a ciegas.
+      const existingIdentities: AuthIdentityForLoginResolution[] = [];
       for (const email of candidates) {
         try {
-          record = await auth.getUserByEmail(email);
-          matchedEmail = email;
-          break;
+          const user = await auth.getUserByEmail(email);
+          const normalized = normalizeAuthIdentityFromProviderData({
+            uid: user.uid,
+            email: user.email || email,
+            disabled: user.disabled === true,
+            providerData: user.providerData,
+          });
+          if (normalized) existingIdentities.push(normalized);
         } catch (err: any) {
           const code = String(err?.code || '');
           const message = String(err?.message || '');
           if (code.includes('auth/user-not-found') || /user.?not.?found/i.test(message)) {
-            continue; // Probar siguiente candidato (heredado) de forma estrictamente de solo lectura.
+            continue; // Candidato inexistente: equivale al fallo de credencial del login.
           }
           throw new AdminPasswordResetError(
             'AUTH_OPERATION_FAILED',
@@ -147,33 +167,50 @@ export function createAdminPasswordResetServiceFromEnv(): PrivilegedPasswordRese
           );
         }
       }
-      if (!record) {
+
+      const resolution = resolveLoginIdentityForPasswordReset({
+        loginCandidateEmails: candidates,
+        existingIdentities,
+        cuentaUid,
+        verifiedPasswordLinkUid: authLinkFirebaseUid,
+      });
+      if (resolution.kind === 'AUTH_IDENTITY_NOT_FOUND') {
         throw new AdminPasswordResetError(
           'AUTH_IDENTITY_NOT_FOUND',
-          'No existe una identidad en Firebase Authentication para este usuario histórico. Utiliza «Activación inicial» para el primer acceso.'
+          'No existe una identidad con contraseña en Firebase Authentication para este usuario histórico. Utiliza «Activación inicial» para el primer acceso.'
         );
       }
-      // Verificación de correspondencia inequívoca y preservación:
-      const matchesOwnUid = record.uid === cuentaUid;
-      const matchesVerifiedLink =
-        typeof authLinkFirebaseUid === 'string' &&
-        authLinkFirebaseUid.trim().length > 0 &&
-        record.uid === authLinkFirebaseUid.trim();
-      if (!matchesOwnUid && !matchesVerifiedLink) {
+      if (resolution.kind === 'AUTH_IDENTITY_DISABLED') {
+        throw new AdminPasswordResetError(
+          'AUTH_IDENTITY_DISABLED',
+          'La identidad de Firebase Authentication que utilizaría este usuario está deshabilitada. Reactívala conscientemente antes de restablecer la contraseña.'
+        );
+      }
+      if (resolution.kind === 'IDENTITY_ACCOUNT_MISMATCH') {
         throw new AdminPasswordResetError(
           'IDENTITY_ACCOUNT_MISMATCH',
           'La identidad de Firebase Authentication no corresponde a esta cuenta histórica (ni por UID ni por vínculo verificado). Operación detenida sin modificar nada.'
         );
       }
+      if (resolution.kind === 'IDENTITY_LINK_CONFLICT') {
+        throw new AdminPasswordResetError(
+          'IDENTITY_LINK_CONFLICT',
+          'La primera identidad con contraseña del usuario no coincide con el vínculo PASSWORD_LOCAL verificado de su cuenta. No se ha modificado ninguna credencial: revisa el vínculo antes de reintentar.'
+        );
+      }
       try {
-        await auth.updateUser(record.uid, { password: newPassword });
+        await auth.updateUser(resolution.identity.uid, { password: newPassword });
       } catch {
         throw new AdminPasswordResetError(
           'AUTH_OPERATION_FAILED',
           'Firebase Authentication rechazó el restablecimiento de la contraseña.'
         );
       }
-      return { uid: record.uid, email: matchedEmail, preservedCorrespondence: true };
+      return {
+        uid: resolution.identity.uid,
+        email: resolution.matchedCandidate,
+        preservedCorrespondence: true,
+      };
     },
   };
 }

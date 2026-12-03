@@ -4562,10 +4562,15 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         const passwordLocalLink = links.find(
           (l) => classifyAccountAuthLink(l, canonicalEmail, adminCtx) === 'PASSWORD_LOCAL'
         );
+        // ORDEN CRÍTICO: el login del portal prueba PRIMERO el canónico y después
+        // los candidatos heredados. El restablecimiento debe seguir exactamente
+        // ese orden; el `technicalEmail` del vínculo sólo aporta el UID verificado
+        // de correspondencia, NUNCA prioridad sobre la identidad que usa el usuario.
+        // Si la primera identidad con contraseña no corresponde a esta cuenta, la
+        // operación se detiene sin escribir (no se «salta» a otra identidad).
         const candidateEmails = Array.from(
           new Set(
             [
-              passwordLocalLink?.technicalEmail || '',
               canonicalEmail,
               ...buildLoginTechnicalIdentifierCandidates(cleanUsername).fallbackTechnicalIds,
             ]
@@ -4621,7 +4626,9 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
               const statusMap: Record<string, number> = {
                 ADMIN_SDK_NOT_CONFIGURED: 503,
                 AUTH_IDENTITY_NOT_FOUND: 409,
+                AUTH_IDENTITY_DISABLED: 409,
                 IDENTITY_ACCOUNT_MISMATCH: 409,
+                IDENTITY_LINK_CONFLICT: 409,
                 AUTH_OPERATION_FAILED: 502,
               };
               recordSecurityAudit(
@@ -4657,7 +4664,9 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             const statusMap: Record<string, number> = {
               ADMIN_SDK_NOT_CONFIGURED: 503,
               AUTH_IDENTITY_NOT_FOUND: 409,
+              AUTH_IDENTITY_DISABLED: 409,
               IDENTITY_ACCOUNT_MISMATCH: 409,
+              IDENTITY_LINK_CONFLICT: 409,
               AUTH_OPERATION_FAILED: 502,
             };
             recordSecurityAudit(
@@ -4678,8 +4687,12 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
               error: err.message,
               guidance:
                 err.code === 'AUTH_IDENTITY_NOT_FOUND'
-                  ? 'La cuenta aún no tiene identidad en Firebase Authentication: utiliza «Activación inicial» (primer acceso) para esta cuenta.'
-                  : err.code === 'ADMIN_SDK_NOT_CONFIGURED'
+                  ? 'La cuenta aún no tiene una identidad con contraseña en Firebase Authentication: utiliza «Activación inicial» (primer acceso) para esta cuenta.'
+                  : err.code === 'AUTH_IDENTITY_DISABLED'
+                    ? 'La identidad que utilizaría el usuario está deshabilitada en Firebase Authentication. Revísala conscientemente; no se ha cambiado ninguna contraseña.'
+                    : err.code === 'IDENTITY_LINK_CONFLICT'
+                      ? 'La identidad que utilizaría el usuario no coincide con el vínculo PASSWORD_LOCAL verificado. Revisa el vínculo antes de restablecer; no se ha modificado nada.'
+                      : err.code === 'ADMIN_SDK_NOT_CONFIGURED'
                     ? 'El responsable del sistema debe configurar credenciales privilegiadas del servidor (FIREBASE_SERVICE_ACCOUNT_JSON o GOOGLE_APPLICATION_CREDENTIALS) o aplicar el restablecimiento desde Firebase Console.'
                     : undefined,
             });
