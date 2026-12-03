@@ -45,10 +45,19 @@ apellido.
 ```bash
 git clone https://github.com/sarqsan/COPIA-UG.-Y-U.S-08-09-26.git
 cd COPIA-UG.-Y-U.S-08-09-26
-git checkout main
+git fetch origin arena/2b8e861f-copia-ug-y-u-s-08-09-26
+git checkout arena/2b8e861f-copia-ug-y-u-s-08-09-26
 git pull --ff-only
 node --version   # requiere Node.js >= 18
 node scripts/diagnosticoA9UsSoloLectura.mjs --selftest
+```
+
+Esta rama contiene el PR #17 (ampliación del diagnóstico de los seis casos).
+Si el PR #17 ya está integrado en `main`, basta con:
+
+```bash
+git checkout main
+git pull --ff-only
 ```
 
 El `--selftest` usa una fixture sintética sin red. Debe terminar con
