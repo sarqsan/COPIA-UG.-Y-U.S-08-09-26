@@ -38,6 +38,56 @@ const AUSENCIAS_US_COLLECTION = 'ausencias_us';
 
 let memoryAusenciasUS: SolicitudAusenciaUS[] = [];
 
+// Guardas anti-realimentación de la reconstrucción U.S. La recuperación se
+// ejecuta como máximo una vez por sesión para una misma fuente/firma y nunca
+// vuelve a emitir eventos ni reescribir documentos si no hay datos nuevos.
+const AUSENCIAS_US_RECON_SESSION_PREFIX = 'ausencias-us:recon:';
+let lastReconstructionSignature: string | null = null;
+let lastReconstructionResult: SolicitudAusenciaUS[] = [];
+let auditReconstructionAttempted = false;
+let reconstructionInFlight: Promise<SolicitudAusenciaUS[]> | null = null;
+
+const hasSessionFlag = (key: string): boolean => {
+  try {
+    return typeof sessionStorage !== 'undefined' && sessionStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+};
+
+const setSessionFlag = (key: string): void => {
+  try {
+    if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(key, '1');
+  } catch {
+    // Almacenamiento no disponible: la deduplicación en memoria sigue activa.
+  }
+};
+
+const buildReconstructionSignature = (items: SolicitudAusenciaUS[]): string =>
+  items
+    .map((s) => s.id)
+    .sort()
+    .join('|');
+
+/** Solo para pruebas: reinicia las guardas de reconstrucción de la sesión. */
+export function resetAusenciasUSReconstructionGuardsForTests(): void {
+  lastReconstructionSignature = null;
+  lastReconstructionResult = [];
+  auditReconstructionAttempted = false;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      for (let i = sessionStorage.length - 1; i >= 0; i--) {
+        const key = sessionStorage.key(i);
+        if (key && key.startsWith(AUSENCIAS_US_RECON_SESSION_PREFIX)) {
+          sessionStorage.removeItem(key);
+        }
+      }
+    }
+  } catch {
+    // Ignorado.
+  }
+}
+
 export const notifyAusenciasUSListeners = () => {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('ausencias_us_updated'));
@@ -176,7 +226,7 @@ export const calcularCupoMaximoAusenciasUS = (totalMiembrosUS: number = 16): num
  * Restaura el historial, recalcula días computables y no computables,
  * actualiza la memoria, el almacenamiento local y persiste en Firestore.
  */
-export const reconstruirAusenciasUSDesdeCuadrantes = async (options?: {
+const reconstruirAusenciasUSDesdeCuadrantesInternal = async (options?: {
   isAdmin?: boolean;
 }): Promise<SolicitudAusenciaUS[]> => {
   const recuperadasMap = new Map<string, SolicitudAusenciaUS>();
@@ -305,8 +355,26 @@ export const reconstruirAusenciasUSDesdeCuadrantes = async (options?: {
 
   // 3. M-05 / 3.F: Escanear registros de auditoría inmutables (auditLogs) solo en sesiones ADMIN explícitas
   //    (auditLogs es estrictamente solo-ADMIN en firestore.rules; evita lecturas denegadas a usuarios ordinarios).
+  // Auditoría: únicamente cuando los cuadrantes no aportan nada nuevo y la
+    // memoria sigue por debajo del umbral mínimo. Evita descargar auditLogs
+    // completa en cada reconstrucción de cada panel administrativo.
+  const memoryHasMinimum = memoryAusenciasUS.filter(
+    (s) => s.personaNombre && !s.personaNombre.startsWith('Guardia US') && !s.personaId?.startsWith('test-')
+  ).length;
   if (options?.isAdmin === true) {
+    const shouldScanAudit =
+      recuperadasMap.size === 0 &&
+      memoryHasMinimum < 5 &&
+      !auditReconstructionAttempted &&
+      !hasSessionFlag(`${AUSENCIAS_US_RECON_SESSION_PREFIX}audit`);
+    if (shouldScanAudit) {
+      auditReconstructionAttempted = true;
+      setSessionFlag(`${AUSENCIAS_US_RECON_SESSION_PREFIX}audit`);
+    }
     try {
+      if (!shouldScanAudit) {
+        throw new Error('AUDIT_SCAN_SKIPPED');
+      }
       const auditSnap = await getDocs(collection(db, 'auditLogs'));
       const logs = auditSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
       logs.sort((a, b) => (a.timestamp || '').localeCompare(b.timestamp || ''));
@@ -421,6 +489,11 @@ export const reconstruirAusenciasUSDesdeCuadrantes = async (options?: {
   );
 
   if (resultadoFinal.length > 0) {
+    const signature = buildReconstructionSignature(resultadoFinal);
+    const existingIds = new Set(memoryAusenciasUS.map((s) => s.id));
+    const hasNewRecords = resultadoFinal.some((s) => !existingIds.has(s.id));
+    const alreadyProcessed = lastReconstructionSignature === signature;
+
     // Mergear con lo que hubiera en memoria sin pisar
     const mergedMap = new Map<string, SolicitudAusenciaUS>();
     memoryAusenciasUS.forEach((s) => mergedMap.set(s.id, s));
@@ -429,23 +502,50 @@ export const reconstruirAusenciasUSDesdeCuadrantes = async (options?: {
       b.fechaInicio.localeCompare(a.fechaInicio)
     );
     saveAusenciasCache();
-    notifyAusenciasUSListeners();
+
+    if (hasNewRecords) {
+      notifyAusenciasUSListeners();
+    }
 
     // 3.F: Solo las sesiones ADMIN autorizadas (nunca usuarios ordinarios ni simulación de solo lectura)
     // pueden persistir reconstrucciones masivas directamente en /ausencias_us.
+    // Si la misma firma ya se procesó en esta sesión no se reescriben documentos.
     if (options?.isAdmin === true && !isImpersonating()) {
-      for (const sol of resultadoFinal) {
-        try {
-          const docRef = doc(db, AUSENCIAS_US_COLLECTION, sol.id);
-          await setDoc(docRef, sanitizeForFirestore(sol), { merge: true });
-        } catch {
-          // Persistencia diferida si entorno offline o bloqueado
+      if (!alreadyProcessed) {
+        for (const sol of resultadoFinal) {
+          try {
+            const docRef = doc(db, AUSENCIAS_US_COLLECTION, sol.id);
+            await setDoc(docRef, sanitizeForFirestore(sol), { merge: true });
+          } catch {
+            // Persistencia diferida si entorno offline o bloqueado
+          }
         }
       }
     }
+
+    lastReconstructionSignature = signature;
+    lastReconstructionResult = resultadoFinal;
+    return resultadoFinal;
   }
 
+  // Un barrido sin hallazgos devuelve vacío. No se resucita la última foto:
+  // las fuentes actuales (cuadrantes/servicios) son la verdad tras una baja.
   return resultadoFinal;
+};
+
+/**
+ * Reconstrucción deduplicada: llamadas concurrentes comparten una sola
+ * exploración de cuadrantes/servicios/auditoría.
+ */
+export const reconstruirAusenciasUSDesdeCuadrantes = async (options?: {
+  isAdmin?: boolean;
+}): Promise<SolicitudAusenciaUS[]> => {
+  if (reconstructionInFlight) return reconstructionInFlight;
+  const run = reconstruirAusenciasUSDesdeCuadrantesInternal(options).finally(() => {
+    if (reconstructionInFlight === run) reconstructionInFlight = null;
+  });
+  reconstructionInFlight = run;
+  return run;
 };
 
 /**
@@ -532,9 +632,18 @@ export const getSolicitudesAusenciaUS = async (options?: {
     (s) => s.personaNombre && !s.personaNombre.startsWith('Guardia US') && !s.personaId?.startsWith('test-')
   );
 
-  // Si Firestore o la caché contienen menos de 5 registros, asegurar la sincronización integral
+  // Si Firestore o la caché contienen menos de 5 registros, asegurar la
+  // sincronización integral. Si la última reconstrucción ya está representada
+  // íntegramente en memoria/caché no se repite el barrido de cuadrantes,
+  // servicios y auditoría (evita el ciclo reconstrucción → evento → recarga).
+  const knownIds = new Set<string>();
+  firestoreItems.forEach((s) => knownIds.add(s.id));
+  cached.forEach((s) => knownIds.add(s.id));
+  const lastRecoveryAlreadyRepresented =
+    lastReconstructionResult.length > 0 &&
+    lastReconstructionResult.every((s) => knownIds.has(s.id));
   let baseRecuperadas: SolicitudAusenciaUS[] = [];
-  if (firestoreItems.length < 5 || cached.length < 5) {
+  if ((firestoreItems.length < 5 || cached.length < 5) && !lastRecoveryAlreadyRepresented) {
     baseRecuperadas = await reconstruirAusenciasUSDesdeCuadrantes({
       isAdmin: !isOrdinaryUserScope,
     });
@@ -846,7 +955,7 @@ export const resolverSolicitudAusenciaUS = async (params: {
         motivoRechazo: sol.motivoRechazo || null,
       })
     );
-    sincronizarIndicesZeroIamAdmin().catch(() => {});
+    sincronizarIndicesZeroIamAdmin({ force: true }).catch(() => {});
   } catch (e: any) {
     console.warn('Update Firestore ausencia diferida:', e.message || e);
   }
@@ -990,7 +1099,7 @@ export const modificarSolicitudAusenciaUS = async (params: {
   try {
     const docRef = doc(db, AUSENCIAS_US_COLLECTION, solicitudId);
     await setDoc(docRef, sanitizeForFirestore(solActualizada), { merge: true });
-    sincronizarIndicesZeroIamAdmin().catch(() => {});
+    sincronizarIndicesZeroIamAdmin({ force: true }).catch(() => {});
   } catch (e: any) {
     console.warn('Persistencia Firestore modificacion ausencia diferida:', e.message || e);
   }
@@ -1152,7 +1261,10 @@ export const subscribeSolicitudesAusenciaUS = (
         cached.forEach((s) => mergedMap.set(s.id, s));
         validFirestoreItems.forEach((s) => mergedMap.set(s.id, s));
 
-        if (mergedMap.size < 5) {
+        const lastRecoveryAlreadyRepresented =
+          lastReconstructionResult.length > 0 &&
+          lastReconstructionResult.every((s) => mergedMap.has(s.id));
+        if (mergedMap.size < 5 && !lastRecoveryAlreadyRepresented) {
           reconstruirAusenciasUSDesdeCuadrantes({ isAdmin: !isOrdinaryUserScope })
             .then((recuperadas) => {
               recuperadas.forEach((s) => mergedMap.set(s.id, s));

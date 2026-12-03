@@ -104,7 +104,6 @@ export const UserPortalPage: React.FC = () => {
     impersonationState,
     exitReadOnlyImpersonation,
     notificaciones,
-    refreshNotificaciones,
     personasLoad,
     refreshPersonas,
   } = useAuth();
@@ -2610,10 +2609,7 @@ export const UserPortalPage: React.FC = () => {
 
         <NotificacionesModal
           isOpen={isNotificacionesOpen}
-          onClose={() => {
-            setIsNotificacionesOpen(false);
-            refreshNotificaciones().catch(() => {});
-          }}
+          onClose={() => setIsNotificacionesOpen(false)}
           personaId={currentPersona?.id}
           uid={currentCuenta?.uid}
           isAdmin={false}

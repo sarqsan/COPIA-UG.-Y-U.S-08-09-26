@@ -1603,15 +1603,24 @@ export async function unregisterWebPushSubscriptionViaServer(
   }
 }
 
-/**
- * ADMIN Zero-IAM: sincroniza las proyecciones operativas mínimas desde los datos maestros.
- */
-export async function sincronizarIndicesZeroIamAdmin(): Promise<{
+export interface SincronizarIndicesResult {
   success: boolean;
   directorioCount?: number;
   ausenciasCuposCount?: number;
   error?: string;
-}> {
+}
+
+// Una sincronización completa lee varias colecciones. Se comparte entre todas
+// las vistas y se agrupan las mutaciones consecutivas para evitar ráfagas.
+const INDICES_AUTO_MIN_INTERVAL_MS = 60_000;
+const INDICES_MUTATION_DEBOUNCE_MS = 4_000;
+let indicesSyncInFlight: Promise<SincronizarIndicesResult> | null = null;
+let indicesSyncLastSuccessAt = 0;
+let indicesSyncLastResult: SincronizarIndicesResult | null = null;
+let indicesSyncScheduled: Promise<SincronizarIndicesResult> | null = null;
+let indicesSyncScheduledTimer: ReturnType<typeof setTimeout> | null = null;
+
+async function ejecutarSincronizacionIndices(): Promise<SincronizarIndicesResult> {
   if (!getAuthSessionToken()) {
     return { success: false, error: 'Sesión no autenticada.' };
   }
@@ -1624,14 +1633,72 @@ export async function sincronizarIndicesZeroIamAdmin(): Promise<{
     if (!res.ok || !data?.success) {
       return { success: false, error: data?.error || 'No se pudieron sincronizar los índices.' };
     }
-    return {
+    const result: SincronizarIndicesResult = {
       success: true,
       directorioCount: data.directorioCount,
       ausenciasCuposCount: data.ausenciasCuposCount,
     };
+    indicesSyncLastSuccessAt = Date.now();
+    indicesSyncLastResult = result;
+    return result;
   } catch {
     return { success: false, error: 'Error de conexión al sincronizar índices.' };
   }
+}
+
+/**
+ * ADMIN Zero-IAM: sincroniza proyecciones operativas con deduplicación.
+ *
+ * - Llamadas concurrentes comparten exactamente la misma petición.
+ * - Las llamadas automáticas (montaje/mantenimiento) se omiten si hubo una
+ *   sincronización correcta reciente.
+ * - Las llamadas posteriores a mutaciones fuerzan una ejecución, pero se
+ *   agrupan durante unos segundos si hay varias seguidas.
+ */
+export async function sincronizarIndicesZeroIamAdmin(options?: {
+  force?: boolean;
+}): Promise<SincronizarIndicesResult> {
+  const force = options?.force === true;
+  const now = Date.now();
+
+  if (indicesSyncInFlight) return indicesSyncInFlight;
+
+  if (!force && indicesSyncLastResult?.success) {
+    if (now - indicesSyncLastSuccessAt < INDICES_AUTO_MIN_INTERVAL_MS) {
+      return indicesSyncLastResult;
+    }
+  }
+
+  if (force && indicesSyncLastResult?.success) {
+    const elapsed = now - indicesSyncLastSuccessAt;
+    if (elapsed < INDICES_MUTATION_DEBOUNCE_MS) {
+      if (!indicesSyncScheduled) {
+        indicesSyncScheduled = new Promise<SincronizarIndicesResult>((resolve) => {
+          indicesSyncScheduledTimer = setTimeout(() => {
+            indicesSyncScheduled = null;
+            indicesSyncScheduledTimer = null;
+            ejecutarSincronizacionIndices().then(resolve);
+          }, INDICES_MUTATION_DEBOUNCE_MS - elapsed);
+        });
+      }
+      return indicesSyncScheduled;
+    }
+  }
+
+  indicesSyncInFlight = ejecutarSincronizacionIndices().finally(() => {
+    indicesSyncInFlight = null;
+  });
+  return indicesSyncInFlight;
+}
+
+/** Solo para pruebas: reinicia el estado de deduplicación del cliente. */
+export function resetSincronizacionIndicesClientStateForTests(): void {
+  if (indicesSyncScheduledTimer) clearTimeout(indicesSyncScheduledTimer);
+  indicesSyncInFlight = null;
+  indicesSyncLastSuccessAt = 0;
+  indicesSyncLastResult = null;
+  indicesSyncScheduled = null;
+  indicesSyncScheduledTimer = null;
 }
 
 /**
@@ -1748,6 +1815,38 @@ export interface EstadoAuthCuentasResponse {
   };
   cuentas?: CuentaAuthStatusItem[];
   error?: string;
+}
+
+export async function obtenerEstadoAuthCuentaAdmin(cuentaUid: string): Promise<{
+  success: boolean;
+  cuenta?: CuentaAuthStatusItem;
+  error?: string;
+}> {
+  if (!getAuthSessionToken()) {
+    return { success: false, error: 'Sesión no autenticada.' };
+  }
+  const cleanUid = String(cuentaUid || '').trim();
+  if (!cleanUid) return { success: false, error: 'Cuenta no válida.' };
+  try {
+    const res = await fetch(
+      `/api/admin/cuentas/estado-auth/${encodeURIComponent(cleanUid)}`,
+      {
+        method: 'GET',
+        headers: buildAuthenticatedHeaders(),
+        cache: 'no-store',
+      }
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success || !data?.cuenta) {
+      return {
+        success: false,
+        error: data?.error || 'No se pudo consultar el estado de acceso de la cuenta.',
+      };
+    }
+    return { success: true, cuenta: data.cuenta as CuentaAuthStatusItem };
+  } catch {
+    return { success: false, error: 'Error de conexión al consultar el estado de la cuenta.' };
+  }
 }
 
 export async function obtenerEstadoAuthCuentasAdmin(): Promise<EstadoAuthCuentasResponse> {

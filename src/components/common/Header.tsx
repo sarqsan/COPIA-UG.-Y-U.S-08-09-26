@@ -30,7 +30,6 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileMenu, onNavigateTa
     logout,
     dataProtectionStatus,
     notificaciones,
-    refreshNotificaciones,
   } = useAuth();
   const userTipoServicio: 'GUARDIA' | 'US' =
     currentPersona?.grupo === 'US_SEGURIDAD' || currentCuenta?.tipoServicio === 'US'
@@ -190,10 +189,7 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileMenu, onNavigateTa
     {/* Notificaciones Modal - Renderizado fuera del header para evitar contención de backdrop-filter */}
     <NotificacionesModal
       isOpen={isNotifsOpen}
-      onClose={() => {
-        setIsNotifsOpen(false);
-        refreshNotificaciones().catch(() => {});
-      }}
+      onClose={() => setIsNotifsOpen(false)}
       personaId={currentPersona?.id}
       uid={currentCuenta?.uid}
       isAdmin={rol === 'ADMIN'}

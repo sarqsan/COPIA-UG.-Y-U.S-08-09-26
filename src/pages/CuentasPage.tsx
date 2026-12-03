@@ -29,6 +29,7 @@ import { asegurarCuentasParaPersonas } from '../services/cuentasService';
 import {
   activarAccesoCuentaAdmin,
   activarAccesoLoteAdmin,
+  obtenerEstadoAuthCuentaAdmin,
   obtenerEstadoAuthCuentasAdmin,
   restablecerPasswordCuentaAdmin,
   activacionInicialCuentaAdmin,
@@ -50,9 +51,9 @@ interface CuentasPageProps {
     cuenta?: Cuenta;
     empleo?: string;
   } | void>;
-  onUpdateCuenta?: (uid: string, data: CuentaModalSaveData) => Promise<void>;
-  onDeleteCuenta?: (cuenta: Cuenta) => Promise<void>;
-  onToggleActive: (cuenta: Cuenta) => Promise<void>;
+  onUpdateCuenta?: (uid: string, data: CuentaModalSaveData) => Promise<Cuenta | void>;
+  onDeleteCuenta?: (cuenta: Cuenta) => Promise<Cuenta | void>;
+  onToggleActive: (cuenta: Cuenta) => Promise<Cuenta | void>;
   onRefreshCuentas?: () => Promise<void>;
   /** Aplica en memoria la cuenta devuelta por una operación, sin releer Firestore. */
   onCuentaActualizada?: (cuenta: Cuenta) => void;
@@ -167,7 +168,10 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
 
   useEffect(() => {
     loadAuthStatus();
-  }, [loadAuthStatus, cuentas.length]);
+    // Carga inicial del panel. Las altas/bajas y mutaciones actualizan el estado
+    // puntual o fuerzan una recarga explícita solo cuando cambia el censo.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadAuthStatus]);
 
   const recomputeResumen = useCallback((items: CuentaAuthStatusItem[]) => {
     const blank = () => ({
@@ -221,6 +225,23 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
       applyAccountState(res.accountState);
     },
     [applyAccountState, onCuentaActualizada]
+  );
+
+  /**
+   * Refresco dirigido tras una mutación de cuenta: lee como máximo la cuenta,
+   * su persona y sus vínculos, nunca las tres colecciones completas.
+   */
+  const refreshSingleAccountAuthState = useCallback(
+    async (cuentaUid: string) => {
+      const res = await obtenerEstadoAuthCuentaAdmin(cuentaUid);
+      if (res.success && res.cuenta) {
+        applyAccountState(res.cuenta);
+      } else if (res.error) {
+        setAuthStatusError(res.error);
+      }
+      return res;
+    },
+    [applyAccountState]
   );
 
   const authStatusByUid = useMemo(() => {
@@ -311,13 +332,23 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
 
   const handleSaveCuenta = async (data: CuentaModalSaveData) => {
     if (cuentaToEdit) {
+      let updated: Cuenta | void = undefined;
       if (onUpdateCuenta) {
-        await onUpdateCuenta(cuentaToEdit.uid, data);
+        updated = await onUpdateCuenta(cuentaToEdit.uid, data);
       }
-      await loadAuthStatus();
+      if (updated && typeof updated === 'object' && 'uid' in updated) {
+        onCuentaActualizada?.(updated);
+      }
+      await refreshSingleAccountAuthState(cuentaToEdit.uid);
     } else {
       const result = await onCreateCuenta(data);
-      await loadAuthStatus();
+      // El alta incorpora una cuenta nueva: se reconstruye el censo una sola vez.
+      if (result && result.cuenta) {
+        onCuentaActualizada?.(result.cuenta);
+        await refreshSingleAccountAuthState(result.cuenta.uid);
+      } else {
+        await loadAuthStatus();
+      }
       if (result && result.temporaryPassword && result.cuenta) {
         setEphemeralCredentials([
           {
@@ -799,9 +830,13 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
     if (!cuentaToDelete || !onDeleteCuenta) return;
     setIsDeleting(true);
     try {
-      await onDeleteCuenta(cuentaToDelete);
+      const deleted = await onDeleteCuenta(cuentaToDelete);
       setCuentaToDelete(null);
-      await loadAuthStatus();
+      if (deleted && typeof deleted === 'object' && 'uid' in deleted) {
+        onCuentaActualizada?.(deleted as Cuenta);
+      } else {
+        await refreshSingleAccountAuthState(cuentaToDelete.uid);
+      }
     } catch (e) {
       console.error('Error al eliminar la cuenta:', e);
     } finally {
@@ -1058,8 +1093,11 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
         selectedForBatch={selectedBatchUids}
         onToggleSelectForBatch={handleToggleSelectBatch}
         onToggleActive={async (cuenta) => {
-          await onToggleActive(cuenta);
-          await loadAuthStatus();
+          const updated = await onToggleActive(cuenta);
+          if (updated && typeof updated === 'object' && 'uid' in updated) {
+            onCuentaActualizada?.(updated);
+          }
+          await refreshSingleAccountAuthState(cuenta.uid);
         }}
         onEditCuenta={handleOpenEdit}
         onDeleteCuenta={(cuenta) => setCuentaToDelete(cuenta)}
@@ -1096,7 +1134,6 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
         }}
         onRefreshAfterProvision={async () => {
           if (onRefreshCuentas) await onRefreshCuentas();
-          await loadAuthStatus();
         }}
       />
 

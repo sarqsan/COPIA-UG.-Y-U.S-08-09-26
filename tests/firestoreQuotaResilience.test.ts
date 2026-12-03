@@ -394,6 +394,120 @@ async function main() {
     assert.ok(layout.includes('setCuentas((prev) =>'));
   });
 
+  await test('Q-14 sincronización de índices deduplica llamadas concurrentes y evita ráfagas', async () => {
+    const svc = await import('../src/services/authClientService');
+    svc.resetSincronizacionIndicesClientStateForTests();
+    let calls = 0;
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      await new Promise((r) => setTimeout(r, 20));
+      return new Response(JSON.stringify({ success: true, directorioCount: 1, ausenciasCuposCount: 2 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+    try {
+      svc.setAuthSessionToken('token-test');
+      const [a, b, c] = await Promise.all([
+        svc.sincronizarIndicesZeroIamAdmin(),
+        svc.sincronizarIndicesZeroIamAdmin(),
+        svc.sincronizarIndicesZeroIamAdmin(),
+      ]);
+      assert.equal(calls, 1, 'las llamadas concurrentes deben compartir una sola petición');
+      assert.equal(a.success && b.success && c.success, true);
+      const before = calls;
+      const auto = await svc.sincronizarIndicesZeroIamAdmin();
+      assert.equal(auto.success, true);
+      assert.equal(calls, before, 'una sincronización correcta reciente evita repetir lecturas');
+    } finally {
+      globalThis.fetch = originalFetch;
+      svc.setAuthSessionToken(null);
+      svc.resetSincronizacionIndicesClientStateForTests();
+    }
+  });
+
+  await test('Q-15 estado-auth dirigido usa lecturas puntuales y no listados completos', async () => {
+    const store = createInMemoryServerStore({
+      accounts: [buildAdmin(adminScrypt.hash, adminScrypt.salt)],
+      personas: [persona],
+    });
+    let listAccountsCalls = 0;
+    let listLinksCalls = 0;
+    let listPersonasCalls = 0;
+    const storeWithCounters = {
+      ...store,
+      listAccountsAdmin: async () => {
+        listAccountsCalls += 1;
+        return store.listAccountsAdmin!();
+      },
+      listAuthLinksAdmin: async () => {
+        listLinksCalls += 1;
+        return store.listAuthLinksAdmin!();
+      },
+      listPersonasByUnit: async () => {
+        listPersonasCalls += 1;
+        return store.listPersonasByUnit!();
+      },
+    } as typeof store;
+    const { app } = await createServerApp({
+      store: storeWithCounters,
+      allowedOrigins: ['https://portal-ug.example.com'],
+      enableFrontendMiddleware: false,
+      disableRateLimit: true,
+    });
+    const { baseUrl, close } = await listen(app);
+    try {
+      const login = await postJson(baseUrl, '/api/auth/login', {
+        identifier: 'adminquota',
+        password: adminPassword,
+      });
+      assert.equal(login.status, 200);
+      const res = await fetch(`${baseUrl}/api/admin/cuentas/estado-auth/admin-quota-1`, {
+        headers: { Authorization: `Bearer ${login.body.sessionToken}` },
+      });
+      const body = await res.json();
+      assert.equal(res.status, 200);
+      assert.equal(body.success, true);
+      assert.equal(body.cuenta.cuentaUid, 'admin-quota-1');
+      assert.equal(listAccountsCalls, 0, 'no debe listar /cuentas completa');
+      assert.equal(listLinksCalls, 0, 'no debe listar /auth_links completa');
+      assert.equal(listPersonasCalls, 0, 'no debe listar /personas completa');
+    } finally {
+      await close();
+    }
+  });
+
+  await test('Q-16 el modal de notificaciones consume el canal compartido sin lecturas directas', () => {
+    const modal = readRepoFile('src/components/notificaciones/NotificacionesModal.tsx');
+    assert.ok(modal.includes('const { notificaciones: sharedNotificaciones } = useAuth()'));
+    assert.ok(modal.includes('setNotificaciones(Array.isArray(sharedNotificaciones)'));
+    assert.ok(!modal.includes('getNotificaciones'));
+    assert.ok(!modal.includes("addEventListener('notificaciones_updated'"));
+    assert.ok(!modal.includes('cargar(true)'));
+    const header = readRepoFile('src/components/common/Header.tsx');
+    assert.ok(!header.includes('refreshNotificaciones'));
+    const portal = readRepoFile('src/pages/UserPortalPage.tsx');
+    assert.ok(!portal.includes('refreshNotificaciones'));
+  });
+
+  await test('Q-17 reconstrucción U.S. limita auditoría, no reescribe ni realimenta sin novedades', () => {
+    const svc = readRepoFile('src/services/ausenciasUSService.ts');
+    assert.ok(svc.includes('let reconstructionInFlight'));
+    assert.ok(svc.includes("if (options?.isAdmin === true) {"));
+    assert.ok(svc.includes('if (options?.isAdmin === true && !isImpersonating()) {'));
+    assert.ok(svc.includes('const hasNewRecords ='));
+    assert.ok(svc.includes('if (hasNewRecords) {'));
+    assert.ok(svc.includes('if (!alreadyProcessed) {'));
+    assert.ok(svc.includes('lastRecoveryAlreadyRepresented'));
+    assert.ok(svc.includes('auditReconstructionAttempted'));
+    const dashboard = readRepoFile('src/pages/AdminDashboardPage.tsx');
+    assert.ok(dashboard.includes('handleAusenciasActualizadas'));
+    assert.ok(dashboard.includes("window.addEventListener('ausencias_us_updated', handleAusenciasActualizadas)"));
+    const modal = readRepoFile('src/components/ausencias/AdminAusenciasUSModal.tsx');
+    assert.ok(!modal.includes('cargarSolicitudes();\n    const unsubscribe'));
+  });
+
   console.log(`\nRESULTADO CUOTA: ${passed} PASS / ${failed} FAIL\n`);
   if (failed > 0) process.exit(1);
 }
