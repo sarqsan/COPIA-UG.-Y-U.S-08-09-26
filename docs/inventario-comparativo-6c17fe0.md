@@ -1,0 +1,362 @@
+# Inventario comparativo para la restauración a 6c17fe0
+
+## Alcance y lectura correcta
+
+Comparación de los árboles **confirmados** de `6c17fe0` y `6d012af82048e972667a245bb23b8efae4fb28d2` (base actual de la rama), sin detectar renombres. No compara bases de datos ni despliegues. Este listado no es una lista de eliminaciones aprobadas ni describe un candidato final: la restauración aún no está construida. Los experimentos locales no confirmados se enumeran aparte.
+
+- **A**: archivo presente en la base actual y ausente en el commit histórico (153). Una reversión literal lo retiraría del árbol, salvo excepciones.
+- **M**: archivo presente en ambos pero con diferencias (110). Una reversión literal sustituiría su contenido; el listado no implica que todas sus funcionalidades se deban retirar.
+- **D**: archivo presente en el histórico y ausente de la base actual (16). Una reversión literal lo reintroduciría, no lo eliminaría.
+
+## Cambios de especial impacto que impiden una reversión literal
+
+- Las reglas históricas permiten lecturas y borrados públicos, incompatibles con mantenimiento y conservación. Las reglas de mantenimiento actuales no demuestran exclusividad del propietario. El prototipo de UID no se ha desplegado ni validado en el emulador ni en producción.
+- La capa de identidad, los vínculos de acceso y la API actuales no son compatibles sin adaptación con el login histórico. Retirarlos literalmente puede dejar cuentas inaccesibles o afectar sus vínculos; no se han modificado cuentas reales.
+- Una restauración literal reintroduciría código de matrículas y cuatro capturas históricas que contienen datos personales, por lo que no debe hacerse. La retirada del código no equivale al borrado de datos reales de matrículas; no se ha realizado ningún borrado de datos.
+- También reintroduciría código de chat; el propietario confirmó que debe mantenerse retirado. No se deben deducir otras excepciones solo del historial.
+- El aviso y alias no deben volver a bloquear el acceso y el borrador v5 no debe activarse. Los nombres deben ocultarse parcialmente incluso al ADMIN, salvo en la exportación de cuadrantes por ADMIN. Las adaptaciones locales cubren solo una parte de la aplicación.
+- Las guardias actuales de importación, publicación y edición U.S. restringen ciertas acciones durante el mantenimiento. Una reversión que las retire sin controles sustitutivos podría afectar datos reales.
+
+## A — añadidos desde el commit histórico
+
+- `.firebaserc`
+- `.github/workflows/ci-verification.yml`
+- `.github/workflows/firestore-rules-deploy.yml`
+- `.vercelignore`
+- `api/index.ts`
+- `docs/MAINTENANCE_MODE.md`
+- `docs/auditoria-fallo-acceso-ampliacion-2026-12-01.md`
+- `docs/auditoria-fallo-acceso-zero-iam-2026-12-01.md`
+- `docs/auditoria-integral-2026-12-01.md`
+- `docs/borrador-aviso-privacidad-v5.md`
+- `docs/correccion-reglas-reversion-aviso-v4-2026-12-02.md`
+- `docs/diagnostico-afectados-acotado-2026-12-03.md`
+- `docs/fase1-linea-base-2026-12-03.md`
+- `docs/fase2-permutas-cobertura-2026-12-03.md`
+- `docs/fase3-activacion-owner-oauth-2026-12-03.md`
+- `docs/fase4-harness-nominal-sintetico-2026-12-03.md`
+- `docs/fase5-validacion-final-2026-12-03.md`
+- `docs/incidencia-39-usuarios-causa-raiz-2026-12-03.md`
+- `docs/integracion-restauracion-suspension-2026-12-01.md`
+- `docs/opcionB-us-a9-1.md`
+- `docs/plan-pruebas-y-despliegue-controlado.md`
+- `docs/recuperacion-acceso-integral-2026-12-01.md`
+- `docs/restablecimiento-administrativo-password-2026-12-01.md`
+- `docs/restauracion-credenciales-iniciales-2026-12-01.md`
+- `docs/reversion-temporal-alias-aviso-privacidad.md`
+- `firebase.e2e.json`
+- `firebase.e2e.maintenance.json`
+- `firebase.emulator.json`
+- `firebase.json`
+- `firestore.maintenance.rules`
+- `package-lock.json`
+- `playwright.config.ts`
+- `scripts/__tests__/diagnosticoAfectadosSoloLectura.test.mjs`
+- `scripts/__tests__/prepararSnapshotAuthAfectados.test.mjs`
+- `scripts/auditarAliasExistentesSoloLectura.ts`
+- `scripts/deployFirestoreRules.mjs`
+- `scripts/diagnosticoA9UsSoloLectura.mjs`
+- `scripts/generateMaintenanceRules.mjs`
+- `scripts/migracionSeguraConRespaldo.ts`
+- `scripts/operacionRecuperacionZeroIam.ts`
+- `scripts/prepararImportacionAuthB1.ts`
+- `scripts/prepararSnapshotAuthAfectados.mjs`
+- `scripts/restaurarCredencialesIniciales.ts`
+- `scripts/verificacionROProduccion.mjs`
+- `server/adminPasswordResetService.ts`
+- `server/aliasPolicyService.ts`
+- `server/authIdentityLookup.ts`
+- `server/authIdentityResolution.ts`
+- `server/authMiddleware.ts`
+- `server/firebaseAdminStore.ts`
+- `server/firebaseAuthRestClient.ts`
+- `server/firebaseIdTokenVerifier.ts`
+- `server/firebaseWebClientConfig.ts`
+- `server/firestoreAccessError.ts`
+- `server/firestoreQuota.ts`
+- `server/firestoreRestClient.ts`
+- `server/maintenanceMode.ts`
+- `server/restauracionCredencialesService.ts`
+- `server/securityConfig.ts`
+- `server/suspensionAccesoService.ts`
+- `server/webPushVapidService.ts`
+- `server/zeroIamServerStore.ts`
+- `src/components/admin/RevisionAliasAdminPanel.tsx`
+- `src/components/auth/AvisoProteccionDatosModal.tsx`
+- `src/components/auth/ConsultaAvisoPrivacidadModal.tsx`
+- `src/components/auth/MaintenanceView.tsx`
+- `src/components/auth/MiPerfilAliasModal.tsx`
+- `src/components/configuracion/ConsumoLecturasPanel.tsx`
+- `src/components/cuentas/EntregaCredencialTemporalModal.tsx`
+- `src/components/cuentas/RestauracionCredencialesPanel.tsx`
+- `src/components/layout/DataAccessIssueBanner.tsx`
+- `src/constants/dataIntegrity.ts`
+- `src/constants/featureFlags.ts`
+- `src/constants/maintenance.ts`
+- `src/constants/proteccionDatosAviso.ts`
+- `src/services/adminMaintenanceDiagnostics.ts`
+- `src/services/authClientService.ts`
+- `src/services/browserNotificationDeliveryService.ts`
+- `src/services/conciliacionPlantillaMantenimiento.ts`
+- `src/services/dataAccessDiagnostics.ts`
+- `src/services/dataIntegrityInventoryService.ts`
+- `src/services/dataLoadState.ts`
+- `src/services/firestoreReadUsage.ts`
+- `src/services/permutaCoverage.ts`
+- `src/services/readUsageWindow.ts`
+- `src/utils/aliasHelper.ts`
+- `src/utils/ausenciaSobrevenidaValidator.ts`
+- `src/utils/authIdentifierHelper.ts`
+- `src/utils/cuadranteDisplayHelper.ts`
+- `src/utils/cuadrantePrivacyMask.ts`
+- `src/utils/impersonationGuard.ts`
+- `src/utils/nameMask.ts`
+- `src/utils/passwordPolicy.ts`
+- `src/utils/projectedIdentity.ts`
+- `src/utils/quadrantIdentityCoverage.ts`
+- `tests/activacionAccesoOrdinarioSuite.test.ts`
+- `tests/activacionNominalSinteticaFase4.test.ts`
+- `tests/activacionOwnerOauthToken.test.ts`
+- `tests/aliasLibreYPerfilProtegido.test.ts`
+- `tests/authIdentityResolution.test.ts`
+- `tests/authIdentitySharedAccess.test.ts`
+- `tests/avisoPrivacidadV4YAliasVoluntario.test.ts`
+- `tests/backupRestoreNoFallbackAndFragmented.test.ts`
+- `tests/clientFirebaseLoginFlowSuite.test.ts`
+- `tests/conciliacionPlantillaMantenimiento.test.ts`
+- `tests/correccionesFinalesUS.test.ts`
+- `tests/dataPreservationAndContinuity.test.ts`
+- `tests/e2e/accounts.mjs`
+- `tests/e2e/app.spec.ts`
+- `tests/e2e/e2eServer.ts`
+- `tests/e2e/run-e2e.mjs`
+- `tests/e2e/seed.mjs`
+- `tests/e2e/tokenFactory.mjs`
+- `tests/firestore.distributed.emulator.test.ts`
+- `tests/firestore.maintenance.emulator.test.mjs`
+- `tests/firestore.rest.emulator.test.ts`
+- `tests/firestore.rules.emulator.test.mjs`
+- `tests/firestoreAccessError.test.ts`
+- `tests/firestoreQuotaResilience.test.ts`
+- `tests/firestoreRulesVerification.test.ts`
+- `tests/fixtures/firestore.rules.2026-12-01-v4-gated.rules`
+- `tests/flujoIntegralPermutasUGUS.test.ts`
+- `tests/maintenanceMode.test.ts`
+- `tests/maintenancePublicationGuard.test.ts`
+- `tests/maintenanceRules.test.ts`
+- `tests/neutralProjectionRecovery.emulator.test.ts`
+- `tests/notificacionesPatrullasDestinatario.test.ts`
+- `tests/opcionBAvisoV4.emulator.test.mjs`
+- `tests/ordenPrioritariaRemediacion.test.ts`
+- `tests/permutasCoberturaParcialUG.test.ts`
+- `tests/phase2OrdinaryAuthSuite.test.ts`
+- `tests/pr1AuditRemediation.test.ts`
+- `tests/privacidadDescargasCuadrante.test.ts`
+- `tests/projectedIdentityIntegrity.test.ts`
+- `tests/proteccionDatosYRemediacionIntegral.test.ts`
+- `tests/recuperacionAccesoGeneral.test.ts`
+- `tests/regresion39UsuariosReglas.emulator.test.ts`
+- `tests/restablecimientoAdministrativoPassword.test.ts`
+- `tests/restauracionCredencialesIniciales.test.ts`
+- `tests/restauracionInApp.test.ts`
+- `tests/retiradaAusenciasMedicas.test.ts`
+- `tests/retiradaChatInterno.test.ts`
+- `tests/retiradaMatriculasYGoogleLogin.test.ts`
+- `tests/securityRemediationSuite.test.ts`
+- `tests/suspensionAccesoRestablecimientoIndividual.test.ts`
+- `tests/terminologiaYPrivacidadRegresion.test.ts`
+- `tests/transitionCompatibilitySuite.test.ts`
+- `tests/validacionYAprobacionAlias.test.ts`
+- `tests/vercelServerlessEsmSuite.test.ts`
+- `tests/visorConsumoYEstadosCarga.test.ts`
+- `tests/visualizacionCuadrantesAlias.test.ts`
+- `tests/zeroIamProductionSuite.test.ts`
+- `vercel.json`
+
+## M — modificados desde el commit histórico
+
+- `.env.example`
+- `.gitignore`
+- `firebase-blueprint.json`
+- `firestore.rules`
+- `index.html`
+- `metadata.json`
+- `package.json`
+- `scripts/restaurarPermisosCargados.ts`
+- `server.ts`
+- `src/App.tsx`
+- `src/components/ausencias/AdminAusenciasUSModal.tsx`
+- `src/components/ausencias/ComunicarAusenciaModal.tsx`
+- `src/components/ausencias/DetalleDiasConsumidosModal.tsx`
+- `src/components/ausencias/SolicitarAusenciaUSModal.tsx`
+- `src/components/auth/AccesoUsuarioView.tsx`
+- `src/components/auth/AltaPublicaView.tsx`
+- `src/components/auth/CambiarPasswordModal.tsx`
+- `src/components/auth/CompletarPerfilModal.tsx`
+- `src/components/backups/RespaldosModuleView.tsx`
+- `src/components/cambios/DetalleAprobacionCambioModal.tsx`
+- `src/components/cambios/DocumentosCambioSection.tsx`
+- `src/components/cambios/ResponderContraofertaModal.tsx`
+- `src/components/cambios/SelectorTransparenteCandidatosUS.tsx`
+- `src/components/cambios/SolicitarCambioModal.tsx`
+- `src/components/cambios/VerDocumentoCambioModal.tsx`
+- `src/components/common/Badge.tsx`
+- `src/components/common/ErrorBoundary.tsx`
+- `src/components/common/Header.tsx`
+- `src/components/common/MobileNav.tsx`
+- `src/components/common/Sidebar.tsx`
+- `src/components/cuadrante/CuadranteGeneralExcelView.tsx`
+- `src/components/cuadrante/CuadranteImpresionA4Modal.tsx`
+- `src/components/cuadrante/CuadranteMensualView.tsx`
+- `src/components/cuadrante/CuadranteUSEdicionManualModal.tsx`
+- `src/components/cuadrante/CuadranteUSMensualView.tsx`
+- `src/components/cuadrante/CuadranteUSMetricasPanel.tsx`
+- `src/components/cuadrante/CuadranteUSTableView.tsx`
+- `src/components/cuadrante/IncorporarUsuarioUGModal.tsx`
+- `src/components/cuadrante/NavidadPromptModalUS.tsx`
+- `src/components/cuentas/CompartirEnlaceAltaModal.tsx`
+- `src/components/cuentas/CuentaModal.tsx`
+- `src/components/cuentas/CuentaTable.tsx`
+- `src/components/excel/ExcelUploader.tsx`
+- `src/components/layout/AdminLayout.tsx`
+- `src/components/notificaciones/NotificacionesModal.tsx`
+- `src/components/patrullas/PatrullasStatsPanel.tsx`
+- `src/components/patrullas/SustituirPatrullaModal.tsx`
+- `src/components/personal/GenerarEnlaceModal.tsx`
+- `src/components/personal/PersonaFilters.tsx`
+- `src/components/personal/WhatsAppModal.tsx`
+- `src/firebase/config.ts`
+- `src/firebase/context.tsx`
+- `src/main.tsx`
+- `src/pages/AdminDashboardPage.tsx`
+- `src/pages/ConfiguracionPage.tsx`
+- `src/pages/CuadrantesPage.tsx`
+- `src/pages/CuentasPage.tsx`
+- `src/pages/HistorialPage.tsx`
+- `src/pages/ImportarExcelPage.tsx`
+- `src/pages/LoginPage.tsx`
+- `src/pages/PersonaDetailPage.tsx`
+- `src/pages/ProximamentePage.tsx`
+- `src/pages/UserPortalPage.tsx`
+- `src/services/auditService.ts`
+- `src/services/ausenciasService.ts`
+- `src/services/ausenciasUSService.ts`
+- `src/services/backupDataFilter.ts`
+- `src/services/backupRestoreService.ts`
+- `src/services/cambiosService.ts`
+- `src/services/ciclosService.ts`
+- `src/services/compensacionImaginariasUSService.ts`
+- `src/services/cuadranteService.ts`
+- `src/services/cuadranteUSGeneratorService.ts`
+- `src/services/cuadranteUSValidatorService.ts`
+- `src/services/cuadranteValidatorService.ts`
+- `src/services/cuentasService.ts`
+- `src/services/documentoCambioExcelService.ts`
+- `src/services/emailAvisoManualService.ts`
+- `src/services/emailCambioEnvioService.ts`
+- `src/services/emailPersonalConfigService.ts`
+- `src/services/emailProgramacionScheduleHelper.ts`
+- `src/services/excelCuadranteExport.ts`
+- `src/services/excelService.ts`
+- `src/services/excelUSCuadranteExport.ts`
+- `src/services/fcmTokenService.ts`
+- `src/services/festivosUSService.ts`
+- `src/services/gmailAuthService.ts`
+- `src/services/notificacionesService.ts`
+- `src/services/patrullaService.ts`
+- `src/services/personasService.ts`
+- `src/services/planificadorMensualUSService.ts`
+- `src/services/pushNotificationService.ts`
+- `src/services/rotacionService.ts`
+- `src/services/seedService.ts`
+- `src/services/whatsappService.ts`
+- `src/types/backupTypes.ts`
+- `src/types/index.ts`
+- `src/types/usTypes.ts`
+- `src/utils/credencialesHelper.ts`
+- `src/utils/cryptoHelper.ts`
+- `src/utils/ugNomenclatura.ts`
+- `src/utils/validators.ts`
+- `tests/backupAccessVisibility.test.ts`
+- `tests/backupRestoreModule.test.ts`
+- `tests/cuadranteUSImaginariaCupo.test.ts`
+- `tests/festivosAlicanteYRestriccionNavidad.test.ts`
+- `tests/gestionPermisosConcedidos.test.ts`
+- `tests/imaginariasYRobustezOcr.test.ts`
+- `tests/navidadEquidadUS.test.ts`
+- `tests/preparacionPdfYProgramacionMadrid.test.ts`
+
+## D — retirados desde el commit histórico
+
+- `eng.traineddata`
+- `public/assets/aistudio/Screenshot_2026-11-09-10-01-14-68_40deb401b9ffe8e1df2f1cc5ba480b12_d884da98.jpg`
+- `public/assets/aistudio/Screenshot_2026-11-11-09-23-22-16_40deb401b9ffe8e1df2f1cc5ba480b12_015f4828.jpg`
+- `public/assets/aistudio/Screenshot_2026-11-14-16-10-49-91_40deb401b9ffe8e1df2f1cc5ba480b12_9935d396.jpg`
+- `public/assets/aistudio/Screenshot_2026-11-22-10-29-58-89_40deb401b9ffe8e1df2f1cc5ba480b12_c82cef1a.jpg`
+- `src/components/chat/ChatModal.tsx`
+- `src/components/matriculas/MatriculaScannerModal.tsx`
+- `src/components/matriculas/MatriculasModuleView.tsx`
+- `src/pages/ChatPage.tsx`
+- `src/services/chatService.ts`
+- `src/services/matriculas/matriculaDataService.ts`
+- `src/services/matriculas/matriculaNormalizerService.ts`
+- `src/services/matriculas/matriculaScannerService.ts`
+- `src/services/matriculas/matriculaSecurityGuard.ts`
+- `src/types/matriculaTypes.ts`
+- `tests/matriculasModule.test.ts`
+
+## Trabajo local no confirmado
+
+La lista refleja el estado al generar este inventario; puede variar. Los códigos son los de `git status --short`. Estos ensayos no son la restauración completa.
+
+- ` M package.json`
+- ` M src/components/ausencias/AdminAusenciasUSModal.tsx`
+- ` M src/components/ausencias/DetalleDiasConsumidosModal.tsx`
+- ` M src/components/ausencias/SolicitarAusenciaUSModal.tsx`
+- ` M src/components/cambios/DetalleAprobacionCambioModal.tsx`
+- ` M src/components/cambios/DocumentosCambioSection.tsx`
+- ` M src/components/cambios/ResponderContraofertaModal.tsx`
+- ` M src/components/cambios/SelectorTransparenteCandidatosUS.tsx`
+- ` M src/components/cambios/VerDocumentoCambioModal.tsx`
+- ` M src/components/cuadrante/CuadranteEdicionManualModal.tsx`
+- ` M src/components/cuadrante/CuadranteImpresionA4Modal.tsx`
+- ` M src/components/cuadrante/CuadranteMensualView.tsx`
+- ` M src/components/cuadrante/CuadranteMetricasPanel.tsx`
+- ` M src/components/cuadrante/CuadranteTableView.tsx`
+- ` M src/components/cuadrante/CuadranteUSEdicionManualModal.tsx`
+- ` M src/components/cuadrante/CuadranteUSMensualView.tsx`
+- ` M src/components/cuadrante/CuadranteUSMetricasPanel.tsx`
+- ` M src/components/cuadrante/CuadranteUSSimulacionView.tsx`
+- ` M src/components/cuadrante/CuadranteUSTableView.tsx`
+- ` M src/components/cuadrante/IncorporarUsuarioUGModal.tsx`
+- ` M src/components/cuadrante/NavidadPromptModalUS.tsx`
+- ` M src/components/cuentas/CuentaModal.tsx`
+- ` M src/components/cuentas/CuentaTable.tsx`
+- ` M src/components/personal/PersonaFormModal.tsx`
+- ` M src/components/personal/PersonaTable.tsx`
+- ` M src/constants/maintenance.ts`
+- ` M src/pages/CuentasPage.tsx`
+- ` M src/pages/PersonalPage.tsx`
+- ` M src/services/ausenciasUSService.ts`
+- ` M src/services/documentoCambioExcelService.ts`
+- ` M src/services/excelCuadranteExport.ts`
+- ` M src/services/excelUSCuadranteExport.ts`
+- ` M src/utils/cuadrantePrivacyMask.ts`
+- ` M tests/correccionesFinalesUS.test.ts`
+- ` M tests/e2e/app.spec.ts`
+- ` M tests/maintenancePublicationGuard.test.ts`
+- ` M tests/preparacionPdfYProgramacionMadrid.test.ts`
+- ` M tests/privacidadDescargasCuadrante.test.ts`
+- ` M tests/visualizacionCuadrantesAlias.test.ts`
+- `?? docs/restauracion-6c17fe0.md`
+- `?? scripts/ensayar-restauracion-6c17fe0.sh`
+- `?? scripts/ownerMaintenanceRules.mjs`
+- `?? src/utils/documentoCambioText.ts`
+- `?? src/utils/personalDisplayPrivacy.ts`
+- `?? tests/cuadranteNombresOcultos.test.ts`
+- `?? tests/nombresOcultosAdministracion.test.ts`
+- `?? tests/nombresOcultosAusencias.test.ts`
+- `?? tests/nombresOcultosCambios.test.ts`
+- `?? tests/ownerMaintenanceRules.emulator.test.mjs`
+- `?? tests/ownerMaintenanceRules.test.mjs`
+- `?? tests/personalDisplayPrivacy.test.ts`

@@ -1,3 +1,5 @@
+import { disambiguateVisibleLabels } from '../../utils/nameMask';
+import { maskPersonalLabel } from '../../utils/personalDisplayPrivacy';
 import { useState, useMemo, FC } from 'react';
 import { ServicioDiaUS, SlotAsignacionUS, AusenciaDiaUS } from '../../types/usTypes';
 import { Persona } from '../../types';
@@ -54,6 +56,16 @@ export const CuadranteUSEdicionManualModal: FC<CuadranteUSEdicionManualModalProp
     });
   }, [personasUS]);
 
+  // Evitar confundir personas con la misma etiqueta parcialmente oculta.
+  const etiquetasPersonas = useMemo(() => {
+    const labels = disambiguateVisibleLabels({
+      items: personasUSOrdenadas,
+      getLabel: (p) => maskPersonalLabel(getCuadranteDisplayAlias(p, 'US', { isAdmin: true })),
+      getId: (p) => p.id,
+    });
+    return new Map(personasUSOrdenadas.map((p, i) => [p.id, labels[i]]));
+  }, [personasUSOrdenadas]);
+
   // Validaciones en vivo
   const errores: string[] = [];
   const advertencias: string[] = [];
@@ -84,7 +96,7 @@ export const CuadranteUSEdicionManualModal: FC<CuadranteUSEdicionManualModalProp
   const idsConAusencia = new Set(ausencias.map((a) => a.personaId));
   turnosAsignados.forEach((id) => {
     if (idsConAusencia.has(id)) {
-      const nom = personasUS.find((p) => p.id === id)?.nombre || id;
+      const nom = maskPersonalLabel(personasUS.find((p) => p.id === id)?.nombre) || 'Usuario U.S.';
       errores.push(`${nom} tiene vacaciones/permiso y no puede realizar servicio.`);
     }
   });
@@ -133,7 +145,7 @@ export const CuadranteUSEdicionManualModal: FC<CuadranteUSEdicionManualModalProp
       },
     ]);
     if (!motivo) {
-      setMotivo(`Cambio de jornada de presente por día de Asuntos Propios (A.P.) a ${pNombre}`);
+      setMotivo('Cambio de jornada de presente por día de Asuntos Propios (A.P.)');
     }
   };
 
@@ -155,21 +167,18 @@ export const CuadranteUSEdicionManualModal: FC<CuadranteUSEdicionManualModalProp
       },
     ]);
     if (!motivo) {
-      setMotivo(`Cambio de jornada de presente por día de Permiso adicional (P) a ${pNombre}`);
+      setMotivo('Cambio de jornada de presente por día de Permiso adicional (P)');
     }
   };
 
   // Revertir una ausencia a jornada de Presente
   const handleRevertirAusenciaAPresente = (personaId: string) => {
-    const pers = personasUS.find((p) => p.id === personaId);
-    const pNombre = pers?.nombre || personaId;
-
     setAusencias((prev) => prev.filter((a) => a.personaId !== personaId));
     if (!presentes.includes(personaId)) {
       setPresentes((prev) => [...prev, personaId]);
     }
     if (!motivo) {
-      setMotivo(`Reincorporación de ${pNombre} de permiso a jornada de presente`);
+      setMotivo('Reincorporación de permiso a jornada de presente');
     }
   };
 
@@ -292,7 +301,7 @@ export const CuadranteUSEdicionManualModal: FC<CuadranteUSEdicionManualModalProp
                   <option value="">Seleccionar...</option>
                   {personasUSOrdenadas.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {getCuadranteDisplayAlias(p, 'US', { isAdmin: true })} ({p.empleo})
+                      {etiquetasPersonas.get(p.id)} ({p.empleo})
                     </option>
                   ))}
                 </select>
@@ -310,7 +319,7 @@ export const CuadranteUSEdicionManualModal: FC<CuadranteUSEdicionManualModalProp
                   <option value="">Seleccionar...</option>
                   {personasUSOrdenadas.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {getCuadranteDisplayAlias(p, 'US', { isAdmin: true })} ({p.empleo})
+                      {etiquetasPersonas.get(p.id)} ({p.empleo})
                     </option>
                   ))}
                 </select>
@@ -345,7 +354,7 @@ export const CuadranteUSEdicionManualModal: FC<CuadranteUSEdicionManualModalProp
                   <option value="">Seleccionar...</option>
                   {personasUSOrdenadas.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {getCuadranteDisplayAlias(p, 'US', { isAdmin: true })} ({p.empleo})
+                      {etiquetasPersonas.get(p.id)} ({p.empleo})
                     </option>
                   ))}
                 </select>
@@ -363,7 +372,7 @@ export const CuadranteUSEdicionManualModal: FC<CuadranteUSEdicionManualModalProp
                   <option value="">Seleccionar...</option>
                   {personasUSOrdenadas.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {getCuadranteDisplayAlias(p, 'US', { isAdmin: true })} ({p.empleo})
+                      {etiquetasPersonas.get(p.id)} ({p.empleo})
                     </option>
                   ))}
                 </select>
@@ -392,7 +401,7 @@ export const CuadranteUSEdicionManualModal: FC<CuadranteUSEdicionManualModalProp
                 <option value="">Seleccionar...</option>
                 {personasUSOrdenadas.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {getCuadranteDisplayAlias(p, 'US', { isAdmin: true })} ({p.empleo})
+                    {etiquetasPersonas.get(p.id)} ({p.empleo})
                   </option>
                 ))}
               </select>
@@ -427,7 +436,7 @@ export const CuadranteUSEdicionManualModal: FC<CuadranteUSEdicionManualModalProp
                       <div className="flex items-center gap-2">
                         <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
                         <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                          {pNombre}
+                          {maskPersonalLabel(pNombre)}
                         </span>
                         <span className="text-[10px] text-slate-500 font-mono">({pEmpleo})</span>
                       </div>
@@ -489,7 +498,7 @@ export const CuadranteUSEdicionManualModal: FC<CuadranteUSEdicionManualModalProp
                   .filter((p) => !presentes.includes(p.id) && !turnosAsignados.includes(p.id) && imag !== p.id)
                   .map((p) => (
                     <option key={p.id} value={p.id}>
-                      {getCuadranteDisplayAlias(p, 'US', { isAdmin: true })} ({p.empleo})
+                      {etiquetasPersonas.get(p.id)} ({p.empleo})
                     </option>
                   ))}
               </select>
@@ -524,11 +533,11 @@ export const CuadranteUSEdicionManualModal: FC<CuadranteUSEdicionManualModalProp
                         [{a.tipo}]
                       </span>
                       <span className="font-bold text-slate-800 dark:text-slate-200">
-                        {a.personaNombre}
+                        {maskPersonalLabel(a.personaNombre)}
                       </span>
                       {a.motivo && (
                         <span className="text-[11px] text-slate-500 truncate max-w-xs">
-                          ({a.motivo})
+                          (Motivo registrado; oculto en pantalla)
                         </span>
                       )}
                     </div>
@@ -567,7 +576,7 @@ export const CuadranteUSEdicionManualModal: FC<CuadranteUSEdicionManualModalProp
                 <option value="">Añadir persona con permiso/vacaciones...</option>
                 {personasUSOrdenadas.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {getCuadranteDisplayAlias(p, 'US', { isAdmin: true })} ({p.empleo})
+                    {etiquetasPersonas.get(p.id)} ({p.empleo})
                   </option>
                 ))}
               </select>

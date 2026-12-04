@@ -11,38 +11,17 @@ import { getEstadoEnDiaUS, calcularMetricasPersonaUS } from './excelUSCuadranteE
 import { clasificarDiaUS } from './cuadranteUSCalendarHelper';
 import { getFestivoInfoUS } from './festivosUSService';
 import { CuadranteExportPrivacyOptions } from '../utils/cuadrantePrivacyMask';
-import { maskDisplayName } from '../utils/nameMask';
-import { getCuadranteDisplayAlias, getPersonaUnit } from '../utils/cuadranteDisplayHelper';
-import { getNeutralTemporaryAlias } from '../utils/aliasHelper';
+import { personalLabelOnScreen, maskPersonalLabel } from '../utils/personalDisplayPrivacy';
 
-/**
- * Resuelve la etiqueta visible de una persona en un documento exportado/diligencia.
- * 2026-12: alias aprobado íntegro para todos los roles; sin alias ⇒ prefijo 3 + '*'
- * para ordinario (fail-closed) o el dato disponible almacenado para admin.
- */
+/** Las diligencias no son una descarga de cuadrante privilegiada. Las copias
+ * se redactan para cualquier destinatario, sin modificar el documento original. */
 const resolveVisibleName = (
   personasById: Map<string, Persona>,
   rawName?: string | null,
   personaId?: string | null,
-  privacyOptions?: CuadranteExportPrivacyOptions,
-  unitHint: 'GUARDIA' | 'US' = 'GUARDIA'
 ): string => {
-  const isAdminView = privacyOptions?.isAdmin === true;
   const persona = personaId ? personasById.get(personaId) : undefined;
-  if (persona) {
-    return getCuadranteDisplayAlias(persona, getPersonaUnit(persona), {
-      isAdmin: isAdminView,
-    });
-  }
-  const stored = typeof rawName === 'string' ? rawName.trim() : '';
-  if (isAdminView) {
-    return stored || 'Persona';
-  }
-  if (!stored) {
-    return getNeutralTemporaryAlias(unitHint);
-  }
-  // Sin ficha verificable, el texto histórico puede ser un nombre real: fail-closed.
-  return maskDisplayName(stored);
+  return persona ? personalLabelOnScreen(persona) : maskPersonalLabel(rawName) || 'Usuario';
 };
 
 const BORDER_THIN_GRAY: Partial<ExcelJS.Borders> = {
@@ -320,9 +299,7 @@ function generarHojaCuadranteUSParaDocumento(
     cNum.border = BORDER_THIN_GRAY;
 
     const cNom = wsCuadrante.getCell(filaActual, 2);
-    cNom.value = getCuadranteDisplayAlias(p, 'US', {
-      isAdmin: privacyOptions?.isAdmin === true,
-    });
+    cNom.value = personalLabelOnScreen(p);
     cNom.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
     cNom.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
     cNom.border = BORDER_THIN_GRAY;
@@ -351,7 +328,7 @@ function generarHojaCuadranteUSParaDocumento(
         cell.border = BORDER_CAMBIO_DESTACADO;
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF3C7' } };
         cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF92400E' } };
-        cell.note = `Modificación Aplicada (${documento.codigoVerificacion}): ${documento.detalles || 'Cambio aplicado'}`;
+        cell.note = `Modificación aplicada (${documento.codigoVerificacion}). Detalles omitidos en la copia.`;
       } else {
         cell.border = BORDER_THIN_GRAY;
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: est.bgColor } };
@@ -452,16 +429,8 @@ export const generarDocumentoCambioExcelData = async (
     }
 
     const personasById = new Map<string, Persona>((personas || []).map((p) => [p.id, p]));
-    const unitHintForDoc: 'GUARDIA' | 'US' =
-      (cuadrante as any).tipoServicio === 'US' ||
-      (documento as any).tipoServicio === 'US' ||
-      (cuadrante as any).configuracionUS !== undefined ||
-      Boolean((servicios[0] as any)?.diurno !== undefined) ||
-      Boolean((cuadrante as any).id?.includes('-us-'))
-        ? 'US'
-        : 'GUARDIA';
     const resolveDocName = (rawName?: string | null, personaId?: string | null): string =>
-      resolveVisibleName(personasById, rawName, personaId, opciones?.privacyOptions, unitHintForDoc);
+      resolveVisibleName(personasById, rawName, personaId);
 
     const isUS =
       (cuadrante as any).tipoServicio === 'US' ||
@@ -530,8 +499,8 @@ export const generarDocumentoCambioExcelData = async (
     wsCambio.mergeCells('B3:E3');
     const cellT2 = wsCambio.getCell('B3');
     cellT2.value = isUS
-      ? 'DILIGENCIA DE MODIFICACIÓN / CAMBIO EN CUADRANTE U.S.'
-      : 'DILIGENCIA DE AUTORIZACIÓN DE CAMBIO EN CUADRANTE';
+      ? 'COPIA CON DATOS PARCIALMENTE OCULTOS — CAMBIO U.S.'
+      : 'COPIA CON DATOS PARCIALMENTE OCULTOS — CAMBIO EN CUADRANTE';
     cellT2.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
     cellT2.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } }; // Slate 800
     cellT2.alignment = { vertical: 'middle', horizontal: 'center' };
@@ -563,7 +532,7 @@ export const generarDocumentoCambioExcelData = async (
       { campo: 'Número / Ref. Expediente', val1: documento.id, val2: `CSV: ${documento.codigoVerificacion}` },
       { campo: 'Tipo de Modificación', val1: documento.tipoCambio === 'IMAGINARIA' ? 'Cambio de Imaginaria' : 'Permuta de Guardia 24 Horas', val2: `Ciclo: ${cuadrante.nombre}` },
       { campo: 'Fecha y Hora Solicitud', val1: formatearFechaHoraEspanol(documento.personaA.fechaFirma), val2: `Emitido por: ${resolveDocName(documento.personaA.nombre, documento.personaA.id)}` },
-      { campo: 'Fecha y Hora Autorización', val1: formatearFechaHoraEspanol(documento.autorizacionAdmin.fechaAutorizacion), val2: `Autorizado por: ${documento.autorizacionAdmin.adminNombre}` },
+      { campo: 'Fecha y Hora Autorización', val1: formatearFechaHoraEspanol(documento.autorizacionAdmin.fechaAutorizacion), val2: `Autorizado por: ${maskPersonalLabel(documento.autorizacionAdmin.adminNombre) || 'Administrador'}` },
       { campo: 'Estado Administrativo', val1: 'AUTORIZADO', val2: 'Ratificado en Cuadrante Mensual' },
     ];
 
@@ -668,7 +637,7 @@ export const generarDocumentoCambioExcelData = async (
       },
       {
         concepto: 'Motivo Declarado',
-        sol: documento.motivo || 'Acuerdo de servicio entre partes',
+        sol: documento.motivo ? 'Motivo omitido en esta copia' : 'Acuerdo de servicio entre partes',
         dest: 'Conforme con el acuerdo',
         obs: 'Declaración de los interesados',
       },
@@ -758,19 +727,19 @@ export const generarDocumentoCambioExcelData = async (
         rol: 'Firma Solicitante',
         nombre: resolveDocName(documento.personaA.nombre, documento.personaA.id),
         fecha: formatearFechaHoraEspanol(documento.personaA.fechaFirma),
-        hash: documento.personaA.firma || 'FIRMA_ELECTRONICA_REGISTRADA',
+        registrada: Boolean(documento.personaA.firma),
       },
       {
         rol: 'Firma Compañero (Conformidad)',
         nombre: resolveDocName(documento.personaB.nombre, documento.personaB.id),
         fecha: formatearFechaHoraEspanol(documento.personaB.fechaFirma),
-        hash: documento.personaB.firma || 'FIRMA_ELECTRONICA_REGISTRADA',
+        registrada: Boolean(documento.personaB.firma),
       },
       {
         rol: 'Autorización Administrativa',
-        nombre: documento.autorizacionAdmin.adminNombre,
+        nombre: maskPersonalLabel(documento.autorizacionAdmin.adminNombre) || 'Administrador',
         fecha: formatearFechaHoraEspanol(documento.autorizacionAdmin.fechaAutorizacion),
-        hash: documento.autorizacionAdmin.firma || 'FIRMA_ADMINISTRADOR',
+        registrada: Boolean(documento.autorizacionAdmin.firma),
       },
     ];
 
@@ -798,7 +767,7 @@ export const generarDocumentoCambioExcelData = async (
       c3.alignment = { vertical: 'middle', horizontal: 'center' };
 
       const c4 = wsCambio.getCell(`E${currRow}`);
-      c4.value = `[✓] Registrado (${fm.hash.substring(0, 16)}...)`;
+      c4.value = fm.registrada ? 'Firma registrada (dato omitido)' : 'Sin firma registrada';
       c4.font = { name: 'Calibri', size: 8, color: { argb: 'FF065F46' } };
       c4.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFECFDF5' } };
       c4.border = BORDER_THIN_GRAY;
@@ -812,7 +781,7 @@ export const generarDocumentoCambioExcelData = async (
     currRow++;
     wsCambio.mergeCells(`B${currRow}:E${currRow}`);
     const cFooterAviso = wsCambio.getCell(`B${currRow}`);
-    cFooterAviso.value = `Documento emitido electrónicamente con validez reglamentaria. Cuadrante mensual actualizado adjunto en la pestaña siguiente ("${mesInfo.nombre}").`;
+    cFooterAviso.value = `Copia informativa con datos parcialmente ocultos y detalles omitidos. Para verificar el original, consulte la constancia conservada. Cuadrante mensual adjunto en la pestaña siguiente ("${mesInfo.nombre}").`;
     cFooterAviso.font = { name: 'Calibri', size: 8, italic: true, color: { argb: 'FF64748B' } };
     cFooterAviso.alignment = { vertical: 'middle', horizontal: 'center' };
 
@@ -1068,9 +1037,7 @@ export const generarDocumentoCambioExcelData = async (
       row.height = 19;
 
       const rolTexto = getRolUG(persona.empleo);
-      const apellidoTexto = getCuadranteDisplayAlias(persona, unitHintForDoc, {
-        isAdmin: opciones?.privacyOptions?.isAdmin === true,
-      });
+      const apellidoTexto = personalLabelOnScreen(persona);
       const isRol1 = persona.empleo === 'ROL 1';
 
       // Nº

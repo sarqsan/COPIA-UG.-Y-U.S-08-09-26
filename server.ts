@@ -6,6 +6,7 @@ import crypto from 'crypto';
 import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
+import { requiresInitialCredentialChange } from './src/utils/initialCredentialPolicy.js';
 
 import {
   assertProductionSecurityConfig,
@@ -196,6 +197,7 @@ import {
   buildMaintenanceStatus,
   createMaintenanceMiddleware,
   isServerMaintenanceModeEnabled,
+  configuredMaintenanceOwnerUid,
 } from './server/maintenanceMode.js';
 import { MAINTENANCE_STATUS_PATH } from './src/constants/maintenance.js';
 
@@ -776,6 +778,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     createMaintenanceMiddleware({
       requireAuth,
       requireAdmin,
+      isZeroIamMode,
     })
   );
 
@@ -1028,6 +1031,10 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           });
         }
 
+        if (isServerMaintenanceModeEnabled() && verified.uid !== configuredMaintenanceOwnerUid()) {
+          return res.status(403).json({ success: false, code: 'MAINTENANCE_MODE', error: 'Acceso reservado durante el mantenimiento.' });
+        }
+
         const loginCtx: ZeroIamRequestAuthContext = {
           firebaseIdToken: rawIdToken,
           firebaseUid: verified.uid,
@@ -1094,6 +1101,9 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
               });
             }
 
+            if (isServerMaintenanceModeEnabled() && account.rol !== 'ADMIN') {
+              return res.status(403).json({ success: false, code: 'MAINTENANCE_MODE', error: 'Acceso reservado durante el mantenimiento.' });
+            }
             if (!account.activo) {
               recordSecurityAudit(
                 req,
@@ -1243,7 +1253,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             return res.status(200).json({
               success: true,
               authMode: 'firebase-id-token',
-              passwordChangeRequired: Boolean(account.requiereCambioCredenciales),
+              passwordChangeRequired: requiresInitialCredentialChange(account),
               sessionToken: rawIdToken,
               firebaseIdToken: rawIdToken,
               firebaseRefreshToken: null,

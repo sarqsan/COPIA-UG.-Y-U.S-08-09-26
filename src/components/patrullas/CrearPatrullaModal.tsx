@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { maskPersonalLabel } from '../../utils/personalDisplayPrivacy';
 import { Persona, Empleo } from '../../types';
 import { Patrulla } from '../../types/patrullaTypes';
 import {
@@ -350,7 +351,7 @@ export const CrearPatrullaModal: React.FC<CrearPatrullaModalProps> = ({
                           Usuario Asignado Automáticamente
                         </span>
                         <h4 className="text-sm font-black text-slate-900 dark:text-white leading-tight">
-                          {candidatoSeleccionadoActual?.personaNombre || candidatoAuto.personaNombre}
+                          {maskPersonalLabel(candidatoSeleccionadoActual?.personaNombre || candidatoAuto.personaNombre)}
                         </h4>
                         <span className="text-[11px] text-slate-600 dark:text-slate-300">
                           {candidatoSeleccionadoActual?.empleo || candidatoAuto.empleo} • {candidatoSeleccionadoActual?.patrullasPrevias ?? candidatoAuto.patrullasPrevias} patrullas previas
@@ -455,7 +456,7 @@ export const CrearPatrullaModal: React.FC<CrearPatrullaModalProps> = ({
                               />
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1 truncate">
-                                  <span className="truncate">{c.personaNombre}</span>
+                                  <span className="truncate">{maskPersonalLabel(c.personaNombre)} · {index + 1}</span>
                                   <span className="text-[9px] text-slate-400">({c.empleo})</span>
                                   {index === 0 && c.disponible && (
                                     <span className="rounded-full bg-emerald-100 px-1 py-0.1 text-[7px] font-black text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">

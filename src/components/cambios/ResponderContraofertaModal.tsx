@@ -18,6 +18,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { getCuadranteDisplayAlias } from '../../utils/cuadranteDisplayHelper';
+import { maskPersonalLabel } from '../../utils/personalDisplayPrivacy';
 
 interface ResponderContraofertaModalProps {
   isOpen: boolean;
@@ -52,12 +53,13 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
     currentPersona.grupo === 'US_SEGURIDAD' ||
     solicitud.solicitanteGrupo === 'US_SEGURIDAD' ||
     solicitud.destinatarioGrupo === 'US_SEGURIDAD';
-  const solicitanteVisible = resolveApprovedAliasById(
+  const solicitanteVisible = maskPersonalLabel(resolveApprovedAliasById(
     sessionPersonas,
     solicitud.solicitantePersonaId,
     isUS ? 'US' : 'GUARDIA'
-  );
-  const miNombreVisible = getCuadranteDisplayAlias(currentPersona, isUS ? 'US' : 'GUARDIA');
+  )) || 'Usuario';
+  const miNombreParaRegistro = getCuadranteDisplayAlias(currentPersona, isUS ? 'US' : 'GUARDIA');
+  const miNombreVisible = maskPersonalLabel(miNombreParaRegistro) || 'Usuario';
 
   if (!isOpen) return null;
 
@@ -102,7 +104,7 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
           solicitudId: solicitud.id,
           aceptada: true,
           firmaDestinatario: `FIRMA_DIGITAL_${currentPersona.id}_${Date.now()}`,
-          personaInfo: { id: currentPersona.id, nombre: miNombreVisible, empleo: currentPersona.empleo },
+          personaInfo: { id: currentPersona.id, nombre: miNombreParaRegistro, empleo: currentPersona.empleo },
         });
 
         if (res.success) {
@@ -126,7 +128,7 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
           propuestaContraoferta: propuestaTexto.trim() || `Propuesta de cobertura recíproca para el ${fechaDevolucion}`,
           servicioDevolucionId: srvDev?.id,
           servicioDevolucionFecha: fechaDevolucion || undefined,
-          personaInfo: { id: currentPersona.id, nombre: miNombreVisible, empleo: currentPersona.empleo },
+          personaInfo: { id: currentPersona.id, nombre: miNombreParaRegistro, empleo: currentPersona.empleo },
         });
 
         if (res.success) {
@@ -141,7 +143,7 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
           solicitudId: solicitud.id,
           aceptada: false,
           motivoRechazo: motivoRechazo.trim() || 'No disponible para esa fecha',
-          personaInfo: { id: currentPersona.id, nombre: miNombreVisible, empleo: currentPersona.empleo },
+          personaInfo: { id: currentPersona.id, nombre: miNombreParaRegistro, empleo: currentPersona.empleo },
         });
 
         if (res.success) {
@@ -208,7 +210,7 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
             )}
             {solicitud.motivo && (
               <div className="text-[11px] text-slate-600 pt-1 border-t border-slate-200">
-                <strong>Motivo declarado:</strong> {solicitud.motivo}
+                <strong>Motivo declarado:</strong> Motivo registrado; oculto en pantalla
               </div>
             )}
           </div>

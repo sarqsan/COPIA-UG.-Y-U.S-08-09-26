@@ -1,19 +1,8 @@
 /**
- * MODO MANTENIMIENTO — U.G. / U.S.
- *
- * Modalidad 2 (elegida por el propietario):
- * - Los usuarios ordinarios ven un cartel de mantenimiento y no pueden operar.
- * - La administración puede consultar y modificar datos con sus permisos habituales.
- * - El servidor y las reglas Firestore limitan operaciones a ADMIN, incluso
- *   para clientes antiguos; la interfaz por sí sola no garantiza el bloqueo.
- *
- * Activación:
- * - Cliente (build Vite): VITE_MAINTENANCE_MODE=true
- * - Servidor (Vercel):   MAINTENANCE_MODE=true
- *
- * Desactivación: poner ambas variables a false y redesplegar. No hay cambios de
- * datos asociados: no se ejecuta ninguna migración ni escritura por activar o
- * desactivar este modo.
+ * Mantenimiento: cartel público, API limitada al UID Firebase del propietario
+ * y a cuenta ADMIN activa. Para proteger acceso directo también se requieren
+ * firestore.owner-maintenance.rules y variables coordinadas. El cliente por sí
+ * solo no acredita ni impone exclusividad.
  */
 
 export const MAINTENANCE_TITLE = 'Aplicación en mantenimiento';
@@ -82,16 +71,21 @@ export function getMaintenanceUSEditBlock(enabled = MAINTENANCE_MODE): string | 
   return enabled ? MAINTENANCE_US_EDIT_BLOCK_MESSAGE : null;
 }
 
+// Evita anular en masa constancias durante la restauración. No es una regla de servidor.
+export const MAINTENANCE_US_BULK_RESET_BLOCK_MESSAGE =
+  'El reinicio masivo de solicitudes U.S. está suspendido durante el mantenimiento para conservar el historial. No se ha aplicado ningún cambio.';
+export function getMaintenanceUSBulkResetBlock(enabled = MAINTENANCE_MODE): string | null {
+  return enabled ? MAINTENANCE_US_BULK_RESET_BLOCK_MESSAGE : null;
+}
+
 export const MAINTENANCE_STATUS_PATH = '/api/maintenance/status';
 
-/** Rutas API que deben seguir disponibles sin sesión durante el mantenimiento. */
+/** Rutas públicas sujetas al método y las validaciones de mantenimiento del servidor. */
 export const MAINTENANCE_PUBLIC_API_PATHS: readonly string[] = [
   '/api/health',
   '/api/maintenance/status',
   '/api/auth/login',
-  '/api/auth/refresh',
   '/api/auth/logout',
-  '/api/auth/invitaciones/validar',
   '/api/proteccion-datos/aviso',
 ];
 

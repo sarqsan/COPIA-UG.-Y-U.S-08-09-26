@@ -1,9 +1,10 @@
+import { maskPersonalLabel, personalLabelOnScreen } from '../../utils/personalDisplayPrivacy';
 import React from 'react';
 import { Cuenta, Persona } from '../../types';
 import type { CuentaAuthStatusItem } from '../../services/authClientService';
 import { Badge } from '../common/Badge';
 import { formatFecha } from '../../utils/formatters';
-import { getApellidoUG, getRolUG } from '../../utils/ugNomenclatura';
+import { getRolUG } from '../../utils/ugNomenclatura';
 import {
   Shield,
   User,
@@ -18,7 +19,7 @@ import {
   ShieldCheck,
   Ban,
 } from 'lucide-react';
-import { disambiguateVisibleLabels, maskDisplayName } from '../../utils/nameMask';
+import { disambiguateVisibleLabels } from '../../utils/nameMask';
 
 /** Etiqueta compartida para filas de cuenta: alias aprobado o nombre enmascarado. */
 function resolveCuentaVisibleLabel(params: {
@@ -30,13 +31,13 @@ function resolveCuentaVisibleLabel(params: {
     (typeof params.persona?.alias === 'string' && params.persona.alias.trim()) ||
     (typeof params.cuenta.alias === 'string' && params.cuenta.alias.trim()) ||
     '';
-  if (approvedAlias) return approvedAlias;
+  if (approvedAlias) return maskPersonalLabel(approvedAlias);
   const sourceName =
     (typeof params.persona?.nombre === 'string' && params.persona.nombre.trim()) ||
     (typeof params.personaNombre === 'string' && params.personaNombre.trim()) ||
     (typeof params.cuenta.nombre === 'string' ? params.cuenta.nombre.trim() : '');
   if (!sourceName) return '—';
-  return maskDisplayName(sourceName);
+  return maskPersonalLabel(sourceName);
 }
 
 /** Desambigua etiquetas repetidas preservando identificador; compartido escritorio/móvil. */
@@ -114,7 +115,7 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
   const getPersonaNombre = (personaId: string | null) => {
     if (!personaId) return null;
     const p = personas.find((x) => x.id === personaId);
-    return p ? `${getApellidoUG(p)} (${getRolUG(p.empleo)})` : 'Persona no encontrada';
+    return p ? `${personalLabelOnScreen(p)} (${getRolUG(p.empleo)})` : 'Persona no encontrada';
   };
 
   const visibleLabelsByUid = React.useMemo(
@@ -268,11 +269,7 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
                 : null;
               const displayName =
                 visibleLabelsByUid.get(cuenta.uid) ||
-                (pVinculada
-                  ? getApellidoUG(pVinculada)
-                  : cuenta.nombre.startsWith('Administrador')
-                    ? cuenta.nombre
-                    : getApellidoUG(cuenta.nombre));
+                personalLabelOnScreen(pVinculada || cuenta);
 
               const authStatus = authStatusByUid[cuenta.uid];
               const userHandle = authStatus?.username || cuenta.username || cuenta.uid;
@@ -495,11 +492,7 @@ export const CuentaTable: React.FC<CuentaTableProps> = ({
             : null;
           const displayName =
             visibleLabelsByUid.get(cuenta.uid) ||
-            (pVinculada
-              ? getApellidoUG(pVinculada)
-              : cuenta.nombre.startsWith('Administrador')
-                ? cuenta.nombre
-                : getApellidoUG(cuenta.nombre));
+            personalLabelOnScreen(pVinculada || cuenta);
           const authStatus = authStatusByUid[cuenta.uid];
           const userHandle = authStatus?.username || cuenta.username || cuenta.uid;
           const needsActivation = canActivateOrAssignAction(cuenta, authStatus);

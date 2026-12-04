@@ -1,3 +1,4 @@
+import { maskPersonalLabel } from '../../utils/personalDisplayPrivacy';
 import { FC } from 'react';
 import { MetricasCuadranteUS } from '../../types/usTypes';
 import { Persona } from '../../types';
@@ -41,7 +42,7 @@ export const CuadranteUSMetricasPanel: FC<CuadranteUSMetricasPanelProps> = ({
   const personasMap = new Map(personas.map((p) => [p.id, p]));
   const visibleMetricName = (met: { personaId?: string; nombre: string }): string => {
     const p = met.personaId ? personasMap.get(met.personaId) : undefined;
-    return p ? getCuadranteDisplayAlias(p, 'US', { isAdmin: true }) : met.nombre;
+    return p ? maskPersonalLabel(getCuadranteDisplayAlias(p, 'US', { isAdmin: true })) : maskPersonalLabel(met.nombre);
   };
   const listaPersonal = Object.values(detallePorPersona).sort((a, b) =>
     visibleMetricName(a).localeCompare(visibleMetricName(b), 'es')

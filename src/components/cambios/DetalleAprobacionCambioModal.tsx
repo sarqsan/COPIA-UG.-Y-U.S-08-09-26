@@ -29,7 +29,7 @@ import {
   Send,
 } from 'lucide-react';
 import { VerDocumentoCambioModal } from './VerDocumentoCambioModal';
-import { getCuadranteDisplayAlias, getPersonaUnit } from '../../utils/cuadranteDisplayHelper';
+import { personalLabelOnScreen, maskPersonalLabel } from '../../utils/personalDisplayPrivacy';
 import {
   getRolUG,
   getApellidoUG,
@@ -49,24 +49,14 @@ export interface DetalleAprobacionCambioModalProps {
   onResolved?: () => void;
 }
 
-/**
- * Resuelve la etiqueta visible de una persona para el administrador a partir del
- * directorio disponible en sesión (el modal de aprobación es exclusivo de ADMIN):
- * - Si la persona dispone de alias aprobado, devuelve EXACTAMENTE ese alias
- *   (jamás se sustituye por el nombre real almacenado en /personas).
- * - Si no hay alias aprobado, devuelve el dato disponible (nombre histórico).
- * - Sin ficha alguna, devuelve la etiqueta almacenada en la solicitud.
- */
+/** Etiqueta de presentación; nunca sustituye el identificador o nombre almacenado. */
 const nombreVisibleAdmin = (
   personas: Persona[] | undefined,
   personaId: string | undefined,
   storedFallback: string | null | undefined
 ): string => {
   const p = personaId ? (personas || []).find((x) => x.id === personaId) : undefined;
-  if (p) {
-    return getCuadranteDisplayAlias(p, getPersonaUnit(p), { isAdmin: true });
-  }
-  return (storedFallback && storedFallback.trim()) || 'Persona';
+  return p ? personalLabelOnScreen(p) : maskPersonalLabel(storedFallback) || 'Persona';
 };
 
 export const DetalleAprobacionCambioModal: React.FC<DetalleAprobacionCambioModalProps> = ({
@@ -612,7 +602,7 @@ export const DetalleAprobacionCambioModal: React.FC<DetalleAprobacionCambioModal
                         Motivo Justificativo:
                       </span>
                       <p className="text-slate-700 dark:text-slate-300 italic mt-0.5">
-                        "{solicitud.motivo}"
+                        Motivo registrado; oculto en pantalla
                       </p>
                     </div>
                   )}
@@ -658,7 +648,7 @@ export const DetalleAprobacionCambioModal: React.FC<DetalleAprobacionCambioModal
                           Documento Generado ({NOMBRE_GRUPO_UG})
                         </span>
                         <span className="text-[11px] text-emerald-700 dark:text-emerald-400">
-                          Autorizado por: {solicitud.adminResolucionNombre || 'Administración'} ({solicitud.fechaResolucionAdmin ? new Date(solicitud.fechaResolucionAdmin).toLocaleDateString('es-ES') : ''})
+                          Autorizado por: {maskPersonalLabel(solicitud.adminResolucionNombre) || 'Administración'} ({solicitud.fechaResolucionAdmin ? new Date(solicitud.fechaResolucionAdmin).toLocaleDateString('es-ES') : ''})
                         </span>
                       </div>
                       {yaEnviadoEmail && (

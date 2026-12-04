@@ -1021,7 +1021,7 @@ async function run() {
       assert.equal(admin1EstadoDespues.passwordAuthStatus, 'ACTIVE');
     });
 
-    await test('A-02: ADMIN 2 histórico -> activación temporal CSPRNG -> primer login con bloqueo -> cambio obligatorio -> logout -> re-login ADMIN', async () => {
+    await test('A-02: ADMIN 2 histórico -> acceso inicial -> cambio voluntario -> re-login ADMIN', async () => {
       setAuthSessionToken(admin1OrdinaryToken);
 
       const actAdmin2 = await activarAccesoCuentaAdmin({
@@ -1054,18 +1054,18 @@ async function run() {
       assert.equal(firstLogin.cuenta?.requiereCambioCredenciales, true);
       assert.equal(firstLogin.authSessionInfo?.isCanonicalPasswordIdentity, true);
 
-      // Bloqueo obligatorio en rutas operativas antes del cambio
-      const blockedBeforeChange = await httpJson(
+      // La versión histórica no bloquea al ADMIN por cambio inicial pendiente.
+      assert.equal(firstLogin.passwordChangeRequired, false);
+      const perfilBeforeChange = await httpJson(
         appBaseUrl,
-        'POST',
-        '/api/admin/indices/sincronizar',
-        { Authorization: `Bearer ${firstLogin.sessionToken}` },
-        {}
+        'GET',
+        '/api/perfil',
+        { Authorization: `Bearer ${firstLogin.sessionToken}` }
       );
-      assert.equal(blockedBeforeChange.status, 403);
-      assert.equal(blockedBeforeChange.json.code, 'PASSWORD_CHANGE_REQUIRED');
+      assert.equal(perfilBeforeChange.status, 200);
+      assert.equal(mockFs.docs.get('cuentas/admin-2-uid')?.requiereCambioCredenciales, true);
 
-      // Cambio obligatorio a nueva contraseña personal de ADMIN 2
+      // El cambio de contraseña sigue disponible sin reescribir el vínculo.
       const newPersonalPwd = 'ClaveGestionDos#2026!';
       const changed = await changePasswordViaServer({
         currentPassword: tempPwd,

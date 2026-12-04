@@ -1,3 +1,4 @@
+import { maskPersonalLabel } from '../../utils/personalDisplayPrivacy';
 import React, { useState } from 'react';
 import { Persona } from '../../types';
 import { AnalisisNavidadUS } from '../../services/cuadranteUSNavidadHelper';
@@ -72,7 +73,7 @@ export const NavidadPromptModalUS: React.FC<NavidadPromptModalUSProps> = ({
           <div className="flex items-center gap-2 font-bold text-amber-900 dark:text-amber-200">
             <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
             <span>
-              Personal en permiso: {analisis.personalEnPermiso.map((p) => getCuadranteDisplayAlias(p, 'US', { isAdmin: true })).join(', ') || 'Varios'} (
+              Personal en permiso: {analisis.personalEnPermiso.map((p) => maskPersonalLabel(getCuadranteDisplayAlias(p, 'US', { isAdmin: true }))).join(', ') || 'Varios'} (
               {analisis.personalEnPermiso.length} personas)
             </span>
           </div>
@@ -126,7 +127,7 @@ export const NavidadPromptModalUS: React.FC<NavidadPromptModalUSProps> = ({
                       <Check className="w-3.5 h-3.5" />
                     </div>
                     <div>
-                      <div className="font-bold">{getCuadranteDisplayAlias(p, 'US', { isAdmin: true })}</div>
+                      <div className="font-bold">{maskPersonalLabel(getCuadranteDisplayAlias(p, 'US', { isAdmin: true }))}</div>
                       {propuesta && (
                         <div className="text-[10px] text-blue-600 dark:text-blue-400 font-normal">
                           {propuesta.segundoServicio === 'NOCTURNO_01_ENE'

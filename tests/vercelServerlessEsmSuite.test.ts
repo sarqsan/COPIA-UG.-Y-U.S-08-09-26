@@ -141,6 +141,7 @@ async function run() {
         .filter((f) => f.endsWith('.ts'))
         .map((f) => path.join('server', f)),
       'src/utils/passwordPolicy.ts',
+      'src/utils/initialCredentialPolicy.ts',
       'src/utils/aliasHelper.ts',
       'src/utils/nameMask.ts',
       'src/utils/authIdentifierHelper.ts',
@@ -204,6 +205,7 @@ async function run() {
           .filter((f) => f.endsWith('.ts'))
           .map((f) => path.join('server', f)),
         'src/utils/passwordPolicy.ts',
+      'src/utils/initialCredentialPolicy.ts',
         'src/utils/aliasHelper.ts',
         'src/utils/nameMask.ts',
         'src/utils/authIdentifierHelper.ts',

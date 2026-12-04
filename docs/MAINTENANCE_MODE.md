@@ -32,3 +32,23 @@ Un push a `main` que afecte a los archivos del workflow puede publicar reglas au
 ## Pruebas
 
 `npm run lint`, `npm test`, `npm run build`, `npm run test:maintenance:rules` y la suite oficial del emulador y E2E en CI. Los datos de pruebas son sintéticos; no acreditan acceso ni configuración reales. Los E2E usan proveedor de identidad simulado y desactivan el escudo de cliente bajo emulador.
+
+## Cambio preparado: acceso de propietario (no desplegado)
+
+La rama prepara un control más estricto que el descrito anteriormente: con
+`MAINTENANCE_MODE=true`, la API requiere un ID token Firebase verificado cuyo
+UID coincida exactamente con `MAINTENANCE_OWNER_FIREBASE_UID` y una cuenta
+ADMIN activa. Sin ese UID o sin autenticación Zero-IAM, el acceso operativo
+falla cerrado. El SDK Firebase renueva su token; el endpoint de refresh opaco
+se deshabilita durante mantenimiento. La API deja públicos salud, estado,
+aviso y cierre de sesión, no los datos de trabajo.
+
+`firestore.owner-maintenance.rules` se ha preparado con el UID facilitado por
+el propietario; aún debe verificarse su vínculo real con la cuenta ADMIN activa.
+El workflow de reglas exige que la variable de GitHub
+`MAINTENANCE_OWNER_FIREBASE_UID` coincida con el archivo preparado. El servidor
+necesita la misma variable en Vercel: GitHub y Vercel no se sincronizan entre
+sí. Configuración errónea puede bloquear al propio propietario; preparar y
+verificar previamente un procedimiento de recuperación. No publicar ni cambiar
+variables de producción sin aprobación. Las pruebas emuladas y E2E nuevas aún
+están pendientes y los datos ya descargados en pestañas antiguas no desaparecen.

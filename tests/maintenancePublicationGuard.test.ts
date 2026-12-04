@@ -8,6 +8,13 @@ process.env.VITE_MAINTENANCE_MODE = 'true';
 const maintenance = await import('../src/constants/maintenance');
 const { confirmarCuadrante, modificarServicioUSManual } = await import('../src/services/cuadranteService');
 const { ejecutarImportacionConfirmada, ejecutarImportacionConfirmadaUS, validarRolesExplicitosMantenimiento } = await import('../src/services/excelService');
+const { limpiarTodasSolicitudesAusenciaUS } = await import('../src/services/ausenciasUSService');
+
+assert.equal(maintenance.getMaintenanceUSBulkResetBlock(false), null);
+assert.equal(maintenance.getMaintenanceUSBulkResetBlock(true), maintenance.MAINTENANCE_US_BULK_RESET_BLOCK_MESSAGE);
+assert.deepEqual(await limpiarTodasSolicitudesAusenciaUS(), {
+  success: false, message: maintenance.MAINTENANCE_US_BULK_RESET_BLOCK_MESSAGE, eliminadas: 0,
+});
 
 const workbookFile = async (rows: string[][]) => {
   const wb = new ExcelJS.Workbook();

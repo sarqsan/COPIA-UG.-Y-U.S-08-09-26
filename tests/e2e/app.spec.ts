@@ -223,19 +223,22 @@ test.describe('E2E sintético (emulador) — incidencia acceso U.G./U.S.', () =>
 
     // Grupo por defecto: Guardia (U.G.)
     await page.locator('#btn-switch-guardia').click();
-    await expect(page.getByText('ZZ E2E Guardia Uno').first()).toBeVisible();
-    await expect(page.getByText('ZZ E2E Guardia Dos').first()).toBeVisible();
-    await expect(page.getByText('ZZ E2E Uso Uno')).toHaveCount(0);
+    await expect(page.locator('#row-cuenta-e2e-uid-gu1')).toBeVisible();
+    await expect(page.locator('#row-cuenta-e2e-uid-gu2')).toBeVisible();
+    await expect(page.locator('#row-cuenta-e2e-uid-us1')).toHaveCount(0);
+    await expect(page.locator('#row-cuenta-e2e-uid-gu1')).toContainText('ZZ*E');
+    await expect(page.getByText('ZZ E2E Guardia Uno')).toHaveCount(0);
 
     // Grupo U.S.: deben verse las sintéticas de U.S. y NO las de U.G.
     await page.locator('#btn-switch-us').click();
-    await expect(page.getByText('ZZ E2E Uso Uno').first()).toBeVisible();
-    await expect(page.getByText('ZZ E2E Uso Dos').first()).toBeVisible();
-    await expect(page.getByText('ZZ E2E Guardia Uno')).toHaveCount(0);
+    await expect(page.locator('#row-cuenta-e2e-uid-us1')).toBeVisible();
+    await expect(page.locator('#row-cuenta-e2e-uid-us2')).toBeVisible();
+    await expect(page.locator('#row-cuenta-e2e-uid-gu1')).toHaveCount(0);
+    await expect(page.getByText('ZZ E2E Uso Uno')).toHaveCount(0);
 
     // Volver a U.G.
     await page.locator('#btn-switch-guardia').click();
-    await expect(page.getByText('ZZ E2E Guardia Uno').first()).toBeVisible();
+    await expect(page.locator('#row-cuenta-e2e-uid-gu1')).toBeVisible();
 
     await expectMockNamesAbsent(page);
   });
@@ -448,7 +451,7 @@ test.describe('E2E sintético (emulador) — incidencia acceso U.G./U.S.', () =>
     await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
     await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
     await page.getByRole('button', { name: /Cuentas de Acceso/i }).click();
-    await expect(page.getByText('ZZ E2E Guardia Uno').first()).toBeVisible({ timeout: 30000 });
+    await expect(page.locator('#row-cuenta-e2e-uid-gu1')).toBeVisible({ timeout: 30000 });
 
     // El borrado es exclusivamente de datos sintéticos del emulador local.
     // Abortamos antes de crear el cliente si no se cumplen ambas condiciones.
@@ -491,15 +494,20 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     await expect(page.getByRole('button', { name: /Acceso reservado a administración/i })).toBeVisible();
   });
 
-  test('usuario autenticado ve el cartel y no el portal, incluso tras recargar', async ({ page }) => {
-    await login(page, 'e2euguno', TOKENS['e2euguno'].password);
-    await expect(page.getByRole('heading', { name: 'Aplicación en mantenimiento' })).toBeVisible({ timeout: 30000 });
-    await expect(page.getByRole('button', { name: 'Cerrar sesión' })).toBeVisible();
-    await expect(page.getByText('Panel Principal')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: /Salir/i })).toHaveCount(0);
+  test('usuario y otro ADMIN quedan fuera, incluso con token Firebase válido', async ({ page, request }) => {
+    for (const username of ['e2euguno', 'e2eotheradmin']) {
+      const token = TOKENS[username].idToken;
+      const loginRes = await request.post('/api/auth/login', { data: { firebaseIdToken: token } });
+      expect(loginRes.status()).toBe(403);
+      const perfil = await request.get('/api/perfil', { headers: { Authorization: `Bearer ${token}` } });
+      expect(perfil.status()).toBe(403);
+      const dbDoc = await request.get(`${EMULATOR_REST}/cuadrantes/e2e-maint-cuadrante`, { headers: { Authorization: `Bearer ${token}` } });
+      expect(dbDoc.status()).toBe(403);
+    }
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: 'Aplicación en mantenimiento' })).toBeVisible();
     await page.reload();
-    await expect(page.getByRole('heading', { name: 'Aplicación en mantenimiento' })).toBeVisible({ timeout: 30000 });
-    await expect(page.getByRole('button', { name: 'Cerrar sesión' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Aplicación en mantenimiento' })).toBeVisible();
   });
 
   test('ADMIN consulta datos confirmados sin confundirlos con caché antigua', async ({ page }) => {
@@ -521,7 +529,7 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     await expect(page.getByText('Modo mantenimiento activo')).toBeVisible();
     await page.getByRole('button', { name: /Cuentas de Acceso/i }).click();
     await page.locator('#btn-switch-guardia').click();
-    await expect(page.getByText('ZZ E2E Guardia Uno').locator('visible=true').first()).toBeVisible();
+    await expect(page.locator('#row-cuenta-e2e-uid-gu1')).toBeVisible();
     await page.getByRole('button', { name: /Cuadrante Maestro/i }).click();
     await expect(page.getByRole('heading', { name: 'ZZ E2E Cuadrante actualizado' })).toBeVisible({ timeout: 30000 });
     await expect(page.getByRole('heading', { name: 'ZZ E2E Cuadrante solo en caché' })).toHaveCount(0);

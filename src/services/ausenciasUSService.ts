@@ -1,3 +1,5 @@
+import { maskPersonalLabel } from '../utils/personalDisplayPrivacy';
+import { getMaintenanceUSBulkResetBlock } from '../constants/maintenance';
 import { SolicitudAusenciaUS, AusenciaDiaUS, TipoAusenciaUS } from '../types/usTypes';
 import { Persona } from '../types';
 import { registrarAuditLog } from './auditService';
@@ -811,7 +813,7 @@ export const solicitarAusenciaUS = async (params: {
       if (conteo.total >= cupoMaximo) {
         return {
           success: false,
-          message: `El cupo para el día ${f} está lleno. Ya hay ${conteo.total} personas que han solicitado o tienen aprobado este día (${conteo.personasNombres.join(', ')}). El cupo máximo permitido es de ${cupoMaximo} usuarios.`,
+          message: `El cupo para el día ${f} está lleno. Ya hay ${conteo.total} personas que han solicitado o tienen aprobado este día (${conteo.personasNombres.map(maskPersonalLabel).join(', ')}). El cupo máximo permitido es de ${cupoMaximo} usuarios.`,
         };
       }
     }
@@ -1370,6 +1372,8 @@ export const limpiarTodasSolicitudesAusenciaUS = async (adminInfo?: { uid: strin
   message: string;
   eliminadas: number;
 }> => {
+  const maintenanceBlock = getMaintenanceUSBulkResetBlock();
+  if (maintenanceBlock) return { success: false, message: maintenanceBlock, eliminadas: 0 };
   assertNotImpersonating('limpiarTodasSolicitudesAusenciaUS');
   try {
     const colRef = collection(db, AUSENCIAS_US_COLLECTION);

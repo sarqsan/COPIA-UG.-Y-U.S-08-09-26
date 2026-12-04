@@ -2392,7 +2392,9 @@ async function run() {
 
     await test('T-26: mantenimiento permite reset ADMIN y falla cerrado sin privilegios ni credenciales', async () => {
       const previous = process.env.MAINTENANCE_MODE;
+      const previousOwner = process.env.MAINTENANCE_OWNER_FIREBASE_UID;
       process.env.MAINTENANCE_MODE = 'true';
+      process.env.MAINTENANCE_OWNER_FIREBASE_UID = 'admin-1-uid';
       const uid = 'user-maint-reset-29';
       const email = 'mantenimientoreset@grupo.local';
       const initial = 'Inicial#Mantenimiento29!';
@@ -2422,6 +2424,8 @@ async function run() {
       } finally {
         if (previous === undefined) delete process.env.MAINTENANCE_MODE;
         else process.env.MAINTENANCE_MODE = previous;
+        if (previousOwner === undefined) delete process.env.MAINTENANCE_OWNER_FIREBASE_UID;
+        else process.env.MAINTENANCE_OWNER_FIREBASE_UID = previousOwner;
       }
     });
 

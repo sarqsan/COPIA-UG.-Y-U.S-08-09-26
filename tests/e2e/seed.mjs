@@ -85,6 +85,11 @@ export async function seedSyntheticData() {
   }
 
   if (process.env.E2E_MAINTENANCE === 'true') {
+    batch.set(db.collection('cuentas').doc('e2e-uid-admin-otro'), {
+      id: 'e2e-uid-admin-otro', uid: 'e2e-uid-admin-otro', nombre: 'ZZ E2E Otro Admin',
+      username: 'e2eotheradmin', email: 'e2eotro@grupo.local', rol: 'ADMIN', activo: true,
+      tipoServicio: 'GUARDIA', requiereCambioCredenciales: false, mfaEnabled: false,
+    });
     // Datos sintéticos actuales, únicamente en el emulador, para verificar que
     // la interfaz ADMIN consulta cuadrantes y patrullas durante mantenimiento.
     const fecha = ts.slice(0, 10);

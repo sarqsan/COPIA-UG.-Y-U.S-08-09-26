@@ -8,6 +8,7 @@ import {
 } from '../services/authClientService';
 import { validateStrongPassword, MIN_PASSWORD_LENGTH } from '../utils/passwordPolicy';
 import { resolvePendingActivationIsGoogleRecovery } from '../utils/authIdentifierHelper';
+import { requiresInitialCredentialChange } from '../utils/initialCredentialPolicy';
 import { Cuenta } from '../types';
 import {
   Shield,
@@ -79,7 +80,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   });
 
   const finishLoginResponse = async (res: Awaited<ReturnType<typeof loginViaServer>>) => {
-    if (res.passwordChangeRequired || res.cuenta?.requiereCambioCredenciales) {
+    if (requiresInitialCredentialChange({
+      rol: res.cuenta?.rol,
+      requiereCambioCredenciales: Boolean(res.passwordChangeRequired || res.cuenta?.requiereCambioCredenciales),
+    })) {
       setPendingAccount(res.cuenta!);
       setPendingCustomToken(res.firebaseCustomToken ?? null);
       setPendingDataProtection(res.proteccionDatos ?? null);

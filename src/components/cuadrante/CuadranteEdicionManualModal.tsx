@@ -1,3 +1,4 @@
+import { personalLabelOnScreen } from '../../utils/personalDisplayPrivacy';
 import React, { useState, useEffect } from 'react';
 import {
   ServicioDia,
@@ -17,7 +18,6 @@ import {
   ArrowLeftRight,
 } from 'lucide-react';
 import {
-  formatUsuarioUG,
   getRolUG,
   NOMBRE_GRUPO_UG,
 } from '../../utils/ugNomenclatura';
@@ -453,7 +453,7 @@ export const CuadranteEdicionManualModal: React.FC<CuadranteEdicionManualModalPr
                   <option value="">-- Seleccionar usuario {rolPermuta} de Servicio --</option>
                   {opcionesServicio.map((op) => (
                     <option key={op.personaId} value={op.personaId}>
-                      {op.persona ? formatUsuarioUG(op.persona) : op.personaId} — {op.slotLabel}
+                      {op.persona ? `${personalLabelOnScreen(op.persona)} — ${getRolUG(op.persona.empleo)}` : 'Usuario U.G.'} — {op.slotLabel}
                     </option>
                   ))}
                 </select>
@@ -474,8 +474,8 @@ export const CuadranteEdicionManualModal: React.FC<CuadranteEdicionManualModalPr
                   {imagIdDia && (
                     <option value={imagIdDia}>
                       {personaImaginariaDia
-                        ? formatUsuarioUG(personaImaginariaDia)
-                        : imagIdDia}{' '}
+                        ? `${personalLabelOnScreen(personaImaginariaDia)} — ${getRolUG(personaImaginariaDia.empleo)}`
+                        : 'Usuario U.G.'}{' '}
                       — {rolPermuta} Imaginaria
                     </option>
                   )}
@@ -490,7 +490,7 @@ export const CuadranteEdicionManualModal: React.FC<CuadranteEdicionManualModalPr
                   </div>
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <span className="font-bold text-slate-800 dark:text-slate-200">
-                      {formatUsuarioUG(personaServicioSeleccionada)}
+                      {`${personalLabelOnScreen(personaServicioSeleccionada)} — ${getRolUG(personaServicioSeleccionada.empleo)}`}
                     </span>
                     <div className="flex items-center gap-1.5">
                       <span className="rounded bg-blue-600 px-1.5 py-0.5 font-mono text-[10px] font-black text-white">
@@ -504,7 +504,7 @@ export const CuadranteEdicionManualModal: React.FC<CuadranteEdicionManualModalPr
                   </div>
                   <div className="flex items-center justify-between gap-2 text-xs border-t border-slate-200/70 dark:border-slate-800 pt-1.5">
                     <span className="font-bold text-slate-800 dark:text-slate-200">
-                      {formatUsuarioUG(personaImaginariaSeleccionada)}
+                      {`${personalLabelOnScreen(personaImaginariaSeleccionada)} — ${getRolUG(personaImaginariaSeleccionada.empleo)}`}
                     </span>
                     <div className="flex items-center gap-1.5">
                       <span className="rounded bg-amber-400 px-1.5 py-0.5 font-mono text-[10px] font-black text-amber-950">
@@ -586,14 +586,14 @@ export const CuadranteEdicionManualModal: React.FC<CuadranteEdicionManualModalPr
                 <div className="flex justify-between text-slate-500">
                   <span>Titular Original (Generado):</span>
                   <span className="font-semibold text-slate-800 dark:text-slate-200">
-                    {personaOriginal ? formatUsuarioUG(personaOriginal) : asignacionActual.personaIdOriginal}
+                    {personaOriginal ? `${personalLabelOnScreen(personaOriginal)} — ${getRolUG(personaOriginal.empleo)}` : 'Usuario U.G.'}
                   </span>
                 </div>
                 {asignacionActual.personaIdReal !== asignacionActual.personaIdOriginal && (
                   <div className="flex justify-between text-amber-600 dark:text-amber-400">
                     <span>Asignado Actualmente:</span>
                     <span className="font-semibold">
-                      {personaReal ? formatUsuarioUG(personaReal) : asignacionActual.personaIdReal}
+                      {personaReal ? `${personalLabelOnScreen(personaReal)} — ${getRolUG(personaReal.empleo)}` : 'Usuario U.G.'}
                     </span>
                   </div>
                 )}
@@ -617,7 +617,7 @@ export const CuadranteEdicionManualModal: React.FC<CuadranteEdicionManualModalPr
                   <option value="">-- Seleccionar {getRolUG(empleoRequerido)} activo --</option>
                   {candidatos.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {formatUsuarioUG(c)} ({NOMBRE_GRUPO_UG}) {c.ordenRotacion ? `• #${c.ordenRotacion}` : ''}
+                      {`${personalLabelOnScreen(c)} — ${getRolUG(c.empleo)}`} ({NOMBRE_GRUPO_UG}) {c.ordenRotacion ? `• #${c.ordenRotacion}` : ''}
                     </option>
                   ))}
                 </select>

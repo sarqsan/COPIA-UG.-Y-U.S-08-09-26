@@ -12,6 +12,9 @@ on:
     paths:
       - 'firestore.rules'
       - 'firestore.maintenance.rules'
+      - 'firestore.owner-maintenance.rules'
+      - 'scripts/generateOwnerMaintenanceRules.mjs'
+      - 'scripts/ownerMaintenanceRules.mjs'
       - 'scripts/deployFirestoreRules.mjs'
       - 'scripts/generateMaintenanceRules.mjs'
       - '.github/workflows/firestore-rules-deploy.yml'
@@ -78,6 +81,7 @@ jobs:
         env:
           VARS_MAINTENANCE_MODE: ${{ vars.MAINTENANCE_MODE }}
           INPUT_MAINTENANCE_MODE: ${{ inputs.mantenimiento }}
+          MAINTENANCE_OWNER_FIREBASE_UID: ${{ vars.MAINTENANCE_OWNER_FIREBASE_UID }}
         run: |
           set -euo pipefail
           MODE="${VARS_MAINTENANCE_MODE:-false}"
@@ -90,8 +94,10 @@ jobs:
             true|1|yes|on)
               # No publicar un ruleset generado silenciosamente sin revisión.
               node scripts/generateMaintenanceRules.mjs --check
-              FILE=firestore.maintenance.rules
-              LABEL=mantenimiento
+              # Si falta el UID o no coincide con el archivo revisado, abortar.
+              node scripts/generateOwnerMaintenanceRules.mjs --check
+              FILE=firestore.owner-maintenance.rules
+              LABEL=mantenimiento-propietario
               ;;
             *)
               FILE=firestore.rules

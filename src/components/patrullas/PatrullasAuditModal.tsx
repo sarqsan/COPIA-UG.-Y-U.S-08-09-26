@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { maskPersonalLabel } from '../../utils/personalDisplayPrivacy';
 import { PatrullaAuditLog } from '../../types/patrullaTypes';
 import { getPatrullasAuditLogs } from '../../services/patrullaService';
 import {
@@ -156,7 +157,7 @@ export const PatrullasAuditModal: React.FC<PatrullasAuditModalProps> = ({
                   <span>
                     Responsable:{' '}
                     <strong className="text-slate-600 dark:text-slate-300">
-                      {log.usuarioNombre}
+                      {maskPersonalLabel(log.usuarioNombre)}
                     </strong>
                   </span>
                   {log.motivo && (

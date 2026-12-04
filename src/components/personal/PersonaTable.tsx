@@ -1,9 +1,10 @@
+import { personalLabelOnScreen } from '../../utils/personalDisplayPrivacy';
 import React from 'react';
 import { Persona, Cuenta, EstadoAcceso } from '../../types';
 import { Badge } from '../common/Badge';
 import { determinarEstadoAcceso } from '../../services/cuentasService';
 import { formatFechaCorta } from '../../utils/formatters';
-import { getApellidoUG, formatUsuarioUG, getRolUG, NOMBRE_GRUPO_UG } from '../../utils/ugNomenclatura';
+import { formatUsuarioUG, getRolUG, NOMBRE_GRUPO_UG } from '../../utils/ugNomenclatura';
 import {
   Eye,
   Edit2,
@@ -79,7 +80,7 @@ export const PersonaTable: React.FC<PersonaTableProps> = ({
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
             {personas.map((persona) => {
               const estadoAcceso: EstadoAcceso = determinarEstadoAcceso(persona.id, cuentas);
-              const apellido = getApellidoUG(persona);
+              const apellido = personalLabelOnScreen(persona);
               const rolUG = getRolUG(persona.empleo);
               return (
                 <tr
@@ -232,7 +233,7 @@ export const PersonaTable: React.FC<PersonaTableProps> = ({
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-bold text-slate-900 dark:text-white text-sm">
-                      {getApellidoUG(persona)}
+                      {personalLabelOnScreen(persona)}
                     </span>
                     <Badge tipo="empleo" valor={persona.empleo} size="sm" />
                     <Badge tipo="grupo" valor={persona.grupo} size="sm" />

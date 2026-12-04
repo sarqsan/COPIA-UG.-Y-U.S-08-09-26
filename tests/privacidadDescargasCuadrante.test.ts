@@ -418,9 +418,9 @@ async function main() {
     assert.equal(maskThirdPartyAlias('José Luis'), 'Jos******');
   });
 
-  await runTest('P1-02: formatAliasForCuadranteExport — contrato 2026-12 (pre-resolución + fail-closed)', () => {
-    const adminOpts = buildCuadranteExportPrivacyOptions({ isAdmin: true });
-    const admin2Opts = buildCuadranteExportPrivacyOptions({ isAdmin: true });
+  await runTest('P1-02: formatAliasForCuadranteExport — salida explícita ADMIN y enmascaramiento por defecto', () => {
+    const adminOpts = buildCuadranteExportPrivacyOptions({ isAdmin: true, isAdminScheduleExport: true });
+    const admin2Opts = buildCuadranteExportPrivacyOptions({ isAdmin: true, isAdminScheduleExport: true });
     const rol1Opts = buildCuadranteExportPrivacyOptions({
       isAdmin: false,
       viewerPersonaId: 'ug-p1',
@@ -431,11 +431,11 @@ async function main() {
     assert.equal(formatAliasForCuadranteExport('Arquero', 'ug-p3', adminOpts), 'Arquero');
     assert.equal(formatAliasForCuadranteExport('MARTINEZ GARCIA', 'ug-p3', admin2Opts), 'MARTINEZ GARCIA');
 
-    // ORDINARIO: recibe etiqueta ya pre-resuelta del directorio (alias íntegro o «Mar***») y la escribe tal cual
-    assert.equal(formatAliasForCuadranteExport('Arquero', 'ug-p3', rol1Opts), 'Arquero');
-    assert.equal(formatAliasForCuadranteExport('Usuario', 'ug-p4', rol1Opts), 'Usuario');
+    // ORDINARIO: la etiqueta se enmascara aunque ya sea un alias aprobado
+    assert.equal(formatAliasForCuadranteExport('Arquero', 'ug-p3', rol1Opts), 'Arq****');
+    assert.equal(formatAliasForCuadranteExport('Usuario', 'ug-p4', rol1Opts), 'Usu****');
     assert.equal(formatAliasForCuadranteExport('MAR*****', 'ug-p2', rol1Opts), 'MAR*****');
-    assert.equal(formatAliasForCuadranteExport('Ana', 'ug-p2', rol1Opts), 'Ana');
+    assert.equal(formatAliasForCuadranteExport('Ana', 'ug-p2', rol1Opts), 'An*');
 
     // Rol indeterminable (sin options) => FAIL-CLOSED: se enmascara el texto recibido
     assert.equal(formatAliasForCuadranteExport('Arquero', 'ug-p3'), 'Arq****');
@@ -445,42 +445,42 @@ async function main() {
     );
   });
 
-  await runTest('P1-03: Excel U.G. descargado por Administrador Principal y ADMIN2 muestra todos los alias completos', async () => {
+  await runTest('P1-03: Excel U.G. descargado por Administrador Principal y ADMIN2 muestra nombres completos solo con permiso de exportación', async () => {
     for (const label of ['Administrador Principal', 'ADMIN2']) {
       const wb = await generarWorkbookCuadranteExcel(
         cuadranteUG,
         serviciosUG,
         personasUG,
         patrullasUG,
-        { isAdmin: true }
+        { isAdmin: true, isAdminScheduleExport: true }
       );
       const reloaded = await roundTripWorkbook(wb);
 
       const wsSep = reloaded.getWorksheet('Septiembre');
       assert.ok(wsSep, `[${label}] Falta hoja Septiembre`);
       const nombresSep = collectSheetColumnStrings(wsSep, 3, 6).slice(0, 5);
-      assert.deepEqual(nombresSep, ['Santiago', 'Ana', 'Arquero', 'Usuario', 'Al']);
+      assert.deepEqual(nombresSep, ['SANTIAGO', 'ANA', 'ARQUERO', 'USUARIO', 'AL']);
 
       const wsPat = reloaded.getWorksheet('Patrullas U.G.');
       assert.ok(wsPat, `[${label}] Falta hoja Patrullas U.G.`);
-      assert.equal(String(wsPat.getCell(5, 7).value), 'Arquero');
-      assert.equal(String(wsPat.getCell(6, 7).value), 'Usuario');
-      assert.ok(String(wsPat.getCell(6, 10).value).includes('Santiago ➔ Usuario'));
+      assert.equal(String(wsPat.getCell(5, 7).value), 'ARQUERO');
+      assert.equal(String(wsPat.getCell(6, 7).value), 'USUARIO');
+      assert.ok(String(wsPat.getCell(6, 10).value).includes('SANTIAGO ➔ USUARIO'));
 
       const wsEsp = reloaded.getWorksheet('Servicios Especiales');
       assert.ok(wsEsp, `[${label}] Falta hoja Servicios Especiales`);
-      assert.equal(String(wsEsp.getCell(5, 6).value), 'Santiago');
-      assert.equal(String(wsEsp.getCell(5, 8).value), 'Arquero');
-      assert.equal(String(wsEsp.getCell(5, 9).value), 'Usuario');
+      assert.equal(String(wsEsp.getCell(5, 6).value), 'SANTIAGO');
+      assert.equal(String(wsEsp.getCell(5, 8).value), 'ARQUERO');
+      assert.equal(String(wsEsp.getCell(5, 9).value), 'USUARIO');
 
       const wsRes = reloaded.getWorksheet('Resumen Semestral');
       assert.ok(wsRes, `[${label}] Falta hoja Resumen Semestral`);
       const nombresRes = collectSheetColumnStrings(wsRes, 3, 5).slice(0, 5);
-      assert.deepEqual(nombresRes, ['Santiago', 'Ana', 'Arquero', 'Usuario', 'Al']);
+      assert.deepEqual(nombresRes, ['SANTIAGO', 'ANA', 'ARQUERO', 'USUARIO', 'AL']);
     }
   });
 
-  await runTest('P1-04: Excel U.G. — usuario ordinario (Rol 1) ve TODOS los alias aprobados íntegros (2026-12)', async () => {
+  await runTest('P1-04: Excel U.G. — usuario ordinario (Rol 1) ve etiquetas parcialmente ocultas', async () => {
     const wb = await generarWorkbookCuadranteExcel(
       cuadranteUG,
       serviciosUG,
@@ -492,23 +492,23 @@ async function main() {
 
     const wsSep = reloaded.getWorksheet('Septiembre')!;
     const nombresSep = collectSheetColumnStrings(wsSep, 3, 6).slice(0, 5);
-    assert.deepEqual(nombresSep, ['Santiago', 'Ana', 'Arquero', 'Usuario', 'Al']);
+    assert.deepEqual(nombresSep, ['San*****', 'An*', 'Arq****', 'Usu****', 'A*']);
 
     const wsPat = reloaded.getWorksheet('Patrullas U.G.')!;
-    assert.equal(String(wsPat.getCell(5, 7).value), 'Arquero');
-    assert.equal(String(wsPat.getCell(6, 7).value), 'Usuario');
-    assert.ok(String(wsPat.getCell(6, 10).value).includes('Santiago ➔ Usuario'));
+    assert.equal(String(wsPat.getCell(5, 7).value), 'Arq****');
+    assert.equal(String(wsPat.getCell(6, 7).value), 'Usu****');
+    assert.ok(String(wsPat.getCell(6, 10).value).includes('San***** ➔ Usu****'));
 
     const wsEsp = reloaded.getWorksheet('Servicios Especiales')!;
-    assert.equal(String(wsEsp.getCell(5, 6).value), 'Santiago');
-    assert.equal(String(wsEsp.getCell(5, 7).value), 'Ana');
-    assert.equal(String(wsEsp.getCell(5, 8).value), 'Arquero');
-    assert.equal(String(wsEsp.getCell(5, 9).value), 'Usuario');
-    assert.equal(String(wsEsp.getCell(5, 11).value), 'Al');
+    assert.equal(String(wsEsp.getCell(5, 6).value), 'San*****');
+    assert.equal(String(wsEsp.getCell(5, 7).value), 'An*');
+    assert.equal(String(wsEsp.getCell(5, 8).value), 'Arq****');
+    assert.equal(String(wsEsp.getCell(5, 9).value), 'Usu****');
+    assert.equal(String(wsEsp.getCell(5, 11).value), 'A*');
 
     const wsRes = reloaded.getWorksheet('Resumen Semestral')!;
     const nombresRes = collectSheetColumnStrings(wsRes, 3, 5).slice(0, 5);
-    assert.deepEqual(nombresRes, ['Santiago', 'Ana', 'Arquero', 'Usuario', 'Al']);
+    assert.deepEqual(nombresRes, ['San*****', 'An*', 'Arq****', 'Usu****', 'A*']);
 
     // Garantía antifuga: ningún nombre histórico en mayúsculas del fixture aparece en el .xlsx
     const allCells = collectAllCellStrings(reloaded);
@@ -516,7 +516,7 @@ async function main() {
       'El .xlsx para Rol 1 filtró el nombre histórico del fixture');
   });
 
-  await runTest('P1-05: Excel U.G. — usuario ordinario (Rol 2) ve TODOS los alias aprobados íntegros, GU=US', async () => {
+  await runTest('P1-05: Excel U.G. — usuario ordinario (Rol 2) ve etiquetas parcialmente ocultas', async () => {
     const wb = await generarWorkbookCuadranteExcel(
       cuadranteUG,
       serviciosUG,
@@ -528,12 +528,12 @@ async function main() {
 
     const wsSep = reloaded.getWorksheet('Septiembre')!;
     const nombresSep = collectSheetColumnStrings(wsSep, 3, 6).slice(0, 5);
-    assert.deepEqual(nombresSep, ['Santiago', 'Ana', 'Arquero', 'Usuario', 'Al']);
+    assert.deepEqual(nombresSep, ['San*****', 'An*', 'Arq****', 'Usu****', 'A*']);
 
     const wsPat = reloaded.getWorksheet('Patrullas U.G.')!;
-    assert.equal(String(wsPat.getCell(5, 7).value), 'Arquero');
-    assert.equal(String(wsPat.getCell(6, 7).value), 'Usuario');
-    assert.ok(String(wsPat.getCell(6, 10).value).includes('Santiago ➔ Usuario'));
+    assert.equal(String(wsPat.getCell(5, 7).value), 'Arq****');
+    assert.equal(String(wsPat.getCell(6, 7).value), 'Usu****');
+    assert.ok(String(wsPat.getCell(6, 10).value).includes('San***** ➔ Usu****'));
 
     const allCells = collectAllCellStrings(reloaded);
     assert.equal(allCells.some((v) => v === 'SANTIAGO' || v === 'ARQUERO' || v === 'USUARIO'), false,
@@ -546,7 +546,7 @@ async function main() {
       serviciosUS,
       personasUS,
       '2026-09',
-      { isAdmin: true }
+      { isAdmin: true, isAdminScheduleExport: true }
     );
     const wbRol2 = generarWorkbookCuadranteUS(
       cuadranteUS,
@@ -564,11 +564,11 @@ async function main() {
 
     assert.deepEqual(
       [6, 7, 8, 9].map((r) => String(wsAdmin.getCell(r, 2).value)),
-      ['Santiago', 'Arquero', 'Usuario', 'Ana']
+      ['NOMBRE INTERNO 1', 'NOMBRE INTERNO 2', 'NOMBRE INTERNO 3', 'NOMBRE INTERNO 4']
     );
     assert.deepEqual(
       [6, 7, 8, 9].map((r) => String(wsRol2.getCell(r, 2).value)),
-      ['Santiago', 'Arquero', 'Usuario', 'Ana']
+      ['San*****', 'Arq****', 'Usu****', 'An*']
     );
 
     // Verificar que los códigos operativos (D, N, I) y horas computables son 100% idénticos
@@ -591,7 +591,36 @@ async function main() {
     assert.equal(allRol2Cells.some((v) => v.includes('NOMBRE INTERNO')), false);
   });
 
-  await runTest('P1-07: Excel de Diligencia de Cambio (Hoja 2 Cuadrante del Mes) respeta privacidad para Rol 1/2 y completo para Admin', async () => {
+  await runTest('P1-06B: salida ADMIN explícita, vistas previas y notas libres en libros serializados', async () => {
+    const persona = { ...personasUG[0], nombre: 'NOMBRE COMPLETO SINTETICO', alias: 'NOMBRE COMPLETO SINTETICO' };
+    const patrulla = { ...patrullasUG[0], personaId: persona.id, personaNombre: persona.nombre,
+      observaciones: `Detalle sensible ${persona.nombre}` };
+    const antes = JSON.stringify({ persona, patrulla });
+    for (const options of [undefined, { isAdmin: false }, { isAdmin: false, isAdminScheduleExport: true }, { isAdmin: true }]) {
+      const wb = await generarWorkbookCuadranteExcel(cuadranteUG, serviciosUG, [persona], [patrulla], options);
+      const reloaded = await roundTripWorkbook(wb);
+      const text = collectAllCellStrings(reloaded).join('|');
+      assert.ok(!text.includes(persona.nombre), 'Vista previa o descarga ordinaria contiene nombre completo');
+      assert.ok(!text.includes('Detalle sensible'), 'Texto libre de patrulla no debe llegar a salida no privilegiada');
+      assert.ok(text.includes('NOM**********************'), 'La salida debe incluir una etiqueta parcial');
+    }
+    const admin = await roundTripWorkbook(await generarWorkbookCuadranteExcel(
+      cuadranteUG, serviciosUG, [persona], [patrulla], { isAdmin: true, isAdminScheduleExport: true }
+    ));
+    assert.ok(collectAllCellStrings(admin).some((v) => v.includes(persona.nombre)), 'La descarga ADMIN debe contener el nombre real');
+    const us = { ...personasUS[0], nombre: persona.nombre, alias: persona.nombre };
+    for (const options of [undefined, { isAdmin: false, isAdminScheduleExport: true }, { isAdmin: true }]) {
+      const wb = await roundTripWorkbook(generarWorkbookCuadranteUS(cuadranteUS, serviciosUS, [us], '2026-09', options));
+      assert.ok(!collectAllCellStrings(wb).some((v) => v.includes(persona.nombre)), 'U.S. no debe revelar el nombre fuera de la descarga ADMIN');
+    }
+    const adminUS = await roundTripWorkbook(generarWorkbookCuadranteUS(
+      cuadranteUS, serviciosUS, [us], '2026-09', { isAdmin: true, isAdminScheduleExport: true }
+    ));
+    assert.ok(collectAllCellStrings(adminUS).some((v) => v.includes(persona.nombre)), 'La descarga U.S. ADMIN debe contener el nombre real');
+    assert.equal(JSON.stringify({ persona, patrulla }), antes, 'La generación no debe modificar las identidades ni patrullas');
+  });
+
+  await runTest('P1-07: copias de diligencias ocultan nombres para todos los roles', async () => {
     const resAdmin = await generarDocumentoCambioExcelData(documentoCambioUG, {
       cuadranteProp: cuadranteUG,
       serviciosProp: serviciosUG,
@@ -606,7 +635,7 @@ async function main() {
     const wsCuadAdmin = wbAdmin.getWorksheet('Septiembre 2026')!;
     assert.deepEqual(
       collectSheetColumnStrings(wsCuadAdmin, 3, 6).slice(0, 5),
-      ['Santiago', 'Ana', 'Arquero', 'Usuario', 'Al']
+      ['San*****', 'An*', 'Arq****', 'Usu****', 'A*']
     );
 
     const resRol2 = await generarDocumentoCambioExcelData(documentoCambioUG, {
@@ -623,8 +652,37 @@ async function main() {
     const wsCuadRol2 = wbRol2.getWorksheet('Septiembre 2026')!;
     assert.deepEqual(
       collectSheetColumnStrings(wsCuadRol2, 3, 6).slice(0, 5),
-      ['Santiago', 'Ana', 'Arquero', 'Usuario', 'Al']
+      ['San*****', 'An*', 'Arq****', 'Usu****', 'A*']
     );
+  });
+
+  await runTest('P1-07B: diligencias UG y US no revelan nombres en celdas ni notas, sin modificar originales', async () => {
+    for (const isUS of [false, true]) {
+      const persona = { ...(isUS ? personasUS[0] : personasUG[0]), nombre: 'IDENTIDAD COMPLETA SINTETICA', alias: 'ALIAS COMPLETO SINTETICO' };
+      const documento = { ...documentoCambioUG, cuadranteId: isUS ? cuadranteUS.id : cuadranteUG.id,
+        motivo: `Motivo ${persona.nombre}`, detalles: `Detalle ${persona.alias}`,
+        personaA: { ...documentoCambioUG.personaA, id: persona.id, nombre: persona.nombre, firma: persona.nombre },
+        autorizacionAdmin: { ...documentoCambioUG.autorizacionAdmin, adminNombre: 'ADMINISTRADOR SINTETICO COMPLETO', firma: persona.nombre } };
+      const input = JSON.stringify({ persona, documento });
+      for (const privacyOptions of [undefined, { isAdmin: false }, { isAdmin: true }, { isAdmin: true, isAdminScheduleExport: true }]) {
+        const result = await generarDocumentoCambioExcelData(documento, { cuadranteProp: isUS ? cuadranteUS : cuadranteUG,
+          serviciosProp: (isUS ? serviciosUS : serviciosUG) as any, personasProp: [persona], privacyOptions });
+        assert.equal(result.success, true, result.message);
+        const workbook = new ExcelJS.Workbook();
+        await workbook.xlsx.load(result.buffer as any);
+        const text = collectAllCellStrings(workbook).join('|');
+        const notes: string[] = [];
+        workbook.worksheets.forEach(ws => ws.eachRow(row => row.eachCell(cell => { if (cell.note) notes.push(JSON.stringify(cell.note)); })));
+        for (const secret of [persona.nombre, persona.alias, 'ADMINISTRADOR SINTETICO COMPLETO']) {
+          assert.ok(!text.includes(secret), `Nombre completo en celdas: ${secret}`);
+          assert.ok(!notes.join('|').includes(secret), `Nombre completo en notas: ${secret}`);
+        }
+        assert.ok(text.includes('DATOS PARCIALMENTE OCULTOS'));
+        assert.ok(text.includes('Copia informativa con datos parcialmente ocultos'));
+        assert.ok(!text.includes('validez reglamentaria'), 'La copia redactada no debe afirmar validez jurídica');
+      }
+      assert.equal(JSON.stringify({ persona, documento }), input);
+    }
   });
 
   await runTest('P1-08: Integración en Impresión/PDF A4 y vistas de descarga (U.G. y U.S.) + integridad de archivos congelados', () => {
@@ -844,12 +902,12 @@ async function main() {
     assert.equal(cellsOrd.some((v) => v.includes('MARTINEZ GARCIA')), false,
       'Ordinary export leaked raw surname fixture (xp-1)');
     assert.equal(cellsOrd.some((v) => v.includes('GARCIA, JOSE')), false);
-    assert.equal(cellsOrd.some((v) => v.includes('MarLibre')), true,
-      'Ordinary export must show the approved alias of xp-2');
+    assert.equal(cellsOrd.some((v) => v.includes('MarLibre')), false,
+      'La exportación ordinaria no debe revelar la etiqueta completa');
 
     const wbAdm = await generarWorkbookCuadranteExcel(
       cuadranteFixture, serviciosFixture, noAliasFixture, [],
-      { isAdmin: true }
+      { isAdmin: true, isAdminScheduleExport: true }
     );
     const relAdm = await roundTripWorkbook(wbAdm);
     const cellsAdm = collectAllCellStrings(relAdm);
@@ -874,10 +932,10 @@ async function main() {
     const cellsUSOrd = collectAllCellStrings(relUSOrd);
     assert.equal(cellsUSOrd.some((v) => v.includes('MARTINEZ GARCIA')), false,
       'US ordinary export leaked raw surname fixture');
-    assert.equal(cellsUSOrd.some((v) => v.includes('MarLibre')), true);
+    assert.equal(cellsUSOrd.some((v) => v.includes('MarLibre')), false);
 
     const wbUSAdm = generarWorkbookCuadranteUS(cuadranteUSFixture, serviciosUSFixture, usFixture, '2026-09',
-      { isAdmin: true });
+      { isAdmin: true, isAdminScheduleExport: true });
     const relUSAdm = await roundTripWorkbook(wbUSAdm);
     const cellsUSAdm = collectAllCellStrings(relUSAdm);
     assert.equal(cellsUSAdm.some((v) => v.includes('MARTINEZ GARCIA')), true);

@@ -1,3 +1,4 @@
+import { maskPersonalLabel, personalLabelOnScreen, resolveReplacementName } from '../../utils/personalDisplayPrivacy';
 import React, { useState, useEffect } from 'react';
 import { Modal } from '../common/Modal';
 import { Persona, Cuenta, RolUsuario, Grupo, Empleo } from '../../types';
@@ -40,6 +41,7 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
   onSave,
 }) => {
   const [nombre, setNombre] = useState('');
+  const [reemplazarNombre, setReemplazarNombre] = useState(false);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [autoGenerateTempPassword, setAutoGenerateTempPassword] = useState(true);
@@ -59,7 +61,8 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
 
   useEffect(() => {
     if (cuentaToEdit) {
-      setNombre(cuentaToEdit.nombre || '');
+      // Campo de reemplazo vacío: el nombre original se conserva sin mostrarlo.
+      setNombre('');
       setUsername(cuentaToEdit.username || '');
       setPassword('');
       setAutoGenerateTempPassword(true);
@@ -82,6 +85,7 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
       setEmpleo('ROL 2');
       setActivo(true);
     }
+    setReemplazarNombre(false);
     setError(null);
   }, [cuentaToEdit, isOpen, personas]);
 
@@ -109,7 +113,12 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!nombre.trim()) {
+    const nombreFinal = resolveReplacementName(cuentaToEdit?.nombre, cuentaToEdit && !reemplazarNombre ? '' : nombre);
+    if (cuentaToEdit && reemplazarNombre && !nombre.trim()) {
+      setError('Introduce el nuevo nombre o desactiva su reemplazo.');
+      return;
+    }
+    if (!nombreFinal.trim()) {
       setError('Por favor completa el nombre visible de la cuenta.');
       return;
     }
@@ -123,7 +132,7 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
     if (!isEditing && !autoGenerateTempPassword) {
       const policy = validateStrongPassword(password, {
         username: finalUsername,
-        nombre: nombre.trim(),
+        nombre: nombreFinal,
       });
       if (!policy.valid) {
         setError(`Contraseña insuficiente: ${policy.errors.join(' ')}`);
@@ -135,7 +144,7 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
     setError(null);
     try {
       await onSave({
-        nombre: nombre.trim(),
+        nombre: nombreFinal,
         email: finalUsername
           ? buildCanonicalTechnicalEmail(finalUsername)
           : (cuentaToEdit?.email || '').trim().toLowerCase(),
@@ -164,7 +173,7 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
       title={isEditing ? 'Modificar Cuenta de Acceso' : 'Crear Nueva Cuenta de Acceso (Zero-IAM)'}
       subtitle={
         isEditing
-          ? `Editando metadatos de ${cuentaToEdit?.nombre || 'la cuenta'} (sin alterar el UID histórico)`
+          ? `Editando metadatos de ${maskPersonalLabel(cuentaToEdit?.nombre) || 'la cuenta'} (sin alterar el UID histórico)`
           : 'Crea automáticamente la identidad en Firebase Auth, el vínculo /auth_links y exige cambio de contraseña en el primer acceso.'
       }
     >
@@ -193,7 +202,7 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
             <option value="">-- Sin vinculación / Nueva ficha operativa --</option>
             {personas.map((p) => (
               <option key={p.id} value={p.id}>
-                {getApellidoUG(p)} ({getRolUG(p.empleo)} · {p.grupo === 'US_SEGURIDAD' ? 'U.S.' : 'U.G.'})
+                {personalLabelOnScreen(p)} ({getRolUG(p.empleo)} · {p.grupo === 'US_SEGURIDAD' ? 'U.S.' : 'U.G.'})
               </option>
             ))}
           </select>
@@ -204,15 +213,24 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
           <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
             Nombre / Apellido Visible <span className="text-rose-500">*</span>
           </label>
+          {isEditing && (
+            <label className="mb-2 flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+              <input type="checkbox" checked={reemplazarNombre} onChange={(e) => { setReemplazarNombre(e.target.checked); setNombre(''); }} />
+              Reemplazar el nombre guardado
+            </label>
+          )}
+          {(!isEditing || reemplazarNombre) && (
           <input
             id="input-cuenta-nombre"
-            type="text"
+            type="password"
+            autoComplete="off"
             required
-            placeholder="Ej: GARCÍA o Administrador 2"
+            placeholder="Introduce el nombre"
             value={nombre}
             onChange={(e) => setNombre(e.target.value)}
             className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-400 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-800 dark:text-white"
           />
+          )}
         </div>
 
         {/* Unidad y Empleo si es alta nueva sin persona seleccionada */}

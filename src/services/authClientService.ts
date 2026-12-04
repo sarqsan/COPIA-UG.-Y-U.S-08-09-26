@@ -8,6 +8,7 @@
  */
 
 import type { Cuenta, DocumentoCambioFirmado, Grupo, Persona } from '../types';
+import { requiresInitialCredentialChange } from '../utils/initialCredentialPolicy';
 import {
   CANONICAL_TECHNICAL_AUTH_DOMAIN,
   buildLoginTechnicalIdentifierCandidates,
@@ -438,9 +439,10 @@ async function exchangeFirebaseIdTokenForSession(params: {
   return {
     success: true,
     authMode: data.authMode || 'firebase-id-token',
-    passwordChangeRequired: Boolean(
-      data.passwordChangeRequired || data.cuenta?.requiereCambioCredenciales
-    ),
+    passwordChangeRequired: requiresInitialCredentialChange({
+      rol: data.cuenta?.rol,
+      requiereCambioCredenciales: Boolean(data.passwordChangeRequired || data.cuenta?.requiereCambioCredenciales),
+    }),
     sessionToken: effectiveToken,
     firebaseIdToken: data.firebaseIdToken ?? params.firebaseIdToken,
     firebaseRefreshToken: null,

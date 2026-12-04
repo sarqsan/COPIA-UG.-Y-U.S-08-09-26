@@ -11,6 +11,7 @@ import {
   type DataProtectionAcceptanceRecord,
 } from '../src/constants/proteccionDatosAviso.js';
 import { BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO } from '../src/constants/featureFlags.js';
+import { requiresInitialCredentialChange } from '../src/utils/initialCredentialPolicy.js';
 
 import {
   runWithZeroIamAuthContext,
@@ -377,7 +378,7 @@ export function createRequireAuthMiddleware(deps: AuthMiddlewareDeps = {}) {
           };
           req.rawAuthToken = token;
 
-          if (account.requiereCambioCredenciales && !isPathAllowedBeforePasswordChange(req, effectiveRol)) {
+          if (requiresInitialCredentialChange(account) && !isPathAllowedBeforePasswordChange(req, effectiveRol)) {
             recordSecurityAudit(
               req,
               {
@@ -546,7 +547,7 @@ export function createRequireAuthMiddleware(deps: AuthMiddlewareDeps = {}) {
           error: 'Tus credenciales fueron modificadas. Inicia sesión nuevamente.',
         });
       }
-      if (accountState?.requiereCambioCredenciales && !isPathAllowedBeforePasswordChange(req, payload.rol)) {
+      if (requiresInitialCredentialChange({ rol: payload.rol, requiereCambioCredenciales: accountState?.requiereCambioCredenciales }) && !isPathAllowedBeforePasswordChange(req, payload.rol)) {
         recordSecurityAudit(
           req,
           {

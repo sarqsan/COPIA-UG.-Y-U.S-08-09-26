@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, FC } from 'react';
 import { Persona } from '../../types';
 import { getApprovedAliasUS } from '../../utils/aliasHelper';
+import { maskPersonalLabel } from '../../utils/personalDisplayPrivacy';
 import {
   solicitarAusenciaUS,
   getSolicitudesAusenciaUS,
@@ -236,7 +237,7 @@ export const SolicitarAusenciaUSModal: FC<SolicitarAusenciaUSModalProps> = ({
                 Solicitud de Permiso / Vacaciones / A.P. (U.S.)
               </h2>
               <p className="text-xs text-slate-500 font-mono">
-                {getApprovedAliasUS(persona)} ({persona.empleo}) • Cómputo: {HORAS_POR_DIA_AUSENCIA_O_PRESENTE}h/día
+                {maskPersonalLabel(getApprovedAliasUS(persona))} ({persona.empleo}) • Cómputo: {HORAS_POR_DIA_AUSENCIA_O_PRESENTE}h/día
               </p>
             </div>
           </div>
@@ -533,7 +534,7 @@ export const SolicitarAusenciaUSModal: FC<SolicitarAusenciaUSModalProps> = ({
                     }`}
                     title={
                       f.personasNombres.length > 0
-                        ? `Solicitado por: ${f.personasNombres.join(', ')}`
+                        ? `Solicitado por: ${f.personasNombres.map(maskPersonalLabel).join(', ')}`
                         : 'Cupo completo disponible'
                     }
                   >
@@ -552,7 +553,7 @@ export const SolicitarAusenciaUSModal: FC<SolicitarAusenciaUSModalProps> = ({
                     {diasConCupoLleno.map((d) => (
                       <li key={d.fecha}>
                         <strong>{d.fecha}</strong>: {d.cupoOcupado}/{d.cupoMaximo} cupos ocupados
-                        {d.personasNombres.length > 0 && ` (${d.personasNombres.join(', ')})`}
+                        {d.personasNombres.length > 0 && ` (${d.personasNombres.map(maskPersonalLabel).join(', ')})`}
                       </li>
                     ))}
                   </ul>

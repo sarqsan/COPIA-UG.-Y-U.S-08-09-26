@@ -1,3 +1,4 @@
+import { maskPersonalLabel } from '../../utils/personalDisplayPrivacy';
 import React, { useState } from 'react';
 import {
   X,
@@ -192,7 +193,7 @@ export const IncorporarUsuarioUGModal: React.FC<IncorporarUsuarioUGModalProps> =
                   <option value="">-- Seleccione un usuario ROL 2 --</option>
                   {candidatosRol2.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {getCuadranteDisplayAlias(p, 'GUARDIA', { isAdmin: true })} ({p.empleo})
+                      {maskPersonalLabel(getCuadranteDisplayAlias(p, 'GUARDIA', { isAdmin: true }))} ({p.empleo})
                     </option>
                   ))}
                 </select>

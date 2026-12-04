@@ -40,6 +40,8 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { getCuadranteDisplayAlias } from '../../utils/cuadranteDisplayHelper';
+import { maskPersonalLabel } from '../../utils/personalDisplayPrivacy';
+import { getMaintenanceUSBulkResetBlock } from '../../constants/maintenance';
 
 interface AdminAusenciasUSModalProps {
   personasUS: Persona[];
@@ -84,6 +86,7 @@ export const AdminAusenciasUSModal: FC<AdminAusenciasUSModalProps> = ({
   const [editFechaInicio, setEditFechaInicio] = useState('');
   const [editFechaFin, setEditFechaFin] = useState('');
   const [editMotivo, setEditMotivo] = useState('');
+  const [reemplazarMotivo, setReemplazarMotivo] = useState(false);
   const [advertenciaSaldoEdicion, setAdvertenciaSaldoEdicion] = useState<string | null>(null);
 
   const personasUSOrdenadas = useMemo(() => {
@@ -167,7 +170,8 @@ export const AdminAusenciasUSModal: FC<AdminAusenciasUSModalProps> = ({
     setEditTipo(s.tipoAusencia);
     setEditFechaInicio(s.fechaInicio);
     setEditFechaFin(s.fechaFin);
-    setEditMotivo(s.motivo || '');
+    setEditMotivo('');
+    setReemplazarMotivo(false);
   };
 
   const handleGuardarEdicion = async (e: React.FormEvent) => {
@@ -185,7 +189,9 @@ export const AdminAusenciasUSModal: FC<AdminAusenciasUSModalProps> = ({
       fechaInicio: editFechaInicio,
       fechaFin: editFechaFin,
       tipoAusencia: editTipo,
-      motivo: editMotivo,
+      // Sin reemplazo, el servicio conserva el último motivo leído; no reescribir
+      // el valor posiblemente obsoleto de la pantalla.
+      motivo: reemplazarMotivo ? editMotivo : undefined,
     });
 
     if (!res.success) {
@@ -201,7 +207,7 @@ export const AdminAusenciasUSModal: FC<AdminAusenciasUSModalProps> = ({
   const handleEliminarSolicitud = async (s: SolicitudAusenciaUS) => {
     const estadoTxt = s.estado === 'APROBADA' ? 'concedido' : 'solicitado';
     const confirmacion = window.confirm(
-      `¿Deseas retirar y anular este permiso ${estadoTxt} de ${s.personaNombre}?\n\nPeriodo: ${s.fechaInicio} al ${s.fechaFin} (${s.tipoAusencia})\n\nEsta acción reintegrará los días computables a la situación del usuario y retirará la ausencia de los cuadrantes correspondientes sin alterar asignaciones no correspondientes.`
+      `¿Deseas retirar y anular este permiso ${estadoTxt} de ${maskPersonalLabel(s.personaNombre) || 'Usuario'}?\n\nPeriodo: ${s.fechaInicio} al ${s.fechaFin} (${s.tipoAusencia})\n\nEsta acción reintegrará los días computables a la situación del usuario y retirará la ausencia de los cuadrantes correspondientes sin alterar asignaciones no correspondientes.`
     );
     if (!confirmacion) return;
 
@@ -300,6 +306,11 @@ export const AdminAusenciasUSModal: FC<AdminAusenciasUSModalProps> = ({
   };
 
   const handleLimpiarTodasLasSolicitudes = async () => {
+    const maintenanceBlock = getMaintenanceUSBulkResetBlock();
+    if (maintenanceBlock) {
+      alert(maintenanceBlock);
+      return;
+    }
     const input = window.prompt(
       'ADVERTENCIA CRÍTICA: Esta acción eliminará permanentemente todas las solicitudes de permisos de la U.S.\n\nPara confirmar el reseteo de pruebas, escribe exactamente: ELIMINAR'
     );
@@ -363,7 +374,7 @@ export const AdminAusenciasUSModal: FC<AdminAusenciasUSModalProps> = ({
     if (activeTab === 'PENDIENTES' && s.estado !== 'PENDIENTE_ADMIN') return false;
     if (searchTerm) {
       const t = searchTerm.toLowerCase();
-      return s.personaNombre.toLowerCase().includes(t) || s.tipoAusencia.toLowerCase().includes(t);
+      return maskPersonalLabel(s.personaNombre).toLowerCase().includes(t) || s.tipoAusencia.toLowerCase().includes(t);
     }
     return true;
   });
@@ -483,7 +494,7 @@ export const AdminAusenciasUSModal: FC<AdminAusenciasUSModalProps> = ({
                       <div className="flex items-center justify-between gap-2">
                         <div className="min-w-0">
                           <div className="font-extrabold text-sm text-slate-900 dark:text-white truncate">
-                            {getCuadranteDisplayAlias(p, 'US', { isAdmin: true })}
+                            {maskPersonalLabel(getCuadranteDisplayAlias(p, 'US', { isAdmin: true }))}
                           </div>
                           <div className="text-[10px] text-slate-500 font-mono">
                             {p.empleo}
@@ -571,7 +582,7 @@ export const AdminAusenciasUSModal: FC<AdminAusenciasUSModalProps> = ({
                       return (
                         <tr key={p.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40 transition">
                           <td className="px-4 py-3">
-                            <div className="font-bold text-slate-900 dark:text-white">{getCuadranteDisplayAlias(p, 'US', { isAdmin: true })}</div>
+                            <div className="font-bold text-slate-900 dark:text-white">{maskPersonalLabel(getCuadranteDisplayAlias(p, 'US', { isAdmin: true }))}</div>
                             <div className="text-[10px] text-slate-400 font-mono">{p.empleo}</div>
                           </td>
 
@@ -662,7 +673,7 @@ export const AdminAusenciasUSModal: FC<AdminAusenciasUSModalProps> = ({
                     <option value="">Seleccionar persona...</option>
                     {personasUSOrdenadas.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {getCuadranteDisplayAlias(p, 'US', { isAdmin: true })} ({p.empleo})
+                        {maskPersonalLabel(getCuadranteDisplayAlias(p, 'US', { isAdmin: true }))} ({p.empleo})
                       </option>
                     ))}
                   </select>
@@ -809,7 +820,7 @@ export const AdminAusenciasUSModal: FC<AdminAusenciasUSModalProps> = ({
                     <span>{recuperando ? 'Recuperando...' : 'Recuperar Permisos de Cuadrantes'}</span>
                   </button>
 
-                  {solicitudes.length > 0 && (
+                  {solicitudes.length > 0 && !getMaintenanceUSBulkResetBlock() && (
                     <button
                       onClick={handleLimpiarTodasLasSolicitudes}
                       disabled={actionLoading || recuperando}
@@ -837,7 +848,7 @@ export const AdminAusenciasUSModal: FC<AdminAusenciasUSModalProps> = ({
                       <div className="space-y-1">
                         <div className="flex items-center gap-2">
                           <span className="font-bold text-xs text-slate-900 dark:text-white">
-                            {s.personaNombre}
+                            {maskPersonalLabel(s.personaNombre) || 'Usuario'}
                           </span>
                           <span
                             className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
@@ -889,7 +900,7 @@ export const AdminAusenciasUSModal: FC<AdminAusenciasUSModalProps> = ({
 
                         {s.motivo && (
                           <div className="text-[11px] text-slate-600 dark:text-slate-400 italic">
-                            "{s.motivo}"
+                            Motivo registrado; oculto en pantalla
                           </div>
                         )}
                       </div>
@@ -962,7 +973,7 @@ export const AdminAusenciasUSModal: FC<AdminAusenciasUSModalProps> = ({
                       Modificar Permiso Concedido
                     </h3>
                     <p className="text-xs text-slate-500 font-mono truncate">
-                      {solicitudEditando.personaNombre} • Estado: {solicitudEditando.estado}
+                      {maskPersonalLabel(solicitudEditando.personaNombre) || 'Usuario'} • Estado: {solicitudEditando.estado}
                     </p>
                   </div>
                 </div>
@@ -1088,13 +1099,19 @@ export const AdminAusenciasUSModal: FC<AdminAusenciasUSModalProps> = ({
                   <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
                     Motivo / Observaciones
                   </label>
-                  <input
-                    type="text"
-                    value={editMotivo}
-                    onChange={(e) => setEditMotivo(e.target.value)}
-                    placeholder="Ej: Corrección de fechas..."
-                    className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
-                  />
+                  <label className="flex items-center gap-2 text-xs mb-2">
+                    <input type="checkbox" checked={reemplazarMotivo} onChange={(e) => setReemplazarMotivo(e.target.checked)} />
+                    Reemplazar el motivo guardado
+                  </label>
+                  {reemplazarMotivo && (
+                    <input
+                      type="text"
+                      value={editMotivo}
+                      onChange={(e) => setEditMotivo(e.target.value)}
+                      placeholder="Nuevo motivo; dejar vacío para borrarlo"
+                      className="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                    />
+                  )}
                 </div>
 
                 <div className="flex justify-end gap-2.5 pt-2">
@@ -1126,7 +1143,7 @@ export const AdminAusenciasUSModal: FC<AdminAusenciasUSModalProps> = ({
               <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
                 <div className="min-w-0">
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                    Modificar Saldo de Días: {personaEditandoBolsa ? getCuadranteDisplayAlias(personaEditandoBolsa, 'US', { isAdmin: true }) : ''}
+                    Modificar Saldo de Días: {personaEditandoBolsa ? maskPersonalLabel(getCuadranteDisplayAlias(personaEditandoBolsa, 'US', { isAdmin: true })) : ''}
                   </h3>
                   <p className="text-xs text-slate-500 font-mono truncate">
                     {personaEditandoBolsa.empleo} • Días asignados anuales

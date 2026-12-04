@@ -5,7 +5,8 @@ import { generarYDescargarDocumentoCambioExcel } from '../../services/documentoC
 import { enviarDocumentoCambioPorGmail } from '../../services/emailCambioEnvioService';
 import { comprobarEnvioPrevio } from '../../services/emailPersonalConfigService';
 import { useAuth } from '../../firebase/context';
-import { resolveApprovedAliasById } from '../../utils/aliasHelper';
+import { personalLabelOnScreen, maskPersonalLabel } from '../../utils/personalDisplayPrivacy';
+import { generarCopiaCambioTexto } from '../../utils/documentoCambioText';
 import { buildCuadranteExportPrivacyOptions } from '../../utils/cuadrantePrivacyMask';
 import {
   FileCheck,
@@ -23,7 +24,6 @@ import {
   Mail,
   CheckCircle,
 } from 'lucide-react';
-import { maskDisplayName } from '../../utils/nameMask';
 
 interface VerDocumentoCambioModalProps {
   isOpen: boolean;
@@ -110,30 +110,13 @@ export const VerDocumentoCambioModal: React.FC<VerDocumentoCambioModalProps> = (
 
   if (!isOpen) return null;
 
-  const isDocUS = Boolean(
-    doc &&
-      (doc.personaA.grupo === 'US_SEGURIDAD' ||
-        doc.personaB.grupo === 'US_SEGURIDAD' ||
-        (doc.personaA.grupo as string) === 'U.S.' ||
-        (doc.personaB.grupo as string) === 'U.S.')
-  );
-  const viewerId = authPersona?.id;
-  const viewerFullA = Boolean(authIsAdmin) || Boolean(viewerId && doc?.personaA.id === viewerId);
-  const viewerFullB = Boolean(authIsAdmin) || Boolean(viewerId && doc?.personaB.id === viewerId);
-  const nombreVisibleA = doc
-    ? isDocUS
-      ? resolveApprovedAliasById(sessionPersonas, doc.personaA.id, 'US', { isAdmin: viewerFullA })
-      : viewerFullA
-        ? doc.personaA.nombre
-        : maskDisplayName(doc.personaA.nombre)
-    : '';
-  const nombreVisibleB = doc
-    ? isDocUS
-      ? resolveApprovedAliasById(sessionPersonas, doc.personaB.id, 'US', { isAdmin: viewerFullB })
-      : viewerFullB
-        ? doc.personaB.nombre
-        : maskDisplayName(doc.personaB.nombre)
-    : '';
+  const visibleParty = (party: NonNullable<typeof doc>['personaA']): string => {
+    const persona = sessionPersonas.find((item) => item.id === party.id);
+    return persona ? personalLabelOnScreen(persona) : maskPersonalLabel(party.nombre) || 'Usuario';
+  };
+  const nombreVisibleA = doc ? visibleParty(doc.personaA) : '';
+  const nombreVisibleB = doc ? visibleParty(doc.personaB) : '';
+  const nombreVisibleAdmin = doc ? maskPersonalLabel(doc.autorizacionAdmin.adminNombre) || 'Administración' : '';
 
   const handleDescargarExcel = async () => {
     if (!doc) return;
@@ -158,39 +141,7 @@ export const VerDocumentoCambioModal: React.FC<VerDocumentoCambioModalProps> = (
 
   const handleDescargarTxt = () => {
     if (!doc) return;
-    const content = `================================================================================
-PORTAL DE PERSONAL • UNIDAD DE GESTIÓN (U.G.)
-DILIGENCIA DE AUTORIZACIÓN DE CAMBIO DE SERVICIO / IMAGINARIA
-================================================================================
-CÓDIGO CSV: ${doc.codigoVerificacion}
-FECHA EMISIÓN: ${new Date(doc.fechaEmision).toLocaleString('es-ES')}
-REF DOCUMENTO: ${doc.id}
-
-1. DATOS DEL SERVICIO Y PERSONAL INTERVINIENTE:
---------------------------------------------------------------------------------
-SOLICITANTE (Cede el servicio):
-- Alias: ${nombreVisibleA}
-- Rol: ${doc.personaA.empleo} | Grupo: ${doc.personaA.grupo}
-- Fecha cedida: ${doc.fechaServicioA}
-
-DESTINATARIO (Realiza el servicio):
-- Alias: ${nombreVisibleB}
-- Rol: ${doc.personaB.empleo} | Grupo: ${doc.personaB.grupo}
-- Devolución acordada: ${doc.fechaServicioB ? `${doc.fechaServicioB}` : 'Sin devolución fijada'}
-
-MOTIVO DECLARADO:
-${doc.motivo}
-
-2. REGISTRO DE FIRMAS ELECTRÓNICAS Y RESOLUCIÓN DE ADMINISTRACIÓN:
---------------------------------------------------------------------------------
-[x] FIRMA SOLICITANTE: ${nombreVisibleA} (Fecha: ${new Date(doc.personaA.fechaFirma).toLocaleString('es-ES')})
-[x] CONFORMIDAD COMPAÑERO: ${nombreVisibleB} (Fecha: ${new Date(doc.personaB.fechaFirma).toLocaleString('es-ES')})
-[x] AUTORIZACIÓN ADMINISTRACIÓN: ${doc.autorizacionAdmin.adminNombre} (Fecha: ${new Date(doc.autorizacionAdmin.fechaAutorizacion).toLocaleString('es-ES')})
-    ESTADO: AUTORIZADO Y RATIFICADO EN CUADRANTE
-
-================================================================================
-Documento firmado electrónicamente según el protocolo de la Unidad.
-================================================================================`;
+    const content = generarCopiaCambioTexto(doc, nombreVisibleA, nombreVisibleB, nombreVisibleAdmin);
 
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -357,7 +308,7 @@ Documento firmado electrónicamente según el protocolo de la Unidad.
                   <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-0.5">
                     Motivo declarado:
                   </span>
-                  <span className="font-medium text-slate-800">{doc.motivo}</span>
+                  <span className="font-medium text-slate-800">{doc.motivo ? 'Motivo registrado; oculto en pantalla' : 'Sin motivo registrado'}</span>
                 </div>
 
                 {/* Cuadro de Firmas Digitales */}
@@ -401,7 +352,7 @@ Documento firmado electrónicamente según el protocolo de la Unidad.
                       <Lock className="w-4 h-4 text-emerald-700 mx-auto" />
                       <span className="font-black text-emerald-950 block">Administración</span>
                       <span className="text-emerald-900 font-medium block truncate">
-                        {doc.autorizacionAdmin.adminNombre}
+                        {nombreVisibleAdmin}
                       </span>
                       <span className="text-[9px] font-mono text-emerald-800 block font-black">
                         AUTORIZADO Y RATIFICADO
