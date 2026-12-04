@@ -321,6 +321,60 @@ test.describe('E2E sintético (emulador) — incidencia acceso U.G./U.S.', () =>
     });
   }
 
+  for (const [unit, loginName] of [['GUARDIA', 'e2euguno'], ['US', 'e2euspe1']] as const) {
+    test(`contraoferta interactiva ${unit}: solo puestos propios y persistencia confirmada`, async ({ page }) => {
+      await withSyntheticChangeSchedule(unit, async (db) => {
+        const cid = `e2e-change-${unit.toLowerCase()}`;
+        const candidato = `e2e-change-candidate-${unit.toLowerCase()}`;
+        const propio = unit === 'US' ? 'e2e-p-us1' : 'e2e-p-gu1';
+        const grupo = unit === 'US' ? 'US_SEGURIDAD' : 'U.G.';
+        const fecha = (dias: number) => new Date(Date.now() + dias * 86400000).toISOString().slice(0, 10);
+        const id = `e2e-counter-${unit.toLowerCase()}`;
+        const service = db.collection('cuadrantes').doc(cid).collection('servicios').doc('e2e-change-solicitante');
+        const actorSlot = { personaIdReal: candidato, personaIdOriginal: candidato, empleoRequerido: 'ROL 1', estadoAsignacion: 'PROGRAMADO', tipoOrigen: 'GENERADO' };
+        try {
+          await service.set({ id: service.id, cuadranteId: cid, fecha: fecha(5), diaSemana: 1, esFinDeSemana: false,
+            ...(unit === 'US' ? { diurno: { titulares: [actorSlot] }, nocturno: { titulares: [] }, imaginaria: null }
+              : { titulares: { rol1: [actorSlot], rol2: [] }, imaginarias: {} }),
+            tieneModificacionesManuales: false, ultimaActualizacion: new Date().toISOString() });
+          await db.collection('solicitudes_cambio').doc(id).set({ id, cuadranteId: cid, tipoServicio: unit,
+            servicioId: service.id, fechaServicio: fecha(5), puesto: 'ROL 1', slotTipo: unit === 'US' ? 'diurno_1' : 'rol1_1',
+            tipoCambio: 'SERVICIO', modalidad: 'CAMBIO_INDIVIDUAL', solicitantePersonaId: candidato,
+            solicitanteNombre: 'Alias Sintético', solicitanteEmpleo: 'ROL 1', solicitanteGrupo: grupo,
+            destinatarioPersonaId: propio, destinatarioNombre: 'Usuario Sintético', destinatarioEmpleo: 'ROL 1', destinatarioGrupo: grupo,
+            firmaSolicitante: 'firma-sintetica', fechaSolicitud: new Date().toISOString(),
+            fechaExpiracion: new Date(Date.now() + 48 * 3600000).toISOString(), estado: 'PENDIENTE_COMPAÑERO' });
+          await login(page, loginName, TOKENS[loginName].password);
+          await page.getByRole('button', { name: /^Permutas/ }).click();
+          const responseButton = page.getByRole('button', { name: 'Responder / Contraofertar' });
+          await expect(responseButton).toBeVisible({ timeout: 30000 });
+          await responseButton.click();
+          await page.getByRole('button', { name: 'Contraoferta', exact: true }).click();
+          const selector = page.locator('select:has(option:text("-- Seleccionar servicio y puesto --"))');
+          await expect(selector).toBeVisible();
+          const opciones = await selector.locator('option').allTextContents();
+          expect(opciones).toHaveLength(2);
+          expect(opciones[1]).toContain(fecha(10));
+          expect(opciones[1]).not.toContain(fecha(5));
+          await selector.selectOption({ index: 1 });
+          await page.getByText(/Confirmo y firmo esta propuesta como/).click();
+          page.once('dialog', dialog => dialog.accept());
+          await page.getByRole('button', { name: 'Enviar Contraoferta' }).click();
+          const ref = db.collection('solicitudes_cambio').doc(id);
+          await expect.poll(async () => (await ref.get()).data()?.estado, { timeout: 30000 }).toBe('CONTRAOFERTA_COMPAÑERO');
+          const saved = (await ref.get()).data()!;
+          expect(saved.servicioDevolucionId).toBe('e2e-change-own');
+          expect(saved.servicioDevolucionCuadranteId).toBe(cid);
+          expect(saved.servicioDevolucionSlot).toBe(unit === 'US' ? 'diurno_1' : 'rol1_1');
+          const avisos = await db.collection('notificaciones').where('referenciaId', '==', id).get();
+          expect(avisos.docs.filter(d => d.data().destinatarioPersonaId === candidato)).toHaveLength(1);
+        } finally {
+          await service.delete();
+        }
+      });
+    });
+  }
+
   test('ADMIN inicia sesión, ve cuentas sintéticas de U.G. y U.S. (aisladas por pestaña) y nunca ficticias', async ({ page, request }) => {
     await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
 
