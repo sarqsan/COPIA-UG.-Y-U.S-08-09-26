@@ -143,13 +143,14 @@ ordinal y sigue seleccionando mediante el ID original; U.S. ya las distingue.
 Un ordinal por sí solo no aporta información adicional para reconocer a un
 compañero: si dos máscaras coinciden puede ser necesario revisar sus alias.
 
-Las pruebas locales usan cuentas/fichas sintéticas: API autenticada con almacén
-en memoria, sanitización cliente y renderizado de selectores U.G./U.S., sin
-nombres completos. Se añadió una prueba de la consulta Admin por lotes contra
-Firestore Emulator en CI. Estas pruebas no verifican las cuentas ni la interfaz
-real de producción y no acreditan todavía la retirada total de Zero-IAM. Siguen
-pendientes el recorrido interactivo completo de solicitud y la comprobación de
-los datos y permisos reales antes de declarar resuelto el problema.
+Las pruebas usan cuentas/fichas sintéticas: API autenticada con almacén en
+memoria, sanitización cliente, renderizado de selectores y consulta Admin por
+lotes contra Firestore Emulator. En navegador, con el emulador y Firebase Admin,
+se ha comprobado seleccionar un compañero y enviar una solicitud individual en
+U.G. y U.S., además de verificar el destinatario y los dos avisos persistidos.
+No se ha probado ahí la aceptación ni la resolución de la solicitud. Estas
+pruebas no verifican cuentas, permisos ni interfaz de producción y no acreditan
+la retirada total de Zero-IAM.
 
 ### Aislamiento del contexto legado (fase intermedia)
 
@@ -170,7 +171,10 @@ interfaz solo confirma después de que el lote se acepte. Si falla la escritura,
 se informa de que no se pudo confirmar y se pide comprobar el estado antes de
 reintentar: una pérdida de conexión puede dejar el resultado incierto. Las
 fases posteriores de respuesta y resolución no quedan cubiertas por esta
-mejora y siguen pendientes de revisar para evitar confirmaciones falsas.
+mejora. En particular, las respuestas del compañero, la aceptación de una
+contraoferta y la cancelación aún pueden modificar la caché y devolver éxito
+tras un error de Firestore; deben corregirse y probarse, incluidos conflictos
+concurrentes, antes de considerar el circuito completo seguro.
 
 El servidor y middleware ya no importan directamente el contexto ni invocan el
 verificador criptográfico del almacén antiguo: la compatibilidad de pruebas está
