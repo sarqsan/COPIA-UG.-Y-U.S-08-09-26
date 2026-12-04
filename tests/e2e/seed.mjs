@@ -84,6 +84,27 @@ export async function seedSyntheticData() {
     batch.set(db.collection('cuentas').doc(a.uid), accountDoc);
   }
 
+  if (process.env.E2E_MAINTENANCE === 'true') {
+    // Datos sintéticos actuales, únicamente en el emulador, para verificar que
+    // la interfaz ADMIN consulta cuadrantes y patrullas durante mantenimiento.
+    const fecha = ts.slice(0, 10);
+    batch.set(db.collection('cuadrantes').doc('e2e-maint-cuadrante'), {
+      id: 'e2e-maint-cuadrante', cicloId: 'E2E-2026-A',
+      nombre: 'ZZ E2E Cuadrante actualizado', tipoServicio: 'GUARDIA', grupo: 'U.G.',
+      fechaInicio: fecha, fechaFin: fecha, totalDias: 1, totalPersonas: 1,
+      totalRol1: 1, totalRol2: 0, estado: 'ACTIVO', metricasEquilibrio: {},
+      fechaCreacion: ts, creadoPorUid: 'e2e-uid-admin',
+    });
+    batch.set(db.collection('patrullas').doc('e2e-maint-patrulla'), {
+      id: 'e2e-maint-patrulla', numeroSecuencial: 12345, fecha,
+      hora: '17:00', tipoJornada: 'NOCHE', horasComputables: 0,
+      personaId: 'e2e-p-gu1', personaNombre: 'ZZ E2E Patrulla actual', personaEmpleo: 'ROL 1',
+      cuadranteId: 'e2e-maint-cuadrante', estado: 'PROGRAMADA',
+      origenAsignacion: 'MANUAL_ADMIN', creadoPorUid: 'e2e-uid-admin',
+      creadoPorNombre: 'ZZ E2E Admin', fechaCreacion: ts,
+    });
+  }
+
   await batch.commit();
   await deleteApp(app);
   return { personas: E2E_PERSONAS.length, cuentas: E2E_ACCOUNTS.length };

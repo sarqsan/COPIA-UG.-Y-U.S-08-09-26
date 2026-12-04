@@ -475,6 +475,10 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     await page.getByRole('button', { name: /Cuentas de Acceso/i }).click();
     await page.locator('#btn-switch-guardia').click();
     await expect(page.getByText('ZZ E2E Guardia Uno').first()).toBeVisible();
+    await page.getByRole('button', { name: /Cuadrante Maestro/i }).click();
+    await expect(page.getByText('ZZ E2E Cuadrante actualizado').first()).toBeVisible({ timeout: 30000 });
+    await page.getByRole('button', { name: /Patrullas U.G./i }).click();
+    await expect(page.getByText('ZZ E2E Patrulla actual').first()).toBeVisible({ timeout: 30000 });
     await expect(page.getByText(/Lectura obligatoria del Aviso de Privacidad/i)).toHaveCount(0);
   });
 
@@ -495,6 +499,16 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     }
     const after = await request.get(docUrl, { headers: headers(admin) });
     expect((await after.json()).fields.nombre.stringValue).toBe('ZZ E2E Guardia Uno');
+    for (const path of ['cuadrantes/e2e-maint-cuadrante', 'patrullas/e2e-maint-patrulla']) {
+      const beforeOperational = await request.get(`${EMULATOR_REST}/${path}`, { headers: headers(admin) });
+      expect(beforeOperational.status()).toBe(200);
+      const mutation = await request.patch(`${EMULATOR_REST}/${path}?updateMask.fieldPaths=estado`, {
+        headers: headers(admin), data: { fields: { estado: { stringValue: 'NO PERMITIDO' } } },
+      });
+      expect(mutation.status()).toBe(403);
+      const afterOperational = await request.get(`${EMULATOR_REST}/${path}`, { headers: headers(admin) });
+      expect(await afterOperational.json()).toEqual(await beforeOperational.json());
+    }
     const apiWrite = await request.post('/api/admin/indices/sincronizar', { headers: headers(admin), data: {} });
     expect(apiWrite.status()).toBe(503);
     expect((await apiWrite.json()).code).toBe('MAINTENANCE_READ_ONLY');
