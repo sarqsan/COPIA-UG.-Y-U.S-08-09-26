@@ -129,6 +129,9 @@ async function main() {
     const layout = readRepoFile('src/components/layout/AdminLayout.tsx');
     assert.ok(layout.includes('Reintentar sincronización'));
     assert.ok(layout.includes('Mantenimiento de datos incompleto'));
+    assert.ok(layout.includes('!MAINTENANCE_MODE && !loading && maintenanceIssues.length > 0'));
+    assert.ok(layout.includes("!MAINTENANCE_MODE && currentCuenta?.rol === 'ADMIN'"));
+    assert.ok(readRepoFile('src/services/authClientService.ts').includes("code: 'MAINTENANCE_SYNC_DISABLED'"));
     assert.ok(!layout.includes('sincronizarIndicesZeroIamAdmin().catch(() => {\n          clearAdminSessionFlag(syncKey);\n        });'));
   });
 

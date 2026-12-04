@@ -26,6 +26,7 @@ import {
   type DataProtectionStatus,
 } from '../constants/proteccionDatosAviso';
 import { recordFirestoreRead } from './firestoreReadUsage';
+import { MAINTENANCE_MODE } from '../constants/maintenance';
 
 export interface AuthSessionInfo {
   signInProvider: string | null;
@@ -1696,6 +1697,11 @@ async function ejecutarSincronizacionIndices(): Promise<SincronizarIndicesResult
 export async function sincronizarIndicesZeroIamAdmin(options?: {
   force?: boolean;
 }): Promise<SincronizarIndicesResult> {
+  // Durante mantenimiento no generar ni actualizar proyecciones en segundo plano.
+  // No afirmar que se han sincronizado: los consumidores deben tratarlo como omitido.
+  if (MAINTENANCE_MODE) {
+    return { success: false, code: 'MAINTENANCE_SYNC_DISABLED', error: 'Sincronización automática desactivada durante mantenimiento.' };
+  }
   const force = options?.force === true;
   const now = Date.now();
 

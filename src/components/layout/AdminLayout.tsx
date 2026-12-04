@@ -199,7 +199,7 @@ export const AdminLayout: React.FC = () => {
   };
 
   const ensureAdminSessionMaintenance = () => {
-    if (currentCuenta?.rol === 'ADMIN' && !isImpersonating) {
+    if (!MAINTENANCE_MODE && currentCuenta?.rol === 'ADMIN' && !isImpersonating) {
       // Sincronización idempotente y exclusiva de ADMIN de /directorio_operativo y cupos Zero-IAM.
       // Una vez por sesión de pestaña y cuenta administradora, no una por remontaje.
       const adminUid = currentCuenta?.uid || 'admin';
@@ -635,14 +635,13 @@ export const AdminLayout: React.FC = () => {
                 <div>
                   <div className="font-bold">Modo mantenimiento activo</div>
                   <div className="mt-0.5 leading-relaxed">
-                    Los usuarios ordinarios están bloqueados. Administración puede consultar y
-                    modificar los datos con sus permisos habituales.
+                    El acceso está reservado al propietario autorizado, que puede trabajar con los datos.
                   </div>
                 </div>
               </div>
             )}
-            {!loading && <DataAccessIssueBanner empty={personas.length === 0} />}
-            {!loading && maintenanceIssues.length > 0 && (
+            {!loading && <DataAccessIssueBanner empty={!MAINTENANCE_MODE && personas.length === 0} />}
+            {!MAINTENANCE_MODE && !loading && maintenanceIssues.length > 0 && (
               <div
                 role="alert"
                 className="p-4 rounded-2xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-xs leading-relaxed space-y-2 shadow-xs"

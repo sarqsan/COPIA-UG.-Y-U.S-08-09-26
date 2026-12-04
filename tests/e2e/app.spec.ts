@@ -536,6 +536,10 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
   });
 
   test('ADMIN consulta datos confirmados sin confundirlos con caché antigua', async ({ page }) => {
+    const syncRequests: string[] = [];
+    page.on('request', (req) => {
+      if (req.url().includes('/api/admin/indices/sincronizar')) syncRequests.push(req.url());
+    });
     await page.addInitScript(() => {
       localStorage.setItem('cuadrantes_maestros_cache_v9', JSON.stringify([{
         id: 'e2e-local-antiguo', nombre: 'ZZ E2E Cuadrante solo en caché', tipoServicio: 'GUARDIA',
@@ -552,6 +556,9 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
     await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
     await expect(page.getByText('Modo mantenimiento activo')).toBeVisible();
+    await expect(page.getByText('Mantenimiento de datos incompleto')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Reintentar sincronización' })).toHaveCount(0);
+    expect(syncRequests).toHaveLength(0);
     await page.getByRole('button', { name: /Cuentas de Acceso/i }).click();
     await page.locator('#btn-switch-guardia').click();
     await expect(page.locator('#row-cuenta-e2e-uid-gu1')).toBeVisible();
@@ -563,6 +570,7 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     await expect(page.getByText('ZZ E2E Patrulla actual', { exact: true })).toHaveCount(0);
     await expect(page.getByText('ZZ E2E Patrulla solo en caché')).toHaveCount(0);
     await expect(page.getByText(/Lectura obligatoria del Aviso de Privacidad/i)).toHaveCount(0);
+    expect(syncRequests).toHaveLength(0);
   });
 
   test('si se pierde la conexión no presenta la caché como cuadrante verificado', async ({ page, context }) => {
