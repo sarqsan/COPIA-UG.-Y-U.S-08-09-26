@@ -134,6 +134,21 @@ jobs:
           SUMMARY=$(grep -E 'passed|✓' /tmp/e2e-test.log | tail -n 12 | tr '\n' ' | ')
           echo "::notice title=E2E Summary::$SUMMARY"
 
+      - name: Ensayo de acceso normal con Firebase Admin SDK (sin almacén Zero-IAM)
+        run: |
+          set +e
+          npm run test:e2e 2>&1 | tee /tmp/e2e-admin-sdk-normal.log
+          EC=${PIPESTATUS[0]}
+          if [ "$EC" -ne 0 ]; then
+            DIAG=$(grep -E '✘|failed|Error:|Expected:|Received:|Call log:|waiting for|\[e2e\] (TEXTO|volcado|FALL)|\[browser-console\]' /tmp/e2e-admin-sdk-normal.log | tail -n 50 | tr '\n' '~' | head -c 12000 | sed 's/%/%25/g')
+            echo "::error title=E2E Admin SDK normal failure::$DIAG"
+            SERVER_DIAG=$(grep '\[e2e\] SERVER-LOG:' /tmp/e2e-admin-sdk-normal.log | tail -1 | head -c 12000 | sed 's/%/%25/g')
+            echo "::error title=E2E Admin SDK normal server::$SERVER_DIAG"
+            exit "$EC"
+          fi
+        env:
+          E2E_ADMIN_SDK: 'true'
+
       - name: Compilación de mantenimiento para emulador
         run: npm run build
         env:

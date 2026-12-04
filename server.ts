@@ -520,7 +520,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
   );
   const isZeroIamMode = Boolean(store.isZeroIamMode);
   const firebaseClientAuth = isZeroIamMode || Boolean(
-    store.isFirebaseAdminReady && (options.firebaseClientAuth || process.env.FIREBASE_AUTH_MODE === 'admin-sdk')
+    store.isFirebaseAdminReady && (options.firebaseClientAuth || (process.env.FIREBASE_AUTH_MODE || '').trim().toLowerCase() === 'admin-sdk')
   );
   const allowedOrigins = (options.allowedOrigins ?? getAllowedCorsOrigins()).map((o) =>
     normalizeOriginUrl(o)
@@ -1754,7 +1754,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         // - Compatibilidad controlada: llamadas directas con newPassword (p. ej. pruebas REST).
         // - BLINDAJE ANTI-FALSO POSITIVO: jamás confirmar cambio de contraseña si la sesión
         //   pertenece a Google o a un identificador distinto del técnico canónico `<username>@grupo.local`.
-        if (isZeroIamMode) {
+        if (firebaseClientAuth) {
           const requestedNewUsername =
             typeof newUsername === 'string' ? normalizeAccountUsername(newUsername) : '';
           const currentHistoricalUsername = resolveHistoricalAccountUsername(account);
