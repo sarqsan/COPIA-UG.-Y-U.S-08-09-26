@@ -727,6 +727,50 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     }
   });
 
+  test('consulta U.S. en mantenimiento impide la edición y conserva los servicios', async ({ page, request }) => {
+    const headers = { Authorization: `Bearer ${TOKENS['e2eadmin'].idToken}`, 'Content-Type': 'application/json' };
+    const str = (value: string) => ({ stringValue: value });
+    const id = 'e2e-edicion-us';
+    const today = new Date().toISOString();
+    const fecha = today.slice(0, 10);
+    const docUrl = `${EMULATOR_REST}/cuadrantes/${id}`;
+    const serviceUrl = `${docUrl}/servicios/e2e-dia`;
+    const fields = {
+      id: str(id), nombre: str('ZZ E2E Edición U.S.'), cicloId: str('E2E-2026-A'),
+      tipoServicio: str('US'), grupo: str('US_SEGURIDAD'), fechaInicio: str(fecha), fechaFin: str(fecha),
+      fechaCreacion: str(today), estado: str('CONFIRMADO'),
+      totalDias: { integerValue: '1' }, totalPersonas: { integerValue: '1' },
+      totalRol1: { integerValue: '1' }, totalRol2: { integerValue: '0' },
+      metricasEquilibrio: { mapValue: { fields: {} } },
+    };
+    expect((await request.patch(docUrl, { headers, data: { fields } })).status()).toBe(200);
+    const slot = { mapValue: { fields: { personaIdOriginal: str('e2e-p-us1'), personaIdReal: str('e2e-p-us1'), estadoAsignacion: str('PROGRAMADO'), tipoOrigen: str('GENERADO') } } };
+    const serviceFields = {
+      id: str('e2e-dia'), cuadranteId: str(id), fecha: str(fecha),
+      esLaborable: { booleanValue: true }, esFinDeSemana: { booleanValue: false },
+      diurno: { mapValue: { fields: { titulares: { arrayValue: { values: [slot] } } } } },
+      nocturno: { mapValue: { fields: { titulares: { arrayValue: { values: [] } } } } },
+      presentes: { arrayValue: { values: [] } }, ausencias: { arrayValue: { values: [] } },
+    };
+    expect((await request.patch(serviceUrl, { headers, data: { fields: serviceFields } })).status()).toBe(200);
+    const beforeCuadrante = (await (await request.get(docUrl, { headers })).json()).fields;
+    const beforeService = (await (await request.get(serviceUrl, { headers })).json()).fields;
+
+    await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
+    await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
+    await page.locator('#btn-switch-us').click();
+    await page.getByRole('button', { name: /Cuadrante Maestro/i }).click();
+    await expect(page.getByRole('heading', { name: 'ZZ E2E Edición U.S.' })).toBeVisible({ timeout: 30000 });
+    const card = page.getByRole('heading', { name: 'ZZ E2E Edición U.S.' }).locator('..').locator('..');
+    await card.getByRole('button', { name: 'Consultar Cuadrante' }).click();
+    await expect(page.getByText(/La edición manual de asignaciones U.S. está temporalmente suspendida/)).toBeVisible();
+    await page.getByRole('button', { name: 'Vista Tarjetas / Diarios' }).click();
+    await expect(page.getByTitle('Editar asignación manual de este día')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Edición de Asignación U.S. (12 Horas)' })).toHaveCount(0);
+    expect((await (await request.get(docUrl, { headers })).json()).fields).toEqual(beforeCuadrante);
+    expect((await (await request.get(serviceUrl, { headers })).json()).fields).toEqual(beforeService);
+  });
+
   test('Excel U.G. requiere revisión individual y no publica durante mantenimiento', async ({ page, request }) => {
     const headers = { Authorization: `Bearer ${TOKENS['e2eadmin'].idToken}`, 'Content-Type': 'application/json' };
     const workbook = new ExcelJS.Workbook();

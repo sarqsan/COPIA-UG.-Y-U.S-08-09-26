@@ -75,7 +75,7 @@ import {
 } from '../services/cuadranteUSNavidadHelper';
 
 import { useAuth } from '../firebase/context';
-import { MAINTENANCE_MODE, getMaintenanceImportBlock, getMaintenancePublicationBlock } from '../constants/maintenance';
+import { MAINTENANCE_MODE, getMaintenanceImportBlock, getMaintenancePublicationBlock, getMaintenanceUSEditBlock } from '../constants/maintenance';
 import {
   CalendarDays,
   Plus,
@@ -1712,6 +1712,13 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
             )}
           </div>
 
+          {/* La consulta sigue disponible, pero no se ofrece una edición insegura. */}
+          {esCuadranteSeleccionadoUS && getMaintenanceUSEditBlock() && (
+            <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+              {getMaintenanceUSEditBlock()}
+            </div>
+          )}
+
           {/* Contenido Pestaña */}
           <div>
             {esCuadranteSeleccionadoUS ? (
@@ -1723,7 +1730,7 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
                     personasUS={personas}
                     metricasUS={selectedCuadrante.metricasEquilibrioUS}
                     isAdmin={isAdmin}
-                    onEditDia={(srv) => {
+                    onEditDia={getMaintenanceUSEditBlock() ? undefined : (srv) => {
                       setEditingServicioUS(srv);
                       setIsEditUSModalOpen(true);
                     }}
@@ -1736,7 +1743,7 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
                     serviciosUS={selectedServiciosUS}
                     personasUS={personas}
                     isAdmin={isAdmin}
-                    onEditDia={(srv) => {
+                    onEditDia={getMaintenanceUSEditBlock() ? undefined : (srv) => {
                       setEditingServicioUS(srv);
                       setIsEditUSModalOpen(true);
                     }}

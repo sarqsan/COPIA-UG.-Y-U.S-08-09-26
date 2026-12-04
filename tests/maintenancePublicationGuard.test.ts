@@ -6,7 +6,7 @@ import ExcelJS from 'exceljs';
 // Este proceso es aislado y se importa el servicio solo después de fijar el modo.
 process.env.VITE_MAINTENANCE_MODE = 'true';
 const maintenance = await import('../src/constants/maintenance');
-const { confirmarCuadrante } = await import('../src/services/cuadranteService');
+const { confirmarCuadrante, modificarServicioUSManual } = await import('../src/services/cuadranteService');
 const { ejecutarImportacionConfirmada, ejecutarImportacionConfirmadaUS, validarRolesExplicitosMantenimiento } = await import('../src/services/excelService');
 
 const workbookFile = async (rows: string[][]) => {
@@ -29,6 +29,14 @@ assert.equal(maintenance.getMaintenanceImportBlock(true), maintenance.MAINTENANC
 for (const importar of [ejecutarImportacionConfirmada, ejecutarImportacionConfirmadaUS]) {
   const result = await importar(null as any, null as any, { uid: 'test-admin', nombre: 'Admin sintético' });
   assert.deepEqual(result, { success: false, message: maintenance.MAINTENANCE_IMPORT_BLOCK_MESSAGE, count: 0 });
+}
+
+assert.equal(maintenance.getMaintenanceUSEditBlock(false), null);
+assert.equal(maintenance.getMaintenanceUSEditBlock(true), maintenance.MAINTENANCE_US_EDIT_BLOCK_MESSAGE);
+const unreadableEdit = new Proxy({}, { get: () => { throw new Error('Se accedió al servicio bloqueado'); } });
+for (const params of [null, unreadableEdit]) {
+  const result = await modificarServicioUSManual(params as any);
+  assert.deepEqual(result, { success: false, message: maintenance.MAINTENANCE_US_EDIT_BLOCK_MESSAGE, servicioActualizado: null });
 }
 
 // Una simulación incompleta causaría un error si se intentara leer o guardar.
@@ -56,7 +64,8 @@ for (const [start, end] of [
     assert.ok(position < 0 || guard < position, `${operation} se ejecuta antes de la contención en ${start}`);
   }
 }
+assert.equal((page.match(/onEditDia=\{getMaintenanceUSEditBlock\(\) \? undefined/g) || []).length, 2);
 const templateBody = page.slice(page.indexOf('const handleCargarPlantillaDefecto'), page.indexOf('// Generar Simulación'));
 assert.ok(templateBody.indexOf('if (maintenanceBlock)') >= 0);
 assert.ok(templateBody.indexOf('if (maintenanceBlock)') < templateBody.indexOf('writeBatch('));
-console.log('[PASS] Publicación e importación en mantenimiento detenidas antes de sincronizar o escribir; modo normal sin bloqueo.');
+console.log('[PASS] Publicación, importación y edición U.S. en mantenimiento detenidas antes de sincronizar o escribir; modo normal sin bloqueo.');

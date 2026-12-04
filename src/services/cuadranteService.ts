@@ -12,7 +12,7 @@ import {
   orderBy,
 } from 'firebase/firestore';
 import { db, FIREBASE_RUNTIME_ENV } from '../firebase/config';
-import { MAINTENANCE_MODE, getMaintenancePublicationBlock } from '../constants/maintenance';
+import { MAINTENANCE_MODE, getMaintenancePublicationBlock, getMaintenanceUSEditBlock } from '../constants/maintenance';
 import {
   CuadranteMaestro,
   ServicioDia,
@@ -1694,6 +1694,8 @@ export const modificarServicioUSManual = async (params: {
   servicioActualizado: any;
 }> => {
   assertNotImpersonating('modificarServicioUSManual');
+  const editBlock = getMaintenanceUSEditBlock();
+  if (editBlock) return { success: false, message: editBlock, servicioActualizado: null };
   const { cuadranteId, servicioActualizado, motivo = 'Modificación manual U.S.', personasUS, adminInfo } = params;
 
   // 1. Verificación de autorización de Administrador

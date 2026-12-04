@@ -73,6 +73,15 @@ export function getMaintenanceImportBlock(enabled = MAINTENANCE_MODE): string | 
   return enabled ? MAINTENANCE_IMPORT_BLOCK_MESSAGE : null;
 }
 
+// La edición U.S. reescribe asignaciones completas desde el estado de la pantalla;
+// hasta resolver conflictos y conservación de metadatos se bloquea en mantenimiento.
+export const MAINTENANCE_US_EDIT_BLOCK_MESSAGE =
+  'La edición manual de asignaciones U.S. está temporalmente suspendida durante el mantenimiento mientras se verifica la conservación de turnos y cambios simultáneos. No se ha aplicado ningún cambio.';
+
+export function getMaintenanceUSEditBlock(enabled = MAINTENANCE_MODE): string | null {
+  return enabled ? MAINTENANCE_US_EDIT_BLOCK_MESSAGE : null;
+}
+
 export const MAINTENANCE_STATUS_PATH = '/api/maintenance/status';
 
 /** Rutas API que deben seguir disponibles sin sesión durante el mantenimiento. */
