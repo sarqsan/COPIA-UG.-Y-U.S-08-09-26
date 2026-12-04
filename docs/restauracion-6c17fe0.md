@@ -190,3 +190,23 @@ encapsulada en el propio almacén legado. Con Firebase Admin, el arranque falla
 cerrado si falta el verificador Admin o la resolución de cuenta, sin recurrir al
 verificador antiguo. La implementación antigua aún existe y por eso la retirada
 no está terminada.
+
+### Contraofertas: servicio propio y comprobación de asignación
+
+El selector de respuesta buscaba por error servicios del solicitante. Ahora
+presenta únicamente puestos **realmente asignados al compañero que propone**,
+con cuadrante, servicio y puesto diferenciados, tanto en U.G. como en U.S.
+La propuesta y su aceptación leen ese servicio dentro de la misma transacción
+que modifica la solicitud: si ha cambiado el titular real o falta el documento,
+la operación se rechaza sin avisos parciales. Esto no sustituye la validación de
+viabilidad completa ni impide cambios posteriores. Una contraoferta antigua
+sin cuadrante, servicio y puesto identificados ya no se puede aceptar con este
+cliente; debe cancelarse y formularse de nuevo sin borrar el histórico.
+
+Se añade la ubicación del servicio a las reglas normales y de mantenimiento:
+requieren revisión y publicación coordinada antes del cliente. Las reglas no
+obligan a todos los clientes o escritores privilegiados a usar esta transacción.
+En aprobación administrativa se ha añadido un control para que no se apruebe
+un estado anterior al acuerdo, pero todavía puede basarse en una caché antigua;
+no evita carreras ni convierte la aprobación en atómica. Sigue vigente la
+advertencia de comprobar documento, cuadrante y solicitud por separado.

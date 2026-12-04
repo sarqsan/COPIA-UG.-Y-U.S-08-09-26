@@ -44,9 +44,29 @@ async function main() {
     await seed({ ...solicitud('expired'), fechaExpiracion: '2001-01-01T00:00:00.000Z' });
     assert.equal((await responderSolicitudCompanero({ solicitudId: 'expired', aceptada: false, personaInfo: { id: 'p-b', nombre: 'B' } }, mb)).success, false);
     assert.equal((await read('expired')).estado, 'PENDIENTE_COMPAÑERO');
+    await env.withSecurityRulesDisabled(async ctx => {
+      const db = ctx.firestore() as unknown as Firestore;
+      await setDoc(doc(db, 'cuadrantes', 'c-dev'), { id: 'c-dev', tipoServicio: 'GUARDIA' });
+      await setDoc(doc(db, 'cuadrantes', 'c-dev', 'servicios', 's-dev'), {
+        id: 's-dev', cuadranteId: 'c-dev', fecha: '2099-02-01', imaginarias: { rol2: { personaIdOriginal: 'p-other', personaIdReal: 'p-b' } },
+      });
+    });
+    const datosContra = { accion: 'CONTRAOFERTA' as const, contraofertaCuadranteId: 'c-dev', contraofertaServicioId: 's-dev', contraofertaFecha: '2099-02-01', contraofertaSlot: 'imaginaria_rol2' as const, firmaDestinatario: 'firma-b', personaInfo: { id: 'p-b', nombre: 'B' } };
+    await seed(solicitud('counter-wrong-slot'));
+    const wrongSlot = await responderSolicitudCompanero({ ...datosContra, solicitudId: 'counter-wrong-slot', contraofertaSlot: 'rol1_1' }, mb);
+    assert.equal(wrongSlot.success, false); assert.equal((await read('counter-wrong-slot')).estado, 'PENDIENTE_COMPAÑERO'); assert.equal(await count('counter-wrong-slot'), 0);
+    await seed(solicitud('counter-stale'));
+    await env.withSecurityRulesDisabled(async ctx => updateDoc(doc(ctx.firestore() as unknown as Firestore, 'cuadrantes', 'c-dev', 'servicios', 's-dev'), { 'imaginarias.rol2.personaIdReal': 'p-other' }));
+    const stale = await responderSolicitudCompanero({ ...datosContra, solicitudId: 'counter-stale' }, mb);
+    assert.equal(stale.success, false); assert.match(stale.message, /ya no está asignado/); assert.equal((await read('counter-stale')).estado, 'PENDIENTE_COMPAÑERO'); assert.equal(await count('counter-stale'), 0);
+    await env.withSecurityRulesDisabled(async ctx => updateDoc(doc(ctx.firestore() as unknown as Firestore, 'cuadrantes', 'c-dev', 'servicios', 's-dev'), { 'imaginarias.rol2.personaIdReal': 'p-b' }));
     await seed(solicitud('counter'));
-    const counter = await responderSolicitudCompanero({ solicitudId: 'counter', accion: 'CONTRAOFERTA', contraofertaFecha: '2099-02-01', contraofertaSlot: 'imaginaria_rol2', firmaDestinatario: 'firma-b', personaInfo: { id: 'p-b', nombre: 'B' } }, mb);
-    assert.equal(counter.success, true, counter.message); assert.equal((await read('counter')).servicioDevolucionTipo, 'IMAGINARIA'); assert.equal(await count('counter'), 1);
+    const counter = await responderSolicitudCompanero({ ...datosContra, solicitudId: 'counter' }, mb);
+    assert.equal(counter.success, true, counter.message); assert.equal((await read('counter')).servicioDevolucionTipo, 'IMAGINARIA'); assert.equal((await read('counter')).servicioDevolucionCuadranteId, 'c-dev'); assert.equal(await count('counter'), 1);
+    await env.withSecurityRulesDisabled(async ctx => updateDoc(doc(ctx.firestore() as unknown as Firestore, 'cuadrantes', 'c-dev', 'servicios', 's-dev'), { 'imaginarias.rol2.personaIdReal': 'p-other' }));
+    const rejectStaleAccept = await aceptarContraofertaSolicitante({ solicitudId: 'counter', firmaSolicitante: 'firma-a', personaInfo: { id: 'p-a', nombre: 'A' } }, ma);
+    assert.equal(rejectStaleAccept.success, false); assert.equal((await read('counter')).estado, 'CONTRAOFERTA_COMPAÑERO'); assert.equal(await count('counter'), 1);
+    await env.withSecurityRulesDisabled(async ctx => updateDoc(doc(ctx.firestore() as unknown as Firestore, 'cuadrantes', 'c-dev', 'servicios', 's-dev'), { 'imaginarias.rol2.personaIdReal': 'p-b' }));
     const accepted = await aceptarContraofertaSolicitante({ solicitudId: 'counter', firmaSolicitante: 'firma-a', personaInfo: { id: 'p-a', nombre: 'A' } }, ma);
     assert.equal(accepted.success, true, accepted.message); assert.equal(await count('counter'), 2);
     const rejected = await resolverSolicitudAdmin({ solicitudId: 'counter', aprobada: false, adminInfo: { uid: 'synthetic-admin', nombre: 'Admin' }, personas: [] }, mad);
@@ -65,6 +85,17 @@ async function main() {
     const usMotor = crearMotorTransicionFirestore(client('us-b'));
     const usAccepted = await responderSolicitudCompanero({ solicitudId: 'us', aceptada: true, firmaDestinatario: 'firma', personaInfo: { id: 'p-b', nombre: 'B' } }, usMotor);
     assert.equal(usAccepted.success, true, usAccepted.message); assert.equal((await read('us')).estado, 'PENDIENTE_ADMIN'); assert.equal(await count('us'), 3);
+    await env.withSecurityRulesDisabled(async ctx => {
+      const db = ctx.firestore() as unknown as Firestore;
+      await setDoc(doc(db, 'cuadrantes', 'c-us'), { id: 'c-us', tipoServicio: 'US' });
+      await setDoc(doc(db, 'cuadrantes', 'c-us', 'servicios', 'srv-us'), { id: 'srv-us', cuadranteId: 'c-us', fecha: '2099-02-02', diurno: { titulares: [{ personaIdReal: 'p-other' }, { personaIdReal: 'p-b' }] }, nocturno: { titulares: [] } });
+    });
+    await seed(solicitud('us-counter', 'US'));
+    const usCounter = await responderSolicitudCompanero({ solicitudId: 'us-counter', accion: 'CONTRAOFERTA', contraofertaCuadranteId: 'c-us', contraofertaServicioId: 'srv-us', contraofertaFecha: '2099-02-02', contraofertaSlot: 'diurno_2', firmaDestinatario: 'firma-b', personaInfo: { id: 'p-b', nombre: 'B' } }, usMotor);
+    assert.equal(usCounter.success, true, usCounter.message); assert.equal((await read('us-counter')).servicioDevolucionSlot, 'diurno_2');
+    const usCounterAccept = await aceptarContraofertaSolicitante({ solicitudId: 'us-counter', firmaSolicitante: 'firma-a', personaInfo: { id: 'p-a', nombre: 'A' } }, crearMotorTransicionFirestore(client('us-a')));
+    assert.equal(usCounterAccept.success, true, usCounterAccept.message); assert.equal(await count('us-counter'), 2);
+
     console.log('[PASS] Transiciones Firestore: concurrencia, actores, expiración, contraoferta, rechazo admin y rollback por reglas.');
   } finally { await env.cleanup(); }
 }

@@ -19,6 +19,7 @@ import {
 import { db } from '../firebase/config';
 import { MAINTENANCE_MODE } from '../constants/maintenance';
 import { sanitizeForFirestore } from '../utils/firestoreSanitizer';
+import { personaAsignadaEnSlot } from '../utils/serviciosContraoferta';
 import {
   SolicitudCambio,
   ServicioDia,
@@ -2337,7 +2338,10 @@ export const subscribeSolicitudesCambio = (
 };
 
 /** Plan calculado sobre el documento leído dentro de la transacción. */
-type PlanTransicion = { cambios: Partial<SolicitudCambio>; avisos: NuevaNotificacion[]; message: string };
+type PlanTransicion = {
+  cambios: Partial<SolicitudCambio>; avisos: NuevaNotificacion[]; message: string;
+  servicioDevolucion?: { cuadranteId: string; servicioId: string; fecha: string; slot: SlotServicioTipo; personaId: string };
+};
 type MotorTransicion = (id: string, planificar: (actual: SolicitudCambio) => PlanTransicion) => Promise<{ solicitud: SolicitudCambio; message: string }>;
 
 class TransicionSolicitudError extends Error {}
@@ -2350,6 +2354,16 @@ export const crearMotorTransicionFirestore = (firestore: Firestore): MotorTransi
     if (!snapshot.exists()) throw new TransicionSolicitudError('Solicitud no encontrada.');
     const actual = { ...snapshot.data(), id: snapshot.id } as SolicitudCambio;
     const plan = planificar(actual);
+    if (plan.servicioDevolucion) {
+      const dev = plan.servicioDevolucion;
+      const servicio = await tx.get(doc(firestore, 'cuadrantes', dev.cuadranteId, 'servicios', dev.servicioId));
+      const data = servicio.data();
+      if (!servicio.exists() || data?.fecha !== dev.fecha ||
+          (data?.cuadranteId && data.cuadranteId !== dev.cuadranteId) ||
+          personaAsignadaEnSlot(data, dev.slot) !== dev.personaId) {
+        throw new TransicionSolicitudError('El servicio de devolución ya no está asignado a quien propone la contraoferta. Recarga los cuadrantes.');
+      }
+    }
     const avisos = plan.avisos.map(prepararNotificacion);
     tx.update(ref, sanitizeForFirestore(plan.cambios));
     for (const aviso of avisos) tx.set(doc(firestore, 'notificaciones', aviso.id), sanitizeForFirestore(aviso));
@@ -2388,6 +2402,14 @@ const exigirSolicitudVigente = (sol: SolicitudCambio) => {
   }
 };
 
+/** Compara fechas civiles ISO, rechazando también fechas imposibles. */
+const esFechaVigente = (fecha: unknown): fecha is string => {
+  if (typeof fecha !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return false;
+  const instante = Date.parse(`${fecha}T00:00:00Z`);
+  return Number.isFinite(instante) && new Date(instante).toISOString().slice(0, 10) === fecha &&
+    fecha >= new Date().toISOString().slice(0, 10);
+};
+
 /** Respuesta del compañero: validación y modificación sobre el estado confirmado. */
 export const responderSolicitudCompanero = async (params: {
   solicitudId: string;
@@ -2395,6 +2417,7 @@ export const responderSolicitudCompanero = async (params: {
   aceptada?: boolean;
   motivoRechazo?: string;
   contraofertaServicioId?: string;
+  contraofertaCuadranteId?: string;
   contraofertaFecha?: string;
   contraofertaSlot?: SlotServicioTipo;
   propuestaContraoferta?: string;
@@ -2429,7 +2452,8 @@ export const responderSolicitudCompanero = async (params: {
     }
     if (accion === 'CONTRAOFERTA') {
       if (!params.firmaDestinatario?.trim()) throw new TransicionSolicitudError('Debes confirmar tu propuesta con la firma electrónica.');
-      if (!params.contraofertaFecha) throw new TransicionSolicitudError('Debes indicar una fecha para la contraoferta.');
+      if (!esFechaVigente(params.contraofertaFecha)) throw new TransicionSolicitudError('Debes indicar una fecha vigente para la contraoferta.');
+      if (!params.contraofertaServicioId || !params.contraofertaCuadranteId || !params.contraofertaSlot || params.contraofertaServicioId.includes('/') || params.contraofertaCuadranteId.includes('/')) throw new TransicionSolicitudError('Selecciona un servicio y puesto de devolución identificados.');
       const solicitante = personas.find((p) => p.id === sol.solicitantePersonaId);
       const destinatario = personas.find((p) => p.id === sol.destinatarioPersonaId);
       const tipoDev = params.contraofertaSlot?.includes('imag') ? 'IMAGINARIA' : 'SERVICIO';
@@ -2444,10 +2468,11 @@ export const responderSolicitudCompanero = async (params: {
         servicioDevolucionId: params.contraofertaServicioId, servicioDevolucionFecha: params.contraofertaFecha }];
       return {
         cambios: { estado: 'CONTRAOFERTA_COMPAÑERO', esContraoferta: true,
-          servicioDevolucionId: params.contraofertaServicioId || null, servicioDevolucionFecha: params.contraofertaFecha,
-          servicioDevolucionSlot: params.contraofertaSlot || null, servicioDevolucionTipo: tipoDev,
-          firmaDestinatario: params.firmaDestinatario || null,
-          fechaFirmaDestinatario: params.firmaDestinatario ? now : null, historialContraofertas: historial } as any,
+          servicioDevolucionId: params.contraofertaServicioId, servicioDevolucionCuadranteId: params.contraofertaCuadranteId,
+          servicioDevolucionFecha: params.contraofertaFecha, servicioDevolucionSlot: params.contraofertaSlot, servicioDevolucionTipo: tipoDev,
+          firmaDestinatario: params.firmaDestinatario, fechaFirmaDestinatario: now, historialContraofertas: historial },
+        servicioDevolucion: { cuadranteId: params.contraofertaCuadranteId, servicioId: params.contraofertaServicioId,
+          fecha: params.contraofertaFecha, slot: params.contraofertaSlot, personaId: sol.destinatarioPersonaId },
         /* el servidor conserva el tipo de devolución sin inventar una firma */
         avisos: [{ ...base, tipo: 'NUEVA_SOLICITUD_CAMBIO', titulo: 'Contraoferta de Cambio de Servicio',
           mensaje: `${visibleResponder} te ha enviado una contraoferta para el cambio: propone que cubras su ${tipoServicio === 'US' ? 'servicio' : 'guardia'} del ${params.contraofertaFecha}.`, destinatarioPersonaId: sol.solicitantePersonaId, linkTab: 'cambios' }],
@@ -2462,11 +2487,11 @@ export const responderSolicitudCompanero = async (params: {
 };
 
 export const responderContraofertaCompanero = async (params: {
-  solicitudId: string; propuestaContraoferta?: string; servicioDevolucionId?: string;
+  solicitudId: string; propuestaContraoferta?: string; servicioDevolucionId?: string; servicioDevolucionCuadranteId?: string;
   servicioDevolucionFecha?: string; servicioDevolucionSlot?: SlotServicioTipo; firmaDestinatario?: string;
   personaInfo: { id: string; nombre: string; empleo?: string }; servicios?: ServicioDia[]; personas?: Persona[];
 }): Promise<{ success: boolean; message: string }> => responderSolicitudCompanero({
-  solicitudId: params.solicitudId, accion: 'CONTRAOFERTA', contraofertaServicioId: params.servicioDevolucionId,
+  solicitudId: params.solicitudId, accion: 'CONTRAOFERTA', contraofertaServicioId: params.servicioDevolucionId, contraofertaCuadranteId: params.servicioDevolucionCuadranteId,
   contraofertaFecha: params.servicioDevolucionFecha, contraofertaSlot: params.servicioDevolucionSlot, propuestaContraoferta: params.propuestaContraoferta,
   firmaDestinatario: params.firmaDestinatario, personaInfo: params.personaInfo, servicios: params.servicios, personas: params.personas,
 });
@@ -2481,7 +2506,13 @@ export const aceptarContraofertaSolicitante = async (params: {
     if (sol.estado !== 'CONTRAOFERTA_COMPAÑERO') throw new TransicionSolicitudError(`No hay una contraoferta activa que aceptar (estado actual: ${sol.estado}).`);
     exigirSolicitudVigente(sol);
     if (!params.firmaSolicitante?.trim()) throw new TransicionSolicitudError('Debes confirmar tu aceptación electrónica antes de responder.');
+    if (!sol.servicioDevolucionCuadranteId || !sol.servicioDevolucionId || !sol.servicioDevolucionFecha || !sol.servicioDevolucionSlot ||
+        !esFechaVigente(sol.servicioDevolucionFecha) || sol.servicioDevolucionCuadranteId.includes('/') || sol.servicioDevolucionId.includes('/')) {
+      throw new TransicionSolicitudError('La contraoferta no identifica un servicio de devolución vigente. Solicita una nueva propuesta.');
+    }
     return { cambios: { estado: 'PENDIENTE_ADMIN', firmaSolicitante: params.firmaSolicitante, fechaFirmaSolicitante: now },
+      servicioDevolucion: { cuadranteId: sol.servicioDevolucionCuadranteId, servicioId: sol.servicioDevolucionId,
+        fecha: sol.servicioDevolucionFecha, slot: sol.servicioDevolucionSlot, personaId: sol.destinatarioPersonaId },
       avisos: [{ tipo: 'SOLICITUD_PENDIENTE_ADMIN', tipoServicio: getUnidadSolicitud(sol), titulo: 'Cambio Acordado por Contraoferta (Pendiente Admin)',
         mensaje: `Contraoferta acordada entre ${sol.solicitanteNombre} y ${sol.destinatarioNombre} (${sol.fechaServicio} ↔ ${sol.servicioDevolucionFecha}). Pendiente de autorización y firma.`,
         esParaAdmin: true, linkTab: 'cuadrantes', referenciaId: sol.id, cuadranteId: sol.cuadranteId, servicioId: sol.servicioId }],
@@ -2580,6 +2611,9 @@ export const resolverSolicitudAdmin = async (params: {
       success: false,
       message: `La solicitud ya fue cerrada definitivamente (estado: ${sol.estado}) y no puede reprocesarse.`,
     };
+  }
+  if (sol.estado !== 'PENDIENTE_ADMIN') {
+    return { success: false, message: 'La solicitud debe estar acordada y pendiente de autorización antes de aprobarla.' };
   }
   if (aprobada && sol.fechaExpiracion && Date.now() > new Date(sol.fechaExpiracion).getTime()) {
     return {

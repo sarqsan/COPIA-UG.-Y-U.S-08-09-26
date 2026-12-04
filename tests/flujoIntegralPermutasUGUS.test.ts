@@ -699,6 +699,7 @@ async function main() {
     solicitudId: solContra.solicitud!.id,
     accion: 'CONTRAOFERTA',
     contraofertaServicioId: 'ug-srv-contra',
+    contraofertaCuadranteId: 'cuad-ug',
     contraofertaFecha: F_CONTRA,
     contraofertaSlot: 'imaginaria_rol2',
     personaInfo: { id: 'ug-dest', nombre: 'Destinatario UG', empleo: 'ROL 1' },

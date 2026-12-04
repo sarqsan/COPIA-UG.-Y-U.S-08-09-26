@@ -1,7 +1,7 @@
 // ============================================================================
 // FIRESTORE RULES — MODO MANTENIMIENTO, ADMIN OPERATIVO
 // ARCHIVO GENERADO POR scripts/generateMaintenanceRules.mjs
-// Origen: firestore.rules (SHA-256: a0eeb78e985adea31e053f87dc66f822a29a863d3e94aae35f07ddc4b2239929)
+// Origen: firestore.rules (SHA-256: 23bd171ef8ef6878367faa99a6b75c443bfb97b09c392eb8f073c7a9e0fd78bb)
 // Las reglas ordinarias siguen aplicándose a ADMIN; las consultas y escrituras
 // operativas de usuarios no ADMIN quedan denegadas. Excepciones de sesión:
 // cuenta, vínculo y constancia propios; ciclo de sesión, revocaciones y auditoría.
@@ -331,6 +331,7 @@ service cloud.firestore {
                 'fechaFirmaDestinatario',
                 'esContraoferta',
                 'servicioDevolucionId',
+                'servicioDevolucionCuadranteId',
                 'servicioDevolucionFecha',
                 'servicioDevolucionSlot',
                 'servicioDevolucionTipo',

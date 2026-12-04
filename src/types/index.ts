@@ -481,6 +481,7 @@ export interface SolicitudCambio {
 
   // Servicio de devolución propuesto / acordado
   servicioDevolucionId?: string;
+  servicioDevolucionCuadranteId?: string; // Ubicación exacta del servicio de devolución
   servicioDevolucionFecha?: string;
   servicioDevolucionSlot?: SlotServicioTipo;
   servicioDevolucionTipo?: 'SERVICIO' | 'IMAGINARIA';

@@ -1,12 +1,12 @@
 // REGLAS DE MANTENIMIENTO PARA UN SOLO UID FIREBASE
 // UID: admin-1-uid
-// Origen firestore.maintenance.rules SHA-256: 8527b4e39f231a6e79298db39e2a28606e84fa87dac4e04c874d7a1ee293b7d2
+// Origen firestore.maintenance.rules SHA-256: 3914b7d07ac1096845eaa022b054b47ca2b6768d802cd67d1b2ef5f8b69384ca
 // Generado por scripts/generateOwnerMaintenanceRules.mjs; validar antes de publicar.
 
 // ============================================================================
 // FIRESTORE RULES — MODO MANTENIMIENTO, ADMIN OPERATIVO
 // ARCHIVO GENERADO POR scripts/generateMaintenanceRules.mjs
-// Origen: firestore.rules (SHA-256: a0eeb78e985adea31e053f87dc66f822a29a863d3e94aae35f07ddc4b2239929)
+// Origen: firestore.rules (SHA-256: 23bd171ef8ef6878367faa99a6b75c443bfb97b09c392eb8f073c7a9e0fd78bb)
 // Las reglas ordinarias siguen aplicándose a ADMIN; las consultas y escrituras
 // operativas de usuarios no ADMIN quedan denegadas. Excepciones de sesión:
 // cuenta, vínculo y constancia propios; ciclo de sesión, revocaciones y auditoría.
@@ -336,6 +336,7 @@ service cloud.firestore {
                 'fechaFirmaDestinatario',
                 'esContraoferta',
                 'servicioDevolucionId',
+                'servicioDevolucionCuadranteId',
                 'servicioDevolucionFecha',
                 'servicioDevolucionSlot',
                 'servicioDevolucionTipo',

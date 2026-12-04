@@ -322,6 +322,7 @@ service cloud.firestore {
                 'fechaFirmaDestinatario',
                 'esContraoferta',
                 'servicioDevolucionId',
+                'servicioDevolucionCuadranteId',
                 'servicioDevolucionFecha',
                 'servicioDevolucionSlot',
                 'servicioDevolucionTipo',
