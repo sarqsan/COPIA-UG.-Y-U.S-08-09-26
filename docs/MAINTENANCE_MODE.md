@@ -1,91 +1,24 @@
-# Modo mantenimiento — Modalidad 2
+# Mantenimiento: usuarios bloqueados y ADMIN operativo
 
-**Decisión del propietario:** usuarios bloqueados, acceso ADMIN para verificación y escrituras operativas temporalmente bloqueadas.
+Estado de desarrollo: **no activar ni publicar sin autorización expresa y verificación integral**. Este modo no migra ni borra datos. ADMIN puede efectuar cambios deliberados, por lo que sí puede modificar datos después de activarlo.
 
-Este modo **no borra ni migra datos**. No toca Firestore documentalmente, no restaura copias, no cambia contraseñas y no modifica `auth_links`.
+## Funcionamiento previsto
 
-## Qué bloquea
+- El cliente de mantenimiento presenta el cartel a los usuarios ordinarios; ADMIN accede a sus operaciones habituales, sujetas a sus permisos normales.
+- La API exige autenticación y rol ADMIN en rutas operativas, incluidas las escrituras. Hay excepciones mínimas para acceso, renovación/cierre de sesión, estado y consulta de la propia sesión. El cambio de contraseña durante mantenimiento requiere ADMIN.
+- `firestore.maintenance.rules` restringe a ADMIN las lecturas y escrituras operativas, sin ampliar las condiciones de las reglas normales. Permite al usuario leer su propia cuenta y vínculo y actualizar el ciclo técnico de su sesión. Operaciones prohibidas para ADMIN en reglas normales siguen prohibidas.
+- Se conserva el escudo de escrituras contra producción en entornos que no son producción. No se impone a ADMIN el antiguo escudo de sólo lectura en producción.
+- Las sincronizaciones administrativas y copias automáticas pueden ejecutarse al entrar ADMIN: verificarlas antes de activar y valorar su efecto sobre datos recientes.
+- Las lecturas de personal, cuadrantes, servicios y patrullas del cliente de mantenimiento no presentan resultados de caché ni escrituras pendientes como datos confirmados. La caché no se borra.
 
-| Capa | Comportamiento durante el mantenimiento |
-| --- | --- |
-| Frontend (`VITE_MAINTENANCE_MODE=true`) | Cartel de mantenimiento para usuarios; acceso discreto ADMIN; cartel y opción de cerrar sesión para usuarios con sesión abierta tras cargar el nuevo frontend. |
-| API Express/Vercel (`MAINTENANCE_MODE=true`) | Sólo rutas públicas de autenticación/estado; APIs operativas exigen ADMIN; escrituras operativas responden `503 MAINTENANCE_READ_ONLY`. |
-| Navegador | Se instala la barrera de escritura Firestore incluso en Production. |
-| Firestore Rules | `firestore.maintenance.rules`: **mismas lecturas** que las reglas normales y **escrituras operativas denegadas**, incluso para ADMIN. |
-| Sesiones ya abiertas | El ruleset de mantenimiento impide que una versión antigua del cliente siga escribiendo directamente en Firestore. |
+Una pestaña con el cliente antiguo **no se recarga por sí sola**: puede seguir mostrando información ya descargada. Al publicar el ruleset de mantenimiento, esas sesiones no ADMIN no podrán leer o modificar datos operativos directamente en Firestore. La API de mantenimiento debe estar activa para bloquear operaciones a través del servidor, que utiliza privilegios independientes de las reglas. Hay que avisar a los usuarios para que cierren o recarguen la aplicación. No se acredita que se hayan bloqueado otros servicios ajenos a los aquí verificados.
 
-### Escrituras técnicas que se conservan
+## Activación y reversión (pendientes de autorización)
 
-Son imprescindibles para entrar, renovar sesión y cerrar sesión. No permiten modificar datos operativos:
+Coordinar, verificar y publicar los tres elementos: variables Vercel `VITE_MAINTENANCE_MODE=true` (en build) y `MAINTENANCE_MODE=true` (servidor), redespliegue y publicación del ruleset `firestore.maintenance.rules`. El workflow manual exige `confirmar=PUBLICAR_REGLAS` y `mantenimiento=MANTENIMIENTO`. Para volver al modo normal: variables false, redespliegue y publicación del `firestore.rules` normal con `mantenimiento=NORMAL`. Verificar el resultado y probar cuentas reales solo con autorización.
 
-- `/cuentas/{uid}`: sólo `ultimoAcceso`, `tokenValidAfter` y `requiereCambioCredenciales` de la **propia** cuenta.
-- `/cuentas/{uid}/fcmTokens/*`, `/fcmTokens/*`: tokens propios; las reglas normales también permiten a ADMIN eliminar tokens de terceros.
-- `/cuentas/{uid}/sesiones_revocadas/*`: revocación de la propia sesión.
-- `/cuentas/{uid}/rate_limits/*`: contadores de acceso propios.
-- `/push_buzones/{uid}`: buzón Web Push propio.
-- `/auditLogs/*`: auditoría append-only; nunca update/delete.
+Un push a `main` que afecte a los archivos del workflow puede publicar reglas automáticamente si hay credenciales. **No fusionar ni activar sin orden expresa y coordinación.** Un cambio parcial entre aplicación, servidor y reglas no ofrece la garantía completa.
 
-**No** se conservan escrituras sobre cuadrantes, patrullas, personas, cuentas de terceros, configuración, alias, avisos, notificaciones, ausencias, solicitudes, matrículas, respaldos ni documentos firmados.
+## Pruebas
 
-Las pestañas que ya tenían cargada una versión anterior no se recargan automáticamente: pueden seguir mostrando la interfaz anterior y las lecturas existentes siguen permitidas por las reglas. Las reglas de mantenimiento son necesarias para bloquear sus escrituras operativas; debe avisarse a los usuarios de que recarguen o cierren la aplicación. El endpoint de estado es de diagnóstico y no actualiza por sí solo el cliente antiguo.
-
-Para facilitar la verificación, las lecturas de cuadrantes, sus servicios y patrullas en el cliente de mantenimiento no mezclan la caché local con resultados del servidor: si una consulta falla, llega sólo de caché o contiene escrituras pendientes, se informa del problema y no se presentan esos resultados como confirmados. La caché existente no se borra. Esto no valida por sí solo todos los demás tipos de datos ni sustituye la comprobación con datos reales.
-
-## Activación
-
-**No activar ni publicar** hasta que la suite del emulador oficial y una comprobación real de acceso ADMIN/usuarios hayan pasado.
-
-### 1. Aplicación (Vercel)
-
-Configurar en el proyecto de Vercel (Production):
-
-```text
-VITE_MAINTENANCE_MODE=true
-MAINTENANCE_MODE=true
-```
-
-`VITE_MAINTENANCE_MODE` se evalúa en el **build** de Vite. `MAINTENANCE_MODE` se evalúa por petición en la función serverless. Tras cambiarlas, **redesplegar**.
-
-### 2. Reglas Firestore
-
-Publicar `firestore.maintenance.rules` mediante el workflow `Publicar y verificar reglas Firestore`:
-
-- Ejecución manual: `confirmar=PUBLICAR_REGLAS` y `mantenimiento=MANTENIMIENTO`.
-- O bien definir la variable de repositorio `MAINTENANCE_MODE=true` para que los despliegues automáticos de reglas usen el ruleset de mantenimiento.
-
-El script `scripts/deployFirestoreRules.mjs` compila antes de publicar y verifica después que el contenido publicado coincide exactamente con el archivo local. Para mantenimiento, el workflow comprueba además que el archivo generado está actualizado, sin regenerarlo silenciosamente.
-
-**Precaución:** un push a `main` que cambie los archivos indicados en el workflow puede publicar reglas automáticamente si hay credenciales configuradas, incluso sin ejecución manual. No fusionar ni hacer push a `main` hasta haber completado las verificaciones y autorizado la publicación.
-
-## Desactivación (vuelta a la normalidad)
-
-1. Poner `VITE_MAINTENANCE_MODE=false` y `MAINTENANCE_MODE=false` en Vercel y **redesplegar**.
-2. Ejecutar el workflow de reglas con `mantenimiento=NORMAL` (o poner la variable de repositorio `MAINTENANCE_MODE=false` antes de un push que despliegue reglas).
-3. Confirmar que `/api/maintenance/status` devuelve `enabled: false` y que las reglas publicadas corresponden a `firestore.rules`.
-
-## Validación local
-
-```bash
-npm run lint
-npm run build
-npm run test:maintenance
-npm run test:maintenance:rules
-npm run test:rules
-npm run test:rules:emulator   # requiere Java + Firebase CLI
-```
-
-`tests/maintenanceRules.test.ts` verifica localmente que:
-
-- Las lecturas del ruleset de mantenimiento son idénticas a las normales.
-- Toda escritura operativa queda en `if false`.
-- Sólo existen las excepciones técnicas enumeradas.
-- `/cuentas/{uid}` no conserva la rama administrativa de actualización.
-
-## Reversibilidad y seguridad
-
-- No hay migración, borrado ni restauración asociada.
-- `firestore.rules` permanece intacto y es el estado normal.
-- `firestore.maintenance.rules` se genera desde `firestore.rules`; si cambia el ruleset normal, se regenera y se vuelve a validar.
-- El script `scripts/generateMaintenanceRules.mjs --check` falla si el ruleset de mantenimiento está desactualizado.
-- El workflow publica siempre el ruleset seleccionado explícitamente o por variable; nunca inventa éxito sin credencial.
-- La suite `tests/firestore.maintenance.emulator.test.mjs` está incluida al comienzo de `test:rules:emulator`, ejecutado por el job de CI con Java 21 y Firebase CLI; sólo una ejecución exitosa acredita su resultado. El sandbox local de desarrollo no dispone de Java; por tanto, esa validación dinámica debe ejecutarse en CI antes de activar el mantenimiento en producción.
+`npm run lint`, `npm test`, `npm run build`, `npm run test:maintenance:rules` y la suite oficial del emulador y E2E en CI. Los datos de pruebas son sintéticos; no acreditan acceso ni configuración reales. Los E2E usan proveedor de identidad simulado y desactivan el escudo de cliente bajo emulador.

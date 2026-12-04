@@ -5,8 +5,9 @@
  * - /api/health, /api/maintenance/status y las rutas de autenticación básica
  *   siguen disponibles para permitir el acceso ADMIN.
  * - Las rutas autenticadas operativas exigen sesión y rol ADMIN.
- * - Las peticiones no GET/HEAD/OPTIONS quedan bloqueadas para cualquier rol,
- *   incluido ADMIN, de modo que el mantenimiento sea temporalmente de sólo lectura.
+ * - ADMIN puede usar rutas operativas, incluidas las de modificación, con las
+ *   autorizaciones y validaciones normales de cada ruta.
+ * - Los usuarios ordinarios no pueden acceder a rutas operativas.
  *
  * El modo se resuelve por petición. Nunca realiza escrituras sobre Firestore.
  */
@@ -15,7 +16,6 @@ import type { NextFunction, Request, Response } from 'express';
 import {
   MAINTENANCE_ADMIN_HINT,
   MAINTENANCE_MESSAGE,
-  MAINTENANCE_READ_ONLY_MESSAGE,
   MAINTENANCE_TITLE,
   isMaintenanceAdminWritePath,
   isMaintenanceAuthenticatedAllowedPath,
@@ -27,7 +27,6 @@ import {
 import type { AuthenticatedRequest } from './authMiddleware.js';
 
 export const MAINTENANCE_MODE_CODE = 'MAINTENANCE_MODE';
-export const MAINTENANCE_READ_ONLY_CODE = 'MAINTENANCE_READ_ONLY';
 
 export function isServerMaintenanceModeEnabled(): boolean {
   return parseMaintenanceFlag(process.env.MAINTENANCE_MODE);
@@ -48,7 +47,7 @@ export function buildMaintenanceStatus(enabled = isServerMaintenanceModeEnabled(
     title: MAINTENANCE_TITLE,
     message: MAINTENANCE_MESSAGE,
     adminAccess: true,
-    readOnly: true,
+    readOnly: false,
     adminHint: MAINTENANCE_ADMIN_HINT,
   };
 }
@@ -75,10 +74,11 @@ export function createMaintenanceMiddleware(params: {
     }
 
     if (isMaintenanceAuthenticatedWritePath(path)) {
-      // Cambio de contraseña: autenticación real obligatoria. La propia ruta
-      // vuelve a verificar la sesión antes de ejecutar la mutación en Auth.
-      // Se permite para no dejar fuera a un ADMIN con cambio inicial pendiente.
-      return params.requireAuth(req as AuthenticatedRequest, res, next);
+      // No dejar fuera a un ADMIN con cambio inicial pendiente, pero impedir
+      // mutaciones de cuentas ordinarias con una sesión antigua.
+      return params.requireAuth(req as AuthenticatedRequest, res, () =>
+        params.requireAdmin(req as AuthenticatedRequest, res, next)
+      );
     }
 
     if (isMaintenanceAdminWritePath(path)) {
@@ -90,30 +90,13 @@ export function createMaintenanceMiddleware(params: {
     }
 
     if (isMaintenanceAuthenticatedAllowedPath(path)) {
-      if (isReadOnlyHttpMethod(req.method)) {
+      if (isReadOnlyHttpMethod(req.method) && path.split('?')[0].replace(/\/+$/, '') === '/api/auth/me') {
         return params.requireAuth(req as AuthenticatedRequest, res, next);
       }
-      // Ninguna mutación operativa durante el mantenimiento, tampoco ADMIN.
+      // Las rutas mantienen sus validaciones propias; no ampliar el acceso a
+      // usuarios ordinarios sólo porque se encuentren autenticados.
       return params.requireAuth(req as AuthenticatedRequest, res, () =>
-        res.status(503).json({
-          success: false,
-          code: MAINTENANCE_READ_ONLY_CODE,
-          maintenance: true,
-          error: MAINTENANCE_READ_ONLY_MESSAGE,
-        })
-      );
-    }
-
-    if (!isReadOnlyHttpMethod(req.method)) {
-      return params.requireAuth(req as AuthenticatedRequest, res, () =>
-        params.requireAdmin(req as AuthenticatedRequest, res, () =>
-          res.status(503).json({
-            success: false,
-            code: MAINTENANCE_READ_ONLY_CODE,
-            maintenance: true,
-            error: MAINTENANCE_READ_ONLY_MESSAGE,
-          })
-        )
+        params.requireAdmin(req as AuthenticatedRequest, res, next)
       );
     }
 

@@ -3,10 +3,9 @@
  *
  * Modalidad 2 (elegida por el propietario):
  * - Los usuarios ordinarios ven un cartel de mantenimiento y no pueden operar.
- * - La administración puede acceder para verificar datos.
- * - Mientras esté activo, el servidor limita las APIs operativas a ADMIN y
- *   bloquea escrituras mutantes; el navegador instala además una barrera de
- *   escritura sobre Firestore para evitar cambios desde sesiones ya abiertas.
+ * - La administración puede consultar y modificar datos con sus permisos habituales.
+ * - El servidor y las reglas Firestore limitan operaciones a ADMIN, incluso
+ *   para clientes antiguos; la interfaz por sí sola no garantiza el bloqueo.
  *
  * Activación:
  * - Cliente (build Vite): VITE_MAINTENANCE_MODE=true
@@ -25,11 +24,8 @@ export const MAINTENANCE_MESSAGE =
 export const MAINTENANCE_USER_MESSAGE =
   'El acceso de usuarios está temporalmente deshabilitado mientras completamos los trabajos de mantenimiento.';
 
-export const MAINTENANCE_READ_ONLY_MESSAGE =
-  'La aplicación está en mantenimiento y temporalmente es de solo lectura.';
-
 export const MAINTENANCE_ADMIN_HINT =
-  'Acceso reservado a administración para verificación de datos.';
+  'Acceso reservado a administración para gestionar y verificar datos.';
 
 export function parseMaintenanceFlag(raw: unknown): boolean {
   if (typeof raw !== 'string') return false;
@@ -75,8 +71,7 @@ export const MAINTENANCE_PUBLIC_API_PATHS: readonly string[] = [
 
 /**
  * Lecturas autenticadas imprescindibles para restaurar/verificar la sesión.
- * Las mutaciones de protección de datos/alias NO se permiten durante el
- * mantenimiento: se responde 503 aunque la ruta exista.
+ * Para mutaciones, el middleware exige ADMIN y se mantienen los controles de cada ruta.
  */
 export const MAINTENANCE_AUTHENTICATED_ALLOWED_PATHS: readonly string[] = [
   '/api/auth/me',
@@ -102,15 +97,15 @@ export function isMaintenanceAuthenticatedAllowedPath(rawPath: string): boolean 
 }
 
 /**
- * Cambio de contraseña: imprescindible si una cuenta ADMIN tiene pendiente el
- * cambio inicial. Requiere autenticación real en el middleware y en la ruta.
+ * Cambio de contraseña: imprescindible si ADMIN tiene pendiente el cambio
+ * inicial. El middleware exige autenticación y rol ADMIN.
  */
 export const MAINTENANCE_AUTHENTICATED_WRITE_PATHS: readonly string[] = [
   '/api/auth/change-password',
 ];
 
 /**
- * Emisión de token Firebase para que ADMIN pueda seguir leyendo Firestore bajo
+ * Emisión de token Firebase para que ADMIN pueda operar en Firestore bajo
  * las reglas seguras. Nunca se permite a usuarios ordinarios durante el
  * mantenimiento, porque podría eludir el bloqueo de escritura del navegador.
  */

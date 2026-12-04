@@ -6,8 +6,8 @@
  *     --only firestore "node tests/firestore.maintenance.emulator.test.mjs"
  *
  * Verifica sobre el motor real de reglas:
- * - Las lecturas permitidas por firestore.rules se conservan (ADMIN y usuario).
- * - Escrituras operativas denegadas, también para ADMIN; excepciones técnicas permitidas.
+ * - ADMIN conserva sus permisos normales, incluidas escrituras operativas.
+ * - Usuarios y anónimos no acceden a datos operativos; excepciones mínimas de sesión.
  * - El acceso anónimo sigue bloqueado.
  */
 
@@ -78,6 +78,12 @@ async function main() {
         tipoServicio: 'GUARDIA',
         activo: true,
       });
+      await db.doc('auth_links/maint-linked-admin').set({
+        firebaseUid: 'maint-linked-admin', cuentaUid: 'maint-admin',
+      });
+      await db.doc('cuentas/maint-disabled-admin').set({
+        uid: 'maint-disabled-admin', rol: 'ADMIN', tipoServicio: 'GUARDIA', activo: false,
+      });
       await db.doc('cuentas/maint-ug').set({
         uid: 'maint-ug',
         personaId: 'maint-pers-ug',
@@ -115,6 +121,8 @@ async function main() {
     const userDb = testEnv
       .authenticatedContext('maint-ug', { rol: 'USUARIO', activo: true })
       .firestore();
+    const linkedAdminDb = testEnv.authenticatedContext('maint-linked-admin').firestore();
+    const disabledAdminDb = testEnv.authenticatedContext('maint-disabled-admin', { rol: 'ADMIN' }).firestore();
 
     section('1. lecturas conservadas');
     await assertSucceeds(adminDb.doc('cuadrantes/maint-cuad-ug').get());
@@ -122,33 +130,33 @@ async function main() {
     await assertSucceeds(adminDb.doc('cuentas/maint-ug').get());
     await assertSucceeds(adminDb.doc('personas/maint-pers-ug').get());
     await assertSucceeds(adminDb.doc('configuracion_sistema/mantenimiento').get());
-    await assertSucceeds(userDb.doc('cuadrantes/maint-cuad-ug').get());
-    await assertSucceeds(userDb.doc('patrullas/maint-pat-ug').get());
+    await assertFails(userDb.doc('cuadrantes/maint-cuad-ug').get());
+    await assertFails(userDb.doc('patrullas/maint-pat-ug').get());
     await assertSucceeds(userDb.doc('cuentas/maint-ug').get());
-    await assertSucceeds(userDb.doc('personas/maint-pers-ug').get());
+    await assertFails(userDb.doc('personas/maint-pers-ug').get());
 
     section('2. anónimo sigue bloqueado');
     await assertFails(anonDb.doc('cuadrantes/maint-cuad-ug').get());
     await assertFails(anonDb.doc('cuentas/maint-ug').get());
 
-    section('3. escrituras ADMIN operativas denegadas');
-    await assertFails(adminDb.doc('cuadrantes/maint-cuad-ug').update({ grupo: 'US_SEGURIDAD' }));
-    await assertFails(adminDb.doc('cuadrantes/maint-cuad-ug').set({ id: 'overwrite' }));
-    await assertFails(adminDb.doc('patrullas/maint-pat-ug').update({ personaId: 'otro' }));
-    await assertFails(adminDb.doc('patrullas/maint-pat-ug').set({ id: 'overwrite' }));
-    await assertFails(adminDb.doc('cuentas/maint-ug').update({ activo: false }));
-    await assertFails(adminDb.doc('cuentas/maint-ug').update({ ultimoAcceso: '2026-12-03T00:00:00.000Z' }));
-    await assertFails(adminDb.doc('personas/maint-pers-ug').update({ activo: false }));
-    await assertFails(
-      adminDb.doc('configuracion_sistema/mantenimiento').set({ enabled: false })
-    );
-    await assertFails(
-      adminDb.doc('respaldos_sistema/maint-bkp').set({
-        id: 'maint-bkp',
-        tipoServicio: 'GUARDIA',
-        tipo: 'MANUAL',
-      })
-    );
+    section('3. ADMIN opera respetando las reglas normales');
+    await assertSucceeds(adminDb.doc('cuadrantes/maint-cuad-ug').update({ grupo: 'U.G.' }));
+    await assertSucceeds(adminDb.doc('cuadrantes/maint-cuad-ug/servicios/maint-serv').set({ id: 'maint-serv' }));
+    await assertSucceeds(adminDb.doc('patrullas/maint-pat-ug').update({ personaId: 'maint-pers-ug' }));
+    await assertSucceeds(linkedAdminDb.doc('cuadrantes/maint-cuad-ug').get());
+    await assertSucceeds(linkedAdminDb.doc('patrullas/maint-pat-ug').update({ personaId: 'maint-pers-ug' }));
+    await assertFails(disabledAdminDb.doc('cuadrantes/maint-cuad-ug').get());
+    await assertFails(disabledAdminDb.doc('patrullas/maint-pat-ug').update({ personaId: 'otro' }));
+    await assertSucceeds(adminDb.doc('cuentas/maint-ug').update({ activo: true }));
+    await assertSucceeds(adminDb.doc('personas/maint-pers-ug').update({ activo: true }));
+    await assertSucceeds(adminDb.doc('configuracion_sistema/mantenimiento').set({ enabled: true }));
+    await assertSucceeds(adminDb.doc('respaldos_sistema/maint-bkp').set({
+      id: 'maint-bkp', tipoServicio: 'GUARDIA', tipo: 'MANUAL',
+    }));
+    // Las restricciones de integridad originales siguen vigentes para ADMIN.
+    await assertFails(adminDb.doc('cuadrantes/maint-cuad-ug').delete());
+    await assertFails(adminDb.doc('patrullas/maint-pat-ug').delete());
+    await assertFails(adminDb.doc('cuentas/maint-ug').delete());
 
     section('4. sesión y autenticación técnica permitidas');
     await assertSucceeds(
@@ -157,22 +165,22 @@ async function main() {
     await assertSucceeds(
       userDb.doc('cuentas/maint-ug').update({ tokenValidAfter: 1893456000, requiereCambioCredenciales: false })
     );
-    await assertSucceeds(
+    await assertFails(
       userDb.doc('cuentas/maint-ug/fcmTokens/tok-maint').set({
         uid: 'maint-ug',
         token: 'token-sintetico-mantenimiento',
       })
     );
-    await assertSucceeds(
+    await assertFails(
       userDb.doc('cuentas/maint-ug/fcmTokens/tok-maint').delete()
     );
-    await assertSucceeds(
+    await assertFails(
       userDb.doc('cuentas/maint-ug/sesiones_revocadas/hash-maint').set({
         tokenHash: 'hash-maint',
         exp: Math.floor(Date.now() / 1000) + 3600,
       })
     );
-    await assertSucceeds(
+    await assertFails(
       userDb.doc('cuentas/maint-ug/rate_limits/login').set({
         bucketKey: 'login',
         bucket: 'login',
@@ -232,7 +240,7 @@ async function main() {
     );
 
     console.log(
-      `[PASS] Reglas de mantenimiento verificadas: lecturas conservadas y escrituras denegadas (${checkIndex} aserciones).`
+      `[PASS] Reglas de mantenimiento verificadas: ADMIN operativo, usuarios y anónimos bloqueados (${checkIndex} aserciones).`
     );
   } finally {
     await testEnv.cleanup();

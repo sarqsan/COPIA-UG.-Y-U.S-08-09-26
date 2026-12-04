@@ -515,14 +515,6 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
         personaEmpleo: 'ROL 1', estado: 'PROGRAMADA',
       }]));
     });
-    const syncRequests: string[] = [];
-    const backupWriteWarnings: string[] = [];
-    page.on('request', (req) => {
-      if (req.url().includes('/api/admin/indices/sincronizar')) syncRequests.push(req.url());
-    });
-    page.on('console', (msg) => {
-      if (msg.text().includes('Persistencia Firestore diferida para backup')) backupWriteWarnings.push(msg.text());
-    });
     await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
     await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
     await expect(page.getByText('Modo mantenimiento activo')).toBeVisible();
@@ -536,8 +528,6 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     await expect(page.getByText('ZZ E2E Patrulla actual').first()).toBeVisible({ timeout: 30000 });
     await expect(page.getByText('ZZ E2E Patrulla solo en caché')).toHaveCount(0);
     await expect(page.getByText(/Lectura obligatoria del Aviso de Privacidad/i)).toHaveCount(0);
-    expect(syncRequests).toEqual([]);
-    expect(backupWriteWarnings).toEqual([]);
   });
 
   test('si se pierde la conexión no presenta la caché como cuadrante verificado', async ({ page, context }) => {
@@ -561,35 +551,25 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     await context.setOffline(false);
   });
 
-  test('reglas rechazan escrituras operativas incluso con sesión ADMIN o usuario antigua', async ({ request }) => {
-    const docUrl = `${EMULATOR_REST}/personas/e2e-p-gu1`;
+  test('ADMIN modifica cuadrantes y patrullas; usuario y anónimo no acceden', async ({ request }) => {
     const admin = TOKENS['e2eadmin'].idToken;
     const user = TOKENS['e2euguno'].idToken;
     const headers = (token) => ({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' });
-    const before = await request.get(docUrl, { headers: headers(admin) });
-    expect(before.status()).toBe(200);
-    const data = await before.json();
-    expect(data.fields.nombre.stringValue).toBe('ZZ E2E Guardia Uno');
-    for (const token of [admin, user]) {
-      const mutation = await request.patch(`${docUrl}?updateMask.fieldPaths=nombre`, {
-        headers: headers(token), data: { fields: { nombre: { stringValue: 'NO PERMITIDO' } } },
-      });
-      expect(mutation.status()).toBe(403);
-    }
-    const after = await request.get(docUrl, { headers: headers(admin) });
-    expect((await after.json()).fields.nombre.stringValue).toBe('ZZ E2E Guardia Uno');
     for (const path of ['cuadrantes/e2e-maint-cuadrante', 'patrullas/e2e-maint-patrulla']) {
-      const beforeOperational = await request.get(`${EMULATOR_REST}/${path}`, { headers: headers(admin) });
-      expect(beforeOperational.status()).toBe(200);
-      const mutation = await request.patch(`${EMULATOR_REST}/${path}?updateMask.fieldPaths=estado`, {
-        headers: headers(admin), data: { fields: { estado: { stringValue: 'NO PERMITIDO' } } },
-      });
-      expect(mutation.status()).toBe(403);
-      const afterOperational = await request.get(`${EMULATOR_REST}/${path}`, { headers: headers(admin) });
-      expect(await afterOperational.json()).toEqual(await beforeOperational.json());
+      const doc = `${EMULATOR_REST}/${path}`;
+      const before = await request.get(doc, { headers: headers(admin) });
+      expect(before.status()).toBe(200);
+      expect((await request.get(doc, { headers: headers(user) })).status()).toBe(403);
+      expect((await request.get(doc)).status()).toBe(403);
+      const data = { fields: { observaciones: { stringValue: 'ZZ E2E edición ADMIN' } } };
+      expect((await request.patch(`${doc}?updateMask.fieldPaths=observaciones`, { headers: headers(user), data })).status()).toBe(403);
+      expect((await request.patch(`${doc}?updateMask.fieldPaths=observaciones`, { headers: headers(admin), data })).status()).toBe(200);
+      const after = await request.get(doc, { headers: headers(admin) });
+      expect((await after.json()).fields.observaciones.stringValue).toBe('ZZ E2E edición ADMIN');
     }
     const apiWrite = await request.post('/api/admin/indices/sincronizar', { headers: headers(admin), data: {} });
-    expect(apiWrite.status()).toBe(503);
-    expect((await apiWrite.json()).code).toBe('MAINTENANCE_READ_ONLY');
+    expect(apiWrite.status()).toBe(200);
+    expect((await apiWrite.json()).success).toBe(true);
+    expect((await request.post('/api/admin/indices/sincronizar', { headers: headers(user), data: {} })).status()).toBe(403);
   });
 });

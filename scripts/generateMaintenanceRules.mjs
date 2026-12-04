@@ -3,10 +3,9 @@
  * Genera firestore.maintenance.rules a partir de firestore.rules.
  *
  * Invariantes:
- * - Se conservan exactamente las mismas lecturas y condiciones.
- * - Las escrituras operativas quedan en `if false`; sólo se conservan las
- *   excepciones técnicas enumeradas en TECHNICAL_WRITE_EXCEPTIONS.
- * - No se alteran helpers, estructura ni reglas de lectura.
+ * - ADMIN conserva los permisos y validaciones de las reglas normales.
+ * - Usuarios quedan bloqueados salvo el mínimo necesario para la sesión.
+ * - No se alteran helpers ni la estructura.
  *
  * Uso:
  *   node scripts/generateMaintenanceRules.mjs [--check]
@@ -22,41 +21,15 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SOURCE = path.join(ROOT, 'firestore.rules');
 const TARGET = path.join(ROOT, 'firestore.maintenance.rules');
 
-const READ_OPS = new Set(['read', 'get', 'list']);
-const WRITE_OPS = new Set(['write', 'create', 'update', 'delete']);
-const WRITE_EXPANSION = ['create', 'update', 'delete'];
-
-/**
- * Excepciones técnicas imprescindibles para que la administración pueda
- * autenticarse, renovar sesión y cerrar sesión durante el mantenimiento.
- * NUNCA se exceptúan colecciones operativas (cuadrantes, patrullas, personas,
- * cuentas de terceros, configuración, notificaciones, alias, ausencias...).
- *
- * Clave: ruta completa del match. Valor: operaciones que conservan su regla.
- * Para /cuentas/{uid} sólo se permite el ciclo de vida de la PROPIA sesión.
- */
-const TECHNICAL_WRITE_EXCEPTIONS = new Map([
-  ['/cuentas/{uid}', new Set(['update'])],
-  ['/cuentas/{uid}/fcmTokens/{tokenId}', new Set(['create', 'update', 'delete'])],
-  ['/cuentas/{uid}/sesiones_revocadas/{tokenHash}', new Set(['create'])],
-  ['/cuentas/{uid}/rate_limits/{bucketKey}', new Set(['create', 'update'])],
-  ['/fcmTokens/{tokenId}', new Set(['create', 'update', 'delete'])],
-  ['/push_buzones/{uid}', new Set(['create', 'update'])],
-  ['/auditLogs/{logId}', new Set(['create'])],
-]);
-
+// Rutas mínimas para identificar la sesión existente. No permiten consultar
+// datos operativos ni modificar perfiles o privilegios de usuarios ordinarios.
 const HEADER = `// ============================================================================
-// FIRESTORE RULES — MODO MANTENIMIENTO (MODALIDAD 2)
+// FIRESTORE RULES — MODO MANTENIMIENTO, ADMIN OPERATIVO
 // ARCHIVO GENERADO POR scripts/generateMaintenanceRules.mjs
-//
 // Origen: firestore.rules (SHA-256: {{SHA256}})
-// Lecturas: idénticas a las reglas normales.
-// Escrituras operativas: denegadas, incluidas las de ADMIN.
-// Escrituras técnicas: se conservan las excepciones indicadas en el generador.
-//
-// Activación: publicar este ruleset mientras dure el mantenimiento.
-// Desactivación: volver a publicar firestore.rules.
-// No ejecuta migraciones ni modifica datos.
+// Las reglas ordinarias siguen aplicándose a ADMIN; las consultas y escrituras
+// operativas de usuarios no ADMIN quedan denegadas. Excepciones de sesión:
+// lectura de la cuenta y del vínculo propios, y actualización del ciclo de sesión.
 // ============================================================================
 
 `;
@@ -85,27 +58,23 @@ function renderAllow(indent, ops, condition, trailing = '') {
   return `${indent}allow ${ops.join(', ')}: if ${condition};${trailing}`;
 }
 
-function expandedWriteOps(ops) {
-  const expanded = [];
-  for (const op of ops) {
-    if (op === 'write') expanded.push(...WRITE_EXPANSION);
-    else expanded.push(op);
+function maintenanceCondition(matchPath, ops, originalCondition) {
+  const condition = originalCondition.replace(/\s+/g, ' ').trim();
+  if (condition === 'false') return 'false';
+  // El usuario necesita saber qué cuenta le corresponde y cerrar sesión. No
+  // conserva acceso a fichas, cuadrantes, patrullas ni otras rutas operativas.
+  if (matchPath === '/cuentas/{uid}' && ops.length === 1 && ops[0] === 'read') {
+    return originalCondition;
   }
-  return [...new Set(expanded)];
-}
-
-function isTechnicalException(matchPath, op) {
-  const allowed = TECHNICAL_WRITE_EXCEPTIONS.get(matchPath);
-  return Boolean(allowed && allowed.has(op));
-}
-
-function technicalExceptionCondition(matchPath, op, originalCondition) {
-  if (matchPath === '/cuentas/{uid}' && op === 'update') {
-    // Sólo auto-servicio de sesión del propio usuario. Se elimina la rama
-    // administrativa que permitiría modificar cualquier campo de /cuentas.
-    return 'isSignedIn() && isSelfAccount(uid) && isCuentaActiveByUid(uid) && (hasOnlyAllowedUserSelfProfileChanges() || hasOnlyAllowedUserSessionLifecycleChanges())';
+  if (matchPath === '/auth_links/{firebaseUid}' && ops.length === 1 && ops[0] === 'get') {
+    return originalCondition;
   }
-  return originalCondition;
+  if (matchPath === '/cuentas/{uid}' && ops.length === 1 && ops[0] === 'update') {
+    return `((isAdmin() && (${originalCondition})) || (isSignedIn() && isSelfAccount(uid) && isCuentaActiveByUid(uid) && hasOnlyAllowedUserSessionLifecycleChanges()))`;
+  }
+  // No se conceden permisos nuevos a ADMIN: se conserva la condición de la
+  // regla normal, añadiendo la restricción de rol para todas las operaciones.
+  return `isAdmin() && (${originalCondition})`;
 }
 
 function transformAllowStatements(source) {
@@ -165,71 +134,12 @@ function transformAllowStatements(source) {
       continue;
     }
 
-    const readOps = parsed.ops.filter((op) => READ_OPS.has(op));
-    const writeOps = expandedWriteOps(parsed.ops.filter((op) => WRITE_OPS.has(op)));
-    const unknownOps = parsed.ops.filter((op) => !READ_OPS.has(op) && !WRITE_OPS.has(op));
-    const normalizedCondition = parsed.condition.replace(/\s+/g, ' ').trim();
-
-    if (unknownOps.length > 0 || writeOps.length === 0 || normalizedCondition === 'false') {
-      output.push(statement);
-      i = j + 1;
-      continue;
-    }
-
-    if (readOps.length > 0) {
-      output.push(renderAllow(parsed.indent, readOps, parsed.condition));
-    }
-
-    const preservedOps = writeOps.filter((op) => isTechnicalException(matchPath, op));
-    const blockedOps = writeOps.filter((op) => !isTechnicalException(matchPath, op));
-
-    if (preservedOps.length > 0) {
-      const conditionsByOp = new Map();
-      for (const op of preservedOps) {
-        const condition = technicalExceptionCondition(matchPath, op, parsed.condition);
-        const key = condition;
-        if (!conditionsByOp.has(key)) conditionsByOp.set(key, []);
-        conditionsByOp.get(key).push(op);
-      }
-      for (const [condition, ops] of conditionsByOp.entries()) {
-        output.push(renderAllow(parsed.indent, ops, condition));
-      }
-    }
-    if (blockedOps.length > 0) {
-      output.push(renderAllow(parsed.indent, blockedOps, 'false', parsed.trailing));
-    }
+    const condition = maintenanceCondition(matchPath, parsed.ops, parsed.condition);
+    output.push(renderAllow(parsed.indent, parsed.ops, condition, parsed.trailing));
     i = j + 1;
   }
 
   return output.join('\n');
-}
-
-function collectAllowContracts(source) {
-  const contracts = [];
-  const lines = source.split('\n');
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i];
-    if (!/^(\s*)allow\s+[^:]+:/.test(line)) {
-      i += 1;
-      continue;
-    }
-    let statement = line;
-    let j = i;
-    while (!statement.includes(';') && j + 1 < lines.length) {
-      j += 1;
-      statement += `\n${lines[j]}`;
-    }
-    const parsed = parseAllowStatement(statement);
-    if (parsed) {
-      contracts.push({
-        ops: [...parsed.ops].sort(),
-        condition: parsed.condition.replace(/\s+/g, ' ').trim(),
-      });
-    }
-    i = j + 1;
-  }
-  return contracts;
 }
 
 function collectAllowContractsWithPath(source) {
@@ -283,42 +193,17 @@ function collectAllowContractsWithPath(source) {
 }
 
 function assertMaintenanceInvariants(normalSource, maintenanceSource) {
-  const normal = collectAllowContracts(normalSource);
+  const normal = collectAllowContractsWithPath(normalSource);
   const maintenance = collectAllowContractsWithPath(maintenanceSource);
-
-  for (const contract of maintenance) {
-    const writeOps = contract.ops.filter((op) => WRITE_OPS.has(op) || op === 'write');
-    if (writeOps.length === 0 || contract.condition === 'false') continue;
-
-    for (const op of writeOps) {
-      const expanded = op === 'write' ? WRITE_EXPANSION : [op];
-      for (const expandedOp of expanded) {
-        if (!isTechnicalException(contract.path, expandedOp)) {
-          throw new Error(
-            `Escritura operativa no bloqueada en ${contract.path}: allow ${contract.ops.join(', ')}: if ${contract.condition};`
-          );
-        }
-      }
+  if (normal.length !== maintenance.length) throw new Error('Número de reglas alterado.');
+  for (let i = 0; i < normal.length; i++) {
+    const before = normal[i];
+    const after = maintenance[i];
+    const expected = maintenanceCondition(before.path, before.ops, before.condition).replace(/\s+/g, ' ').trim();
+    if (before.path !== after.path || JSON.stringify(before.ops) !== JSON.stringify(after.ops) || after.condition !== expected) {
+      throw new Error(`Contrato inesperado en ${before.path}: ${after.condition}`);
     }
   }
-
-  const readContracts = (contracts) =>
-    contracts
-      .filter((contract) => contract.ops.some((op) => READ_OPS.has(op)))
-      .map(
-        (contract) =>
-          `${contract.ops.filter((op) => READ_OPS.has(op)).sort().join(',')}|${contract.condition}`
-      )
-      .sort();
-
-  const normalReads = readContracts(normal);
-  const maintenanceReads = readContracts(maintenance);
-  if (JSON.stringify(normalReads) !== JSON.stringify(maintenanceReads)) {
-    throw new Error(
-      'El ruleset de mantenimiento no conserva exactamente las lecturas del ruleset normal.'
-    );
-  }
-
   return { normalContracts: normal.length, maintenanceContracts: maintenance.length };
 }
 
@@ -336,12 +221,12 @@ if (checkOnly) {
     process.exit(1);
   }
   console.log(
-    `[maintenance-rules] OK: ${stats.maintenanceContracts} reglas; lecturas idénticas y escrituras operativas denegadas.`
+    `[maintenance-rules] OK: ${stats.maintenanceContracts} reglas; reglas originales acotadas a ADMIN y excepciones de sesión verificadas.`
   );
 } else {
   fs.writeFileSync(TARGET, maintenance);
   console.log(`[maintenance-rules] Generado ${path.relative(ROOT, TARGET)}.`);
   console.log(
-    `[maintenance-rules] OK: ${stats.maintenanceContracts} reglas; lecturas idénticas y escrituras operativas denegadas.`
+    `[maintenance-rules] OK: ${stats.maintenanceContracts} reglas; reglas originales acotadas a ADMIN y excepciones de sesión verificadas.`
   );
 }

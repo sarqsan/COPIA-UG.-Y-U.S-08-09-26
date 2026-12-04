@@ -194,7 +194,7 @@ async function main() {
         assert.equal(status.status, 200);
         assert.equal(status.json?.enabled, true);
         assert.equal(status.json?.adminAccess, true);
-        assert.equal(status.json?.readOnly, true);
+        assert.equal(status.json?.readOnly, false);
       });
 
       await test('M-05 ruta operativa anónima se bloquea antes de llegar al controlador', async () => {
@@ -243,7 +243,7 @@ async function main() {
         assert.equal(res.json?.success, true);
       });
 
-      await test('M-11 escrituras operativas quedan bloqueadas incluso para ADMIN', async () => {
+      await test('M-11 ADMIN puede realizar escrituras operativas en API, usuario no', async () => {
         const post = await request(
           baseUrl,
           'POST',
@@ -251,8 +251,8 @@ async function main() {
           {},
           adminToken
         );
-        assert.equal(post.status, 503);
-        assert.equal(post.json?.code, 'MAINTENANCE_READ_ONLY');
+        assert.equal(post.status, 200);
+        assert.equal(post.json?.success, true);
 
         const postUser = await request(
           baseUrl,
@@ -272,8 +272,12 @@ async function main() {
           {},
           userToken
         );
-        assert.notEqual(changePassword.status, 503);
-        assert.notEqual(changePassword.status, 403);
+        assert.equal(changePassword.status, 403);
+        const adminChangePassword = await request(
+          baseUrl, 'POST', '/api/auth/change-password', {}, adminToken
+        );
+        assert.notEqual(adminChangePassword.status, 503);
+        assert.notEqual(adminChangePassword.status, 403);
 
         const adminTokenRes = await request(
           baseUrl,

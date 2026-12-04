@@ -199,9 +199,6 @@ export const AdminLayout: React.FC = () => {
   };
 
   const ensureAdminSessionMaintenance = () => {
-    // No iniciar sincronizaciones ni copias automáticas mientras la aplicación
-    // está en modo de sólo lectura. No marcar como completada ninguna tarea.
-    if (MAINTENANCE_MODE) return;
     if (currentCuenta?.rol === 'ADMIN' && !isImpersonating) {
       // Sincronización idempotente y exclusiva de ADMIN de /directorio_operativo y cupos Zero-IAM.
       // Una vez por sesión de pestaña y cuenta administradora, no una por remontaje.
@@ -638,8 +635,8 @@ export const AdminLayout: React.FC = () => {
                 <div>
                   <div className="font-bold">Modo mantenimiento activo</div>
                   <div className="mt-0.5 leading-relaxed">
-                    Los usuarios ordinarios están bloqueados. El acceso es de solo lectura:
-                    puedes verificar cuadrantes, patrullas y cuentas, pero no guardar cambios.
+                    Los usuarios ordinarios están bloqueados. Administración puede consultar y
+                    modificar los datos con sus permisos habituales.
                   </div>
                 </div>
               </div>

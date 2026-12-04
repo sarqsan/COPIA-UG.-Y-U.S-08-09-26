@@ -8,20 +8,6 @@ const REPO_ROOT = path.resolve(CURRENT_DIR, '..');
 const NORMAL_RULES = path.join(REPO_ROOT, 'firestore.rules');
 const MAINTENANCE_RULES = path.join(REPO_ROOT, 'firestore.maintenance.rules');
 
-const READ_OPS = new Set(['read', 'get', 'list']);
-const WRITE_OPS = new Set(['write', 'create', 'update', 'delete']);
-const WRITE_EXPANSION = ['create', 'update', 'delete'];
-
-const TECHNICAL_WRITE_EXCEPTIONS = new Map<string, Set<string>>([
-  ['/cuentas/{uid}', new Set(['update'])],
-  ['/cuentas/{uid}/fcmTokens/{tokenId}', new Set(['create', 'update', 'delete'])],
-  ['/cuentas/{uid}/sesiones_revocadas/{tokenHash}', new Set(['create'])],
-  ['/cuentas/{uid}/rate_limits/{bucketKey}', new Set(['create', 'update'])],
-  ['/fcmTokens/{tokenId}', new Set(['create', 'update', 'delete'])],
-  ['/push_buzones/{uid}', new Set(['create', 'update'])],
-  ['/auditLogs/{logId}', new Set(['create'])],
-]);
-
 interface AllowContract {
   path: string;
   ops: string[];
@@ -96,15 +82,6 @@ function collectContracts(source: string): AllowContract[] {
   return contracts;
 }
 
-function expanded(ops: string[]): string[] {
-  const result: string[] = [];
-  for (const op of ops) {
-    if (op === 'write') result.push(...WRITE_EXPANSION);
-    else result.push(op);
-  }
-  return [...new Set(result)];
-}
-
 let passed = 0;
 let failed = 0;
 function test(name: string, fn: () => void) {
@@ -140,87 +117,48 @@ test('MR-01 existe ruleset de mantenimiento generado y estructuralmente válido'
   assert.ok(maintenanceSource.includes('match /{document=**}'));
 });
 
-test('MR-02 lecturas idénticas a firestore.rules', () => {
-  const readContracts = (contracts: AllowContract[]) =>
-    contracts
-      .filter((c) => c.ops.some((op) => READ_OPS.has(op)))
-      .map(
-        (c) =>
-          `${c.path}|${c.ops.filter((op) => READ_OPS.has(op)).sort().join(',')}|${c.condition}`
-      )
-      .sort();
-  assert.deepEqual(readContracts(maintenance), readContracts(normal));
-});
-
-test('MR-03 toda escritura operativa queda denegada', () => {
-  for (const contract of maintenance) {
-    const writeOps = expanded(contract.ops).filter((op) => WRITE_OPS.has(op));
-    if (writeOps.length === 0 || contract.condition === 'false') continue;
-    for (const op of writeOps) {
-      const allowed = TECHNICAL_WRITE_EXCEPTIONS.get(contract.path);
-      assert.ok(
-        allowed?.has(op),
-        `Escritura operativa permitida fuera de excepción en ${contract.path}: ${contract.ops.join(', ')}`
-      );
+test('MR-02 conserva todas las operaciones y condiciones originales para ADMIN', () => {
+  assert.equal(maintenance.length, normal.length);
+  for (let i = 0; i < normal.length; i++) {
+    const before = normal[i];
+    const after = maintenance[i];
+    assert.equal(after.path, before.path);
+    assert.deepEqual(after.ops, before.ops);
+    if (before.condition === 'false') {
+      assert.equal(after.condition, 'false');
+    } else if ((before.path === '/cuentas/{uid}' && before.ops.join(',') === 'read') ||
+               (before.path === '/auth_links/{firebaseUid}' && before.ops.join(',') === 'get')) {
+      assert.equal(after.condition, before.condition);
+    } else if (before.path === '/cuentas/{uid}' && before.ops.join(',') === 'update') {
+      assert.ok(after.condition.includes(`isAdmin() && (${before.condition})`));
+      assert.ok(after.condition.includes('hasOnlyAllowedUserSessionLifecycleChanges()'));
+    } else {
+      assert.equal(after.condition, `isAdmin() && (${before.condition})`, before.path);
     }
   }
 });
 
-test('MR-04 las excepciones técnicas existen y están acotadas', () => {
-  const allowedWrites = maintenance.filter(
-    (c) =>
-      c.condition !== 'false' &&
-      expanded(c.ops).some((op) => WRITE_OPS.has(op))
-  );
-  assert.equal(allowedWrites.length, 10);
-  const expectedPaths = new Set(TECHNICAL_WRITE_EXCEPTIONS.keys());
-  for (const contract of allowedWrites) {
-    assert.ok(expectedPaths.has(contract.path), `Ruta técnica no autorizada: ${contract.path}`);
-  }
-});
-
-test('MR-05 /cuentas sólo permite auto-servicio de sesión (sin rama administrativa)', () => {
-  const accountWrites = maintenance.filter(
-    (c) =>
-      c.path === '/cuentas/{uid}' &&
-      c.ops.includes('update') &&
-      c.condition !== 'false'
-  );
-  assert.equal(accountWrites.length, 1);
-  assert.ok(accountWrites[0].condition.includes('isSelfAccount(uid)'));
-  assert.ok(accountWrites[0].condition.includes('hasOnlyAllowedUserSessionLifecycleChanges()'));
-  assert.ok(!accountWrites[0].condition.includes('cuentaIsAdmin(cta)'));
-});
-
-test('MR-06 cuadrantes, patrullas, personas, configuración y alias bloqueados', () => {
-  const blockedPaths = [
-    '/cuadrantes/{cuadranteId}',
-    '/cuadrantes/{cuadranteId}/servicios/{servicioId}',
-    '/patrullas/{patrullaId}',
-    '/patrullas_config/{configId}',
-    '/personas/{personaId}',
-    '/configuracion_sistema/{docId}',
-    '/decisiones_alias/{uid}',
-    '/propuestas_alias/{propuestaId}',
-    '/aceptaciones_proteccion_datos/{uid}',
-    '/notificaciones/{notifId}',
-  ];
-  for (const target of blockedPaths) {
-    const writes = maintenance.filter(
-      (c) => c.path === target && expanded(c.ops).some((op) => WRITE_OPS.has(op))
-    );
-    assert.ok(writes.length > 0, `No hay reglas de escritura para ${target}`);
-    for (const contract of writes) {
-      assert.equal(
-        contract.condition,
-        'false',
-        `${target} debe tener escritura bloqueada (${contract.ops.join(', ')})`
-      );
+test('MR-03 las colecciones operativas exigen ADMIN en todas sus operaciones', () => {
+  for (const target of [
+    '/cuadrantes/{cuadranteId}', '/cuadrantes/{cuadranteId}/servicios/{servicioId}',
+    '/patrullas/{patrullaId}', '/personas/{personaId}', '/configuracion_sistema/{docId}',
+    '/notificaciones/{notifId}', '/propuestas_alias/{propuestaId}',
+  ]) {
+    const contracts = maintenance.filter((c) => c.path === target);
+    assert.ok(contracts.length > 0, `No existen reglas para ${target}`);
+    for (const contract of contracts) {
+      assert.ok(contract.condition === 'false' || contract.condition.startsWith('isAdmin() && ('), target);
     }
   }
 });
 
-test('MR-07 no existe allow read, write: if true', () => {
+test('MR-04 los usuarios sólo mantienen los mínimos permisos de sesión', () => {
+  const account = maintenance.filter((c) => c.path === '/cuentas/{uid}');
+  const update = account.find((c) => c.ops.join(',') === 'update');
+  assert.ok(update?.condition.includes('isSelfAccount(uid)'));
+  assert.ok(update?.condition.includes('hasOnlyAllowedUserSessionLifecycleChanges()'));
+  assert.ok(!update?.condition.includes('hasOnlyAllowedUserSelfProfileChanges()'));
+  assert.ok(maintenanceSource.includes('match /{document=**}'));
   assert.ok(!/allow\s+read\s*,\s*write\s*:\s*if\s+true\b/.test(maintenanceSource));
 });
 
