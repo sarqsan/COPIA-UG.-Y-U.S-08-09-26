@@ -53,6 +53,7 @@ import {
   BellRing,
   Send,
   Tag,
+  Wrench,
 } from 'lucide-react';
 import { RevisionAliasAdminPanel } from '../admin/RevisionAliasAdminPanel';
 import { DataAccessIssueBanner } from './DataAccessIssueBanner';
@@ -63,6 +64,7 @@ import {
   useAdminMaintenanceDiagnostics,
 } from '../../services/adminMaintenanceDiagnostics';
 import { DIRECTORY_PROJECTION_CONTRACT_VERSION } from '../../constants/dataIntegrity';
+import { MAINTENANCE_MODE } from '../../constants/maintenance';
 
 // Pages
 import { AdminDashboardPage } from '../../pages/AdminDashboardPage';
@@ -624,6 +626,21 @@ export const AdminLayout: React.FC = () => {
         {/* Dynamic Body Content */}
         <main className="flex-1 overflow-y-auto p-4 pb-24 sm:p-6 lg:p-8 md:pb-8">
           <div className="mx-auto max-w-6xl space-y-4">
+            {MAINTENANCE_MODE && (
+              <div
+                role="status"
+                className="flex items-start gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 shadow-xs dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-100"
+              >
+                <Wrench className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <div>
+                  <div className="font-bold">Modo mantenimiento activo</div>
+                  <div className="mt-0.5 leading-relaxed">
+                    Los usuarios ordinarios están bloqueados. Administración puede consultar y
+                    modificar los datos con sus permisos habituales.
+                  </div>
+                </div>
+              </div>
+            )}
             {!loading && <DataAccessIssueBanner empty={personas.length === 0} />}
             {!loading && maintenanceIssues.length > 0 && (
               <div

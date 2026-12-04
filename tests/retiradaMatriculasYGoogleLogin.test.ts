@@ -30,8 +30,7 @@ const REPO_ROOT = process.cwd();
 // restauración + control individual de acceso» exigió cerrar la vía cliente directa en
 // firestore.rules (la suspensión de acceso es estado INDEPENDIENTE de activo; comprobación
 // en servidor y, en defensa en profundidad, también en reglas). Los cambios acotan acceso
-// de cuentas suspendidas/claims sin tocar ningún bloque operativo de matrículas (RG-05 sigue
-// fijando esos bloques). Huella verificada por revisión y por FR-19 de
+// de cuentas suspendidas/claims. Huella verificada por revisión y por FR-19 de
 // tests/firestoreRulesVerification.test.ts.
 //
 // ACTUALIZACIÓN 2026-12-02 (incidencia «aplicación vacía» — Opción B): la reversión del
@@ -40,10 +39,10 @@ const REPO_ROOT = process.cwd();
 // denegadas para TODAS las cuentas (acceso permitido en Auth pero sin datos). La corrección
 // retira ÚNICAMENTE la exigencia de constancia v4 manteniendo suspensión, aislamiento
 // U.G./U.S., mínimo privilegio e inmutabilidad (ver docs/correccion-reglas-reversion-aviso-v4-2026-12-02.md).
-// RG-05 sigue fijando los bloques de matrículas intactos. Huella nueva verificada por
+// Actualización posterior: RG-05 ahora verifica denegación por defecto, sin borrar datos. Huella verificada por
 // FR-08/FR-19 (tests/firestoreRulesVerification.test.ts) y por la suite de emulador.
 const EXPECTED_FIRESTORE_RULES_SHA256 =
-  '01e48da58e05206664417ab2faf60cdea9f210575f110ec4c6c3ef64fd18e98a';
+  '55482fe4bce52416f041490dd2a1dcdd29dc65fc85685f59b67bdc9a5b29ba24';
 const EXPECTED_AVISO_FILE_SHA256 =
   '09868a8a1dd5f5d7274f422b2a5862e578119d8c504a7d769ba90ffd432dd666';
 const EXPECTED_AVISO_TEXT_SHA256 =
@@ -405,11 +404,11 @@ async function run() {
   // -------------------------------------------------------------------------
   // RG-05: Confirmación de bloqueos de firestore.rules y ausencia de capturas
   // -------------------------------------------------------------------------
-  await test('RG-05: Bloqueos documentados en firestore.rules intacto y 0 imágenes/capturas de matrículas en public/', () => {
+  await test('RG-05: Colecciones retiradas denegadas por defecto y sin capturas en public/', () => {
     const rules = fs.readFileSync(path.join(REPO_ROOT, 'firestore.rules'), 'utf8');
-    assert.ok(rules.includes('match /matriculas_autorizadas/{matriculaId}'));
-    assert.ok(rules.includes('match /matriculas_indice_verificacion/{plateHash}'));
-    assert.ok(rules.includes('match /matriculas_auditoria/{logId}'));
+    assert.ok(!rules.includes('match /matriculas_autorizadas/{matriculaId}'));
+    assert.ok(!rules.includes('match /matriculas_indice_verificacion/{plateHash}'));
+    assert.ok(!rules.includes('match /matriculas_auditoria/{logId}'));
 
     // Ninguna imagen de capturas en public/
     const publicDir = path.join(REPO_ROOT, 'public');

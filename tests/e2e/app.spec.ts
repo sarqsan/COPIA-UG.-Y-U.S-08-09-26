@@ -11,6 +11,7 @@
 import { test, expect } from '@playwright/test';
 import fs from 'fs';
 import path from 'path';
+import ExcelJS from 'exceljs';
 
 const artifactDir = process.env.E2E_ARTIFACT_DIR;
 if (!artifactDir || !fs.existsSync(path.join(artifactDir, 'manifest.json'))) {
@@ -19,6 +20,7 @@ if (!artifactDir || !fs.existsSync(path.join(artifactDir, 'manifest.json'))) {
 const manifest: any = JSON.parse(fs.readFileSync(path.join(artifactDir, 'manifest.json'), 'utf8'));
 const TOKENS: Record<string, any> = manifest.tokens;
 const PROJECT_ID = manifest.projectId;
+const MAINTENANCE_E2E = process.env.E2E_MAINTENANCE === 'true';
 const EMULATOR_REST = `http://127.0.0.1:8080/v1/projects/${PROJECT_ID}/databases/${manifest.database}/documents`;
 
 const FAKE_MOCK_NAMES = ['Administrador 1', 'Administrador 2', 'admin1', 'admin2'];
@@ -195,6 +197,9 @@ async function stubIdentityProvider(page) {
 async function login(page, username, password) {
   await stubIdentityProvider(page);
   await page.goto('/');
+  if (MAINTENANCE_E2E) {
+    await page.getByRole('button', { name: /Acceso reservado a administración/i }).click();
+  }
   await page.getByPlaceholder('Introduce tu usuario').fill(username);
   await page.getByPlaceholder('Introduce tu contraseña').fill(password);
   await page.getByRole('button', { name: /Iniciar Sesión/i }).click();
@@ -207,6 +212,7 @@ async function expectMockNamesAbsent(page) {
 }
 
 test.describe('E2E sintético (emulador) — incidencia acceso U.G./U.S.', () => {
+  test.skip(MAINTENANCE_E2E, 'Esta suite comprueba el modo normal.');
   test('ADMIN inicia sesión, ve cuentas sintéticas de U.G. y U.S. (aisladas por pestaña) y nunca ficticias', async ({ page }) => {
     await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
 
@@ -436,5 +442,402 @@ test.describe('E2E sintético (emulador) — incidencia acceso U.G./U.S.', () =>
     // Sin rastro de contraseñas ni hashes en la respuesta al cliente
     expect(okBody.cuenta?.passwordHash).toBeUndefined();
     expect(okBody.cuenta?.password).toBeUndefined();
+  });
+
+  test('una lista vacía de personal confirmada no produce error ni datos de caché', async ({ page }) => {
+    await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
+    await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
+    await page.getByRole('button', { name: /Cuentas de Acceso/i }).click();
+    await expect(page.getByText('ZZ E2E Guardia Uno').first()).toBeVisible({ timeout: 30000 });
+
+    // El borrado es exclusivamente de datos sintéticos del emulador local.
+    // Abortamos antes de crear el cliente si no se cumplen ambas condiciones.
+    if (!/^(127\.0\.0\.1|localhost):8080$/.test(process.env.FIRESTORE_EMULATOR_HOST || '') ||
+        PROJECT_ID !== 'startup-sanctuary-sln7n') {
+      throw new Error('Prueba de vacío rechazada: no se ha acreditado el emulador local.');
+    }
+    const { initializeApp, deleteApp } = await import('firebase-admin/app');
+    const { getFirestore } = await import('firebase-admin/firestore');
+    const app = initializeApp({ projectId: PROJECT_ID }, 'e2e-personas-empty');
+    try {
+      const db = getFirestore(app);
+      const snapshot = await db.collection('personas').get();
+      for (const item of snapshot.docs) {
+        if (!item.id.startsWith('e2e-')) throw new Error('Documento no sintético en emulador; abortando.');
+      }
+      const batch = db.batch();
+      snapshot.docs.forEach((item) => batch.delete(item.ref));
+      await batch.commit();
+    } finally {
+      await deleteApp(app);
+    }
+    await page.reload();
+    await expect(page.getByText('No hay documentos que mostrar')).toBeVisible({ timeout: 30000 });
+    await expect(page.getByText('ZZ E2E Guardia Uno')).toHaveCount(0);
+  });
+
+});
+
+
+test.describe('E2E sintético — mantenimiento modalidad 2', () => {
+  test.skip(!MAINTENANCE_E2E, 'Esta suite requiere el build y las reglas de mantenimiento.');
+
+  test('visitante ve el cartel antes de acceder', async ({ page, request }) => {
+    const status = await request.get('/api/maintenance/status');
+    expect((await status.json()).enabled).toBe(true);
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: 'Aplicación en mantenimiento' })).toBeVisible();
+    await expect(page.getByPlaceholder('Introduce tu usuario')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Acceso reservado a administración/i })).toBeVisible();
+  });
+
+  test('usuario autenticado ve el cartel y no el portal, incluso tras recargar', async ({ page }) => {
+    await login(page, 'e2euguno', TOKENS['e2euguno'].password);
+    await expect(page.getByRole('heading', { name: 'Aplicación en mantenimiento' })).toBeVisible({ timeout: 30000 });
+    await expect(page.getByRole('button', { name: 'Cerrar sesión' })).toBeVisible();
+    await expect(page.getByText('Panel Principal')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Salir/i })).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByRole('heading', { name: 'Aplicación en mantenimiento' })).toBeVisible({ timeout: 30000 });
+    await expect(page.getByRole('button', { name: 'Cerrar sesión' })).toBeVisible();
+  });
+
+  test('ADMIN consulta datos confirmados sin confundirlos con caché antigua', async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('cuadrantes_maestros_cache_v9', JSON.stringify([{
+        id: 'e2e-local-antiguo', nombre: 'ZZ E2E Cuadrante solo en caché', tipoServicio: 'GUARDIA',
+        fechaInicio: '2026-01-01', fechaFin: '2026-01-01', fechaCreacion: '2026-01-01T00:00:00Z',
+        totalDias: 1, totalPersonas: 1, totalRol1: 1, totalRol2: 0, estado: 'ACTIVO',
+      }]));
+      localStorage.setItem('patrullas_cache_v1', JSON.stringify([{
+        id: 'e2e-patrulla-local-antigua', numeroSecuencial: 22222,
+        fecha: new Date().toISOString().slice(0, 10), hora: '17:00', tipoJornada: 'NOCHE',
+        personaId: 'e2e-p-gu1', personaNombre: 'ZZ E2E Patrulla solo en caché',
+        personaEmpleo: 'ROL 1', estado: 'PROGRAMADA',
+      }]));
+    });
+    await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
+    await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
+    await expect(page.getByText('Modo mantenimiento activo')).toBeVisible();
+    await page.getByRole('button', { name: /Cuentas de Acceso/i }).click();
+    await page.locator('#btn-switch-guardia').click();
+    await expect(page.getByText('ZZ E2E Guardia Uno').locator('visible=true').first()).toBeVisible();
+    await page.getByRole('button', { name: /Cuadrante Maestro/i }).click();
+    await expect(page.getByRole('heading', { name: 'ZZ E2E Cuadrante actualizado' })).toBeVisible({ timeout: 30000 });
+    await expect(page.getByRole('heading', { name: 'ZZ E2E Cuadrante solo en caché' })).toHaveCount(0);
+    await page.getByRole('button', { name: /Patrullas U.G./i }).click();
+    await expect(page.getByText('ZZ E2E Patrulla actual').first()).toBeVisible({ timeout: 30000 });
+    await expect(page.getByText('ZZ E2E Patrulla solo en caché')).toHaveCount(0);
+    await expect(page.getByText(/Lectura obligatoria del Aviso de Privacidad/i)).toHaveCount(0);
+  });
+
+  test('si se pierde la conexión no presenta la caché como cuadrante verificado', async ({ page, context }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('cuadrantes_maestros_cache_v9', JSON.stringify([{
+        id: 'e2e-local-sin-red', nombre: 'ZZ E2E Caché sin conexión', tipoServicio: 'GUARDIA',
+        fechaInicio: '2026-01-01', fechaFin: '2026-01-01', fechaCreacion: '2026-01-01T00:00:00Z',
+        totalDias: 1, totalPersonas: 1, totalRol1: 1, totalRol2: 0, estado: 'ACTIVO',
+      }]));
+    });
+    await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
+    await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
+    await page.getByRole('button', { name: /Cuadrante Maestro/i }).click();
+    await expect(page.getByRole('heading', { name: 'ZZ E2E Cuadrante actualizado' })).toBeVisible({ timeout: 30000 });
+    await page.getByRole('button', { name: /Cuentas de Acceso/i }).click();
+    await context.setOffline(true);
+    await page.getByRole('button', { name: /Cuadrante Maestro/i }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'No se han podido consultar los documentos' })).toBeVisible({ timeout: 45000 });
+    await expect(page.getByRole('heading', { name: 'ZZ E2E Caché sin conexión' })).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'ZZ E2E Cuadrante actualizado' })).toHaveCount(0);
+    await context.setOffline(false);
+  });
+
+  test('ADMIN edita un servicio del cuadrante desde la interfaz y confirma su persistencia', async ({ page, request }) => {
+    await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
+    await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
+    await page.getByRole('button', { name: /Cuadrante Maestro/i }).click();
+    await expect(page.getByRole('heading', { name: 'ZZ E2E Cuadrante actualizado' })).toBeVisible({ timeout: 30000 });
+    await page.getByRole('button', { name: 'Consultar Cuadrante' }).click();
+    const slot = page.getByTitle(/GUARDIA TITULAR 24h.*Clic para editar asignación/i).first();
+    await expect(slot).toBeVisible({ timeout: 30000 });
+    await slot.click();
+    const select = page.locator('select').filter({ has: page.locator('option[value="e2e-p-sus"]') });
+    await select.selectOption('e2e-p-sus');
+    await page.getByPlaceholder(/Permuta manual autorizada/).fill('Cambio sintético para verificar persistencia');
+    await page.getByRole('button', { name: 'Aplicar Modificación' }).click();
+    await expect(page.getByRole('heading', { name: 'Modificación Manual de Asignación' })).toHaveCount(0, { timeout: 30000 });
+    const res = await request.get(`${EMULATOR_REST}/cuadrantes/e2e-maint-cuadrante/servicios/e2e-servicio`, {
+      headers: { Authorization: `Bearer ${TOKENS['e2eadmin'].idToken}` },
+    });
+    expect(res.status()).toBe(200);
+    const data = await res.json();
+    expect(data.fields.titulares.mapValue.fields.rol1.arrayValue.values[0].mapValue.fields.personaIdReal.stringValue).toBe('e2e-p-sus');
+  });
+
+  test('ADMIN programa una patrulla desde la interfaz y queda guardada en servidor', async ({ page, request }) => {
+    await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
+    await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
+    await page.getByRole('button', { name: /Patrullas U.G./i }).click();
+    await expect(page.getByText('ZZ E2E Patrulla actual').first()).toBeVisible({ timeout: 30000 });
+    await page.getByRole('button', { name: 'Programar Patrulla', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Programar Patrulla U.G.' })).toBeVisible();
+    await page.getByPlaceholder('Ej: Zona asignada o motivo específico').fill('ZZ E2E creada desde interfaz');
+    const confirm = page.getByRole('button', { name: 'Confirmar Patrulla' });
+    await expect(confirm).toBeEnabled({ timeout: 30000 });
+    await confirm.click();
+    await expect(page.getByRole('heading', { name: 'Programar Patrulla U.G.' })).toHaveCount(0, { timeout: 30000 });
+    const query = await request.post(`${EMULATOR_REST}:runQuery`, {
+      headers: { Authorization: `Bearer ${TOKENS['e2eadmin'].idToken}`, 'Content-Type': 'application/json' },
+      data: { structuredQuery: { from: [{ collectionId: 'patrullas' }], where: {
+        fieldFilter: { field: { fieldPath: 'observaciones' }, op: 'EQUAL', value: { stringValue: 'ZZ E2E creada desde interfaz' } },
+      } } },
+    });
+    expect(query.status()).toBe(200);
+    const result = await query.json();
+    expect(result.filter((row) => row.document?.fields?.observaciones?.stringValue === 'ZZ E2E creada desde interfaz')).toHaveLength(1);
+  });
+
+  test('ADMIN permuta servicio e imaginaria desde la interfaz y queda confirmado', async ({ page, request }) => {
+    const url = `${EMULATOR_REST}/cuadrantes/e2e-maint-cuadrante/servicios/e2e-servicio`;
+    const headers = { Authorization: `Bearer ${TOKENS['e2eadmin'].idToken}` };
+    const before = await request.get(url, { headers });
+    expect(before.status()).toBe(200);
+    const doc = await before.json();
+    const fields = doc.fields;
+    const rol2 = fields.titulares.mapValue.fields.rol2.arrayValue.values[0].mapValue.fields;
+    const imag = fields.imaginarias.mapValue.fields.rol2.mapValue.fields;
+    for (const [target, id] of [[rol2, 'e2e-p-admin'], [imag, 'e2e-p-gu2']] as const) {
+      target.personaIdOriginal = { stringValue: id };
+      target.personaIdReal = { stringValue: id };
+    }
+    const seeded = await request.patch(url, { headers, data: { fields } });
+    expect(seeded.status()).toBe(200);
+    await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
+    await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
+    await page.getByRole('button', { name: /Cuadrante Maestro/i }).click();
+    await expect(page.getByRole('heading', { name: 'ZZ E2E Cuadrante actualizado' })).toBeVisible({ timeout: 30000 });
+    await page.getByRole('button', { name: 'Consultar Cuadrante' }).click();
+    await page.getByRole('button', { name: 'Permutar Servicio ↔ Imaginaria', exact: true }).click();
+    const modal = page.locator('form').filter({ hasText: 'Permuta Directa Administrativa' });
+    await expect(modal).toBeVisible();
+    const submit = modal.getByRole('button', { name: 'Permutar Servicio ↔ Imaginaria', exact: true });
+    await expect(submit).toBeEnabled();
+    await submit.click();
+    await expect(modal).toHaveCount(0, { timeout: 30000 });
+    const res = await request.get(`${EMULATOR_REST}/cuadrantes/e2e-maint-cuadrante/servicios/e2e-servicio`, {
+      headers: { Authorization: `Bearer ${TOKENS['e2eadmin'].idToken}` },
+    });
+    expect(res.status()).toBe(200);
+    const data = await res.json();
+    expect(data.fields.titulares.mapValue.fields.rol2.arrayValue.values[0].mapValue.fields.personaIdReal.stringValue).toBe('e2e-p-gu2');
+    expect(data.fields.imaginarias.mapValue.fields.rol2.mapValue.fields.personaIdReal.stringValue).toBe('e2e-p-admin');
+  });
+
+  test('ADMIN modifica cuadrantes y patrullas; usuario y anónimo no acceden', async ({ request }) => {
+    const admin = TOKENS['e2eadmin'].idToken;
+    const user = TOKENS['e2euguno'].idToken;
+    const headers = (token) => ({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' });
+    for (const path of ['cuadrantes/e2e-maint-cuadrante', 'patrullas/e2e-maint-patrulla']) {
+      const doc = `${EMULATOR_REST}/${path}`;
+      const before = await request.get(doc, { headers: headers(admin) });
+      expect(before.status()).toBe(200);
+      expect((await request.get(doc, { headers: headers(user) })).status()).toBe(403);
+      expect((await request.get(doc)).status()).toBe(403);
+      const data = { fields: { observaciones: { stringValue: 'ZZ E2E edición ADMIN' } } };
+      expect((await request.patch(`${doc}?updateMask.fieldPaths=observaciones`, { headers: headers(user), data })).status()).toBe(403);
+      expect((await request.patch(`${doc}?updateMask.fieldPaths=observaciones`, { headers: headers(admin), data })).status()).toBe(200);
+      const after = await request.get(doc, { headers: headers(admin) });
+      expect((await after.json()).fields.observaciones.stringValue).toBe('ZZ E2E edición ADMIN');
+    }
+    const apiWrite = await request.post('/api/admin/indices/sincronizar', { headers: headers(admin), data: {} });
+    expect(apiWrite.status()).toBe(200);
+    expect((await apiWrite.json()).success).toBe(true);
+    expect((await request.post('/api/admin/indices/sincronizar', { headers: headers(user), data: {} })).status()).toBe(403);
+  });
+
+  test('ADMIN archiva un cuadrante desde la interfaz sin borrar sus servicios', async ({ page, request }) => {
+    await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
+    await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
+    await page.getByRole('button', { name: /Cuadrante Maestro/i }).click();
+    await expect(page.getByRole('heading', { name: 'ZZ E2E Cuadrante actualizado' })).toBeVisible({ timeout: 30000 });
+    await page.getByTitle('Eliminar este cuadrante').first().click();
+    await expect(page.getByRole('heading', { name: '¿Eliminar este Cuadrante?' })).toBeVisible();
+    await page.getByRole('button', { name: 'Eliminar Cuadrante', exact: true }).click();
+    await expect(page.getByRole('heading', { name: '¿Eliminar este Cuadrante?' })).toHaveCount(0, { timeout: 30000 });
+    const headers = { Authorization: `Bearer ${TOKENS['e2eadmin'].idToken}` };
+    const doc = await request.get(`${EMULATOR_REST}/cuadrantes/e2e-maint-cuadrante`, { headers });
+    expect(doc.status()).toBe(200);
+    expect((await doc.json()).fields.eliminadoLogico.booleanValue).toBe(true);
+    expect((await request.get(`${EMULATOR_REST}/cuadrantes/e2e-maint-cuadrante/servicios/e2e-servicio`, { headers })).status()).toBe(200);
+  });
+
+  test('baja masiva U.G. conserva servicios y no modifica U.S.', async ({ page, request }) => {
+    const headers = { Authorization: `Bearer ${TOKENS['e2eadmin'].idToken}`, 'Content-Type': 'application/json' };
+    const ids = ['e2e-baja-ug-1', 'e2e-baja-ug-2', 'e2e-baja-us-1'];
+    const now = new Date().toISOString();
+    const str = (value: string) => ({ stringValue: value });
+    for (const id of ids) {
+      const us = id.includes('-us-');
+      const fields = {
+        id: str(id), nombre: str(`ZZ E2E ${id}`), cicloId: str('E2E-2026-A'),
+        tipoServicio: str(us ? 'US' : 'GUARDIA'), grupo: str(us ? 'US_SEGURIDAD' : 'U.G.'),
+        fechaInicio: str(now.slice(0, 10)), fechaFin: str(now.slice(0, 10)),
+        fechaCreacion: str(now), estado: str('CONFIRMADO'),
+        totalDias: { integerValue: '1' }, totalPersonas: { integerValue: '1' },
+        totalRol1: { integerValue: '1' }, totalRol2: { integerValue: '0' },
+        metricasEquilibrio: { mapValue: { fields: {} } },
+      };
+      expect((await request.patch(`${EMULATOR_REST}/cuadrantes/${id}`, { headers, data: { fields } })).status()).toBe(200);
+      const service = { fields: { id: str('e2e-historico'), cuadranteId: str(id), observaciones: str('ZZ E2E servicio preservado') } };
+      expect((await request.patch(`${EMULATOR_REST}/cuadrantes/${id}/servicios/e2e-historico`, { headers, data: service })).status()).toBe(200);
+    }
+    const usBefore = await (await request.get(`${EMULATOR_REST}/cuadrantes/${ids[2]}`, { headers })).json();
+    const servicesBefore = await Promise.all(ids.map(async (id) =>
+      (await (await request.get(`${EMULATOR_REST}/cuadrantes/${id}/servicios/e2e-historico`, { headers })).json()).fields
+    ));
+
+    await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
+    await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
+    await page.getByRole('button', { name: /Cuadrante Maestro/i }).click();
+    await expect(page.getByRole('heading', { name: 'ZZ E2E e2e-baja-ug-1' })).toBeVisible({ timeout: 30000 });
+    await page.getByTitle('Eliminar todos los cuadrantes existentes').click();
+    await expect(page.getByRole('heading', { name: '¿Limpiar todos los cuadrantes?' })).toBeVisible();
+    await page.getByRole('button', { name: 'Cancelar', exact: true }).click();
+    for (const id of ids.slice(0, 2)) {
+      const before = await request.get(`${EMULATOR_REST}/cuadrantes/${id}`, { headers });
+      expect((await before.json()).fields.eliminadoLogico?.booleanValue).not.toBe(true);
+    }
+    await page.getByTitle('Eliminar todos los cuadrantes existentes').click();
+    await page.getByRole('button', { name: 'Eliminar Todos', exact: true }).click();
+    await expect(page.getByRole('heading', { name: '¿Limpiar todos los cuadrantes?' })).toHaveCount(0, { timeout: 30000 });
+    for (const id of ids.slice(0, 2)) {
+      const after = await request.get(`${EMULATOR_REST}/cuadrantes/${id}`, { headers });
+      expect(after.status()).toBe(200);
+      const fields = (await after.json()).fields;
+      expect(fields.eliminadoLogico.booleanValue).toBe(true);
+      expect(fields.estado.stringValue).toBe('ARCHIVADO');
+    }
+    const usAfter = await request.get(`${EMULATOR_REST}/cuadrantes/${ids[2]}`, { headers });
+    expect(usAfter.status()).toBe(200);
+    expect((await usAfter.json()).fields).toEqual(usBefore.fields);
+    for (const [index, id] of ids.entries()) {
+      const after = await request.get(`${EMULATOR_REST}/cuadrantes/${id}/servicios/e2e-historico`, { headers });
+      expect(after.status()).toBe(200);
+      expect((await after.json()).fields).toEqual(servicesBefore[index]);
+    }
+  });
+
+  test('consulta U.S. en mantenimiento impide la edición y conserva los servicios', async ({ page, request }) => {
+    const headers = { Authorization: `Bearer ${TOKENS['e2eadmin'].idToken}`, 'Content-Type': 'application/json' };
+    const str = (value: string) => ({ stringValue: value });
+    const id = 'e2e-edicion-us';
+    const today = new Date().toISOString();
+    const fecha = today.slice(0, 10);
+    const docUrl = `${EMULATOR_REST}/cuadrantes/${id}`;
+    const serviceUrl = `${docUrl}/servicios/e2e-dia`;
+    const fields = {
+      id: str(id), nombre: str('ZZ E2E Edición U.S.'), cicloId: str('E2E-2026-A'),
+      tipoServicio: str('US'), grupo: str('US_SEGURIDAD'), fechaInicio: str(fecha), fechaFin: str(fecha),
+      fechaCreacion: str(today), estado: str('CONFIRMADO'),
+      totalDias: { integerValue: '1' }, totalPersonas: { integerValue: '1' },
+      totalRol1: { integerValue: '1' }, totalRol2: { integerValue: '0' },
+      metricasEquilibrio: { mapValue: { fields: {} } },
+    };
+    expect((await request.patch(docUrl, { headers, data: { fields } })).status()).toBe(200);
+    const slot = { mapValue: { fields: { personaIdOriginal: str('e2e-p-us1'), personaIdReal: str('e2e-p-us1'), estadoAsignacion: str('PROGRAMADO'), tipoOrigen: str('GENERADO') } } };
+    const serviceFields = {
+      id: str('e2e-dia'), cuadranteId: str(id), fecha: str(fecha),
+      esLaborable: { booleanValue: true }, esFinDeSemana: { booleanValue: false },
+      diurno: { mapValue: { fields: { titulares: { arrayValue: { values: [slot] } } } } },
+      nocturno: { mapValue: { fields: { titulares: { arrayValue: { values: [] } } } } },
+      presentes: { arrayValue: { values: [] } }, ausencias: { arrayValue: { values: [] } },
+    };
+    expect((await request.patch(serviceUrl, { headers, data: { fields: serviceFields } })).status()).toBe(200);
+    const beforeCuadrante = (await (await request.get(docUrl, { headers })).json()).fields;
+    const beforeService = (await (await request.get(serviceUrl, { headers })).json()).fields;
+
+    await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
+    await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
+    await page.locator('#btn-switch-us').click();
+    await page.getByRole('button', { name: /Cuadrante Maestro/i }).click();
+    await expect(page.getByRole('heading', { name: 'ZZ E2E Edición U.S.' })).toBeVisible({ timeout: 30000 });
+    const card = page.getByRole('heading', { name: 'ZZ E2E Edición U.S.' }).locator('..').locator('..');
+    await card.getByRole('button', { name: 'Consultar Cuadrante' }).click();
+    await expect(page.getByText(/La edición manual de asignaciones U.S. está temporalmente suspendida/)).toBeVisible();
+    await page.getByRole('button', { name: 'Vista Tarjetas / Diarios' }).click();
+    await expect(page.getByTitle('Editar asignación manual de este día')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Edición de Asignación U.S. (12 Horas)' })).toHaveCount(0);
+    expect((await (await request.get(docUrl, { headers })).json()).fields).toEqual(beforeCuadrante);
+    expect((await (await request.get(serviceUrl, { headers })).json()).fields).toEqual(beforeService);
+  });
+
+  test('Excel U.G. requiere revisión individual y no publica durante mantenimiento', async ({ page, request }) => {
+    const headers = { Authorization: `Bearer ${TOKENS['e2eadmin'].idToken}`, 'Content-Type': 'application/json' };
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('Plantilla');
+    sheet.addRow(['ROL', 'APELLIDO']);
+    const ids: string[] = [];
+    for (let i = 0; i < 22; i++) {
+      const role = i < 11 ? 'ROL 1' : 'ROL 2';
+      const id = `e2e-revision-${String(i).padStart(2, '0')}`;
+      const nombre = `ZZ E2E REVISION ${String(i).padStart(2, '0')}`;
+      ids.push(id);
+      sheet.addRow([role, nombre]);
+      const fields = {
+        id: { stringValue: id }, nombre: { stringValue: nombre }, empleo: { stringValue: role },
+        grupo: { stringValue: 'U.G.' }, tipoServicio: { stringValue: 'GUARDIA' },
+        activo: { booleanValue: true }, ordenRotacion: { integerValue: String(i + 1) },
+        fechaCreacion: { stringValue: '2026-01-01T00:00:00.000Z' },
+        fechaActualizacion: { stringValue: '2026-01-01T00:00:00.000Z' },
+      };
+      expect((await request.patch(`${EMULATOR_REST}/personas/${id}`, { headers, data: { fields } })).status()).toBe(200);
+    }
+    await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
+    await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
+    await page.getByRole('button', { name: /Cuadrante Maestro/i }).click();
+    await page.getByRole('button', { name: 'Nuevo Cuadrante con Excel' }).click();
+    await page.locator('input[type=file]').setInputFiles({
+      name: 'plantilla-sintetica.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      buffer: Buffer.from(await workbook.xlsx.writeBuffer()),
+    });
+    const review = page.getByRole('region', { name: 'Revisión de identidades de la plantilla' });
+    await expect(review).toBeVisible({ timeout: 30000 });
+    const selects = review.locator('select');
+    await expect(selects).toHaveCount(22);
+    const simulate = page.getByRole('button', { name: 'Generar Simulación en Memoria' });
+    await expect(simulate).toBeDisabled();
+    for (const [index, id] of ids.entries()) await selects.nth(index).selectOption(id);
+    await expect(simulate).toBeEnabled();
+    const dates = page.locator('input[type=date]');
+    await dates.nth(0).fill('2027-03-01');
+    await dates.nth(1).fill('2027-03-02');
+    await simulate.click();
+    const confirm = page.getByRole('button', { name: 'Confirmar y Guardar Cuadrante' });
+    await expect(confirm).toBeEnabled({ timeout: 30000 });
+    const snapshot = async (collection: string) => {
+      const res = await request.get(`${EMULATOR_REST}/${collection}`, { headers });
+      expect(res.status()).toBe(200);
+      return ((await res.json()).documents || []).map((d) => ({ name: d.name, fields: d.fields })).sort((a, b) => a.name.localeCompare(b.name));
+    };
+    const before = await Promise.all(['personas', 'cuentas', 'cuadrantes'].map(snapshot));
+    await confirm.click();
+    await expect(page.getByText(/La publicación de cuadrantes está temporalmente suspendida/)).toBeVisible();
+    const after = await Promise.all(['personas', 'cuentas', 'cuadrantes'].map(snapshot));
+    expect(after).toEqual(before);
+
+    // La importación histórica también queda contenida y muestra el motivo en UI.
+    await page.getByRole('button', { name: /Importar Personal Excel/i }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'La importación de personal' })).toBeVisible();
+    await page.locator('input[type=file]').setInputFiles({
+      name: 'plantilla-sintetica.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      buffer: Buffer.from(await workbook.xlsx.writeBuffer()),
+    });
+    const importButton = page.locator('#btn-confirm-excel-import');
+    await expect(importButton).toBeEnabled({ timeout: 30000 });
+    const beforeImport = await Promise.all(['personas', 'cuentas', 'cuadrantes', 'solicitudes_cambio', 'ausencias_us'].map(snapshot));
+    await importButton.click();
+    await expect(page.getByText('Error en la Importación')).toBeVisible();
+    const afterImport = await Promise.all(['personas', 'cuentas', 'cuadrantes', 'solicitudes_cambio', 'ausencias_us'].map(snapshot));
+    expect(afterImport).toEqual(beforeImport);
   });
 });

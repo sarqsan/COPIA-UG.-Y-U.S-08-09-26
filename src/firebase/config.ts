@@ -516,9 +516,9 @@ if (
   }
 }
 
-// Si NO estamos en PRODUCCIÓN VERCEL verificada, activamos el bloqueo estricto de escrituras.
-// Excepción explícita y única: el Emulador Oficial de pruebas E2E (USE_FIREBASE_EMULATORS_FOR_E2E),
-// donde las escrituras son sintéticas y nunca llegan a producción.
+// El bloqueo de escrituras fuera de producción se mantiene. En mantenimiento
+// se confía en las reglas Firestore por identidad para no bloquear a ADMIN;
+// el control del navegador no sustituye nunca a las reglas del servidor.
 if (FIREBASE_RUNTIME_ENV.blockWrites && !USE_FIREBASE_EMULATORS_FOR_E2E) {
   installFirestoreWriteShield(rawFirestoreDb);
 }

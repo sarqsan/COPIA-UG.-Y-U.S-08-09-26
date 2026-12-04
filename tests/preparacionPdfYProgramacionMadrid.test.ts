@@ -480,7 +480,8 @@ async function runTests() {
   setMemoryServiciosTest(cuadUSDicEne.id, serviciosUSDicEne as unknown as ServicioDia[]);
 
   // Generar los dos Excel desde el flujo del aviso programado
-  const excels = await generarDosExcelsActualizados();
+  // Fijar el instante: las dos planificaciones U.S. siguen vigentes en esta fecha.
+  const excels = await generarDosExcelsActualizados(new Date('2026-11-28T11:00:00.000Z'));
 
   assert.ok(excels.fileNameUG.endsWith('.xlsx'));
   assert.ok(excels.fileNameUS.endsWith('.xlsx'));
@@ -496,7 +497,8 @@ async function runTests() {
     cuadUGVigente,
     serviciosUGVigente,
     personasUG,
-    patrullasUG
+    patrullasUG,
+    { isAdmin: true }
   );
 
   assert.deepEqual(
@@ -537,7 +539,8 @@ async function runTests() {
     },
     todosServiciosUS,
     personasUS,
-    'TODOS'
+    'TODOS',
+    { isAdmin: true }
   );
 
   assert.deepEqual(
@@ -549,6 +552,12 @@ async function runTests() {
     wbUSGenerado.worksheets.map((w) => w.name),
     wbUSManual.worksheets.map((w) => w.name)
   );
+  // La equivalencia anterior es ADMIN. Una exportación sin rol explícito debe
+  // mantener el valor enmascarado y nunca revelar el nombre completo.
+  const wbUSOrdinario = generarWorkbookCuadranteUS(
+    cuadUSNov, serviciosUSNov, personasUS, 'TODOS'
+  );
+  assert.notEqual(wbUSOrdinario.getWorksheet('Nov 2026')!.getCell(6, 2).value, 'ARACIL US');
 
   // Comprobar fila de ARACIL US (fila 6) en cada mes por separado:
   const wsNovUS = wbUSGenerado.getWorksheet('Nov 2026')!;
@@ -562,8 +571,8 @@ async function runTests() {
   const labEne = contarLaborablesMes(eneServicios);
 
   // Noviembre: colTotalesStart = 4 + 30 = 34 -> Diurno=34, Nocturno=35, PR=38, TOT=42, HORAS=43, MAX=44
-  // Sin alias aprobado muestra denominación neutra 'Usuario U.S.' (nunca nombre histórico); con alias muestra el alias aprobado
-  assert.equal(wsNovUS.getCell(6, 2).value, 'Usuario U.S.');
+  // El envío administrativo usa el dato disponible; el alias aprobado se conserva.
+  assert.equal(wsNovUS.getCell(6, 2).value, 'ARACIL US');
   assert.equal(wsNovUS.getCell(7, 2).value, 'NORTE-02');
   assert.equal(wsNovUS.getCell(6, 4 + 30 + 0).value, 1, 'Noviembre Diurnos ARACIL = 1');
   assert.equal(wsNovUS.getCell(6, 4 + 30 + 1).value, 0, 'Noviembre Nocturnos ARACIL = 0');
@@ -571,14 +580,14 @@ async function runTests() {
   assert.equal(wsNovUS.getCell(6, 4 + 30 + 10).value, `${labNov * 7}h`, 'Noviembre Horas Máx.');
 
   // Diciembre: colTotalesStart = 4 + 31 = 35
-  assert.equal(wsDicUS.getCell(6, 2).value, 'Usuario U.S.');
+  assert.equal(wsDicUS.getCell(6, 2).value, 'ARACIL US');
   assert.equal(wsDicUS.getCell(6, 4 + 31 + 0).value, 0, 'Diciembre Diurnos ARACIL = 0');
   assert.equal(wsDicUS.getCell(6, 4 + 31 + 1).value, 2, 'Diciembre Nocturnos ARACIL = 2');
   assert.equal(wsDicUS.getCell(6, 4 + 31 + 9).value, '24h', 'Diciembre debe computar EXCLUSIVAMENTE 24h (sin sumar Nov ni Ene)');
   assert.equal(wsDicUS.getCell(6, 4 + 31 + 10).value, `${labDic * 7}h`, 'Diciembre Horas Máx.');
 
   // Enero: colTotalesStart = 4 + 31 = 35
-  assert.equal(wsEneUS.getCell(6, 2).value, 'Usuario U.S.');
+  assert.equal(wsEneUS.getCell(6, 2).value, 'ARACIL US');
   assert.equal(wsEneUS.getCell(6, 4 + 31 + 0).value, 0, 'Enero Diurnos ARACIL = 0');
   assert.equal(wsEneUS.getCell(6, 4 + 31 + 4).value, 1, 'Enero Presentes ARACIL = 1');
   assert.equal(wsEneUS.getCell(6, 4 + 31 + 9).value, '7h', 'Enero debe computar EXCLUSIVAMENTE 7h (sin sumar Nov ni Dic)');

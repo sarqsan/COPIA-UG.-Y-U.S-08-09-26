@@ -10,6 +10,7 @@ import {
   limit,
 } from 'firebase/firestore';
 import { db, FIREBASE_RUNTIME_ENV } from '../firebase/config';
+import { MAINTENANCE_MODE } from '../constants/maintenance';
 import { Persona, Empleo } from '../types';
 import { assertNotImpersonating } from '../utils/impersonationGuard';
 import {
@@ -279,10 +280,14 @@ export const consumirSiguienteNumeroSecuencial = async (): Promise<number> => {
     const colRef = collection(db, PATRULLAS_COLLECTION);
     const qMax = query(colRef, orderBy('numeroSecuencial', 'desc'), limit(1));
     const snapMax = await getDocs(qMax);
+    if (MAINTENANCE_MODE && (snapMax.metadata.fromCache || snapMax.metadata.hasPendingWrites)) {
+      throw new Error('El máximo de patrullas no está confirmado por el servidor.');
+    }
     if (!snapMax.empty) {
       maxExistenteEnPatrullas = snapMax.docs[0].data().numeroSecuencial || 0;
     }
   } catch (errQuery) {
+    if (MAINTENANCE_MODE) throw new Error('No se puede verificar la numeración de patrullas en el servidor.');
     console.warn('Aviso: Consulta de base para contador secuencial:', errQuery);
   }
 
@@ -483,12 +488,16 @@ export const getPatrullas = async (filtro?: {
   fechaFin?: string;
   personaId?: string;
   estado?: EstadoPatrulla;
-}): Promise<Patrulla[]> => {
+}, requireVerified = false): Promise<Patrulla[]> => {
+  let confirmedForMaintenance: Patrulla[] | null = null;
   try {
     const colRef = collection(db, PATRULLAS_COLLECTION);
     const q = query(colRef, orderBy('numeroSecuencial', 'asc'));
     const snap = await getDocs(q);
     recordFirestoreRead('patrullas', 'getDocs', snap.size);
+    if (MAINTENANCE_MODE && (snap.metadata.fromCache || snap.metadata.hasPendingWrites)) {
+      throw Object.assign(new Error('Patrullas sin confirmación del servidor.'), { code: 'unavailable' });
+    }
 
     const items: Patrulla[] = [];
     snap.forEach((docSnap) => {
@@ -498,19 +507,30 @@ export const getPatrullas = async (filtro?: {
       }
     });
     clearDataAccessIssue('patrullas');
+    if (MAINTENANCE_MODE) {
+      // También las validaciones y modificaciones del servicio usan la memoria.
+      // Reemplazarla sólo con la consulta íntegra confirmada, sin mezclar ni
+      // sobrescribir la caché persistente del dispositivo durante la lectura.
+      confirmedForMaintenance = items;
+      memoryPatrullasCache = [...items];
+    }
     if (
-      items.length > 0 ||
-      (!snap.metadata.fromCache && FIREBASE_RUNTIME_ENV.envType !== 'NODE_TSX_TEST')
+      !MAINTENANCE_MODE && (items.length > 0 ||
+      (!snap.metadata.fromCache && FIREBASE_RUNTIME_ENV.envType !== 'NODE_TSX_TEST'))
     ) {
       memoryPatrullasCache = items;
       saveLocalStorage();
     }
   } catch (err) {
     reportDataAccessIssue('patrullas', err);
+    if (MAINTENANCE_MODE) {
+      if (requireVerified) throw new Error('No se pueden modificar patrullas sin verificar los datos en el servidor.');
+      return [];
+    }
     console.warn('Error al cargar patrullas desde Firestore, usando caché local:', err);
   }
 
-  let res = [...memoryPatrullasCache];
+  let res = MAINTENANCE_MODE ? [...(confirmedForMaintenance || [])] : [...memoryPatrullasCache];
   if (filtro?.fechaInicio) {
     res = res.filter((p) => p.fecha >= filtro.fechaInicio!);
   }
@@ -635,7 +655,7 @@ export const crearPatrulla = async (params: {
   }
 
   // Cargar patrullas reales de Firestore para comprobar si ya tiene otra patrulla activa en la misma fecha
-  await getPatrullas();
+  await getPatrullas(undefined, MAINTENANCE_MODE);
   if (!saltarRestricciones) {
     const patrullaMismoDia = memoryPatrullasCache.find(
       (p) => p.fecha === params.fecha && p.personaId === persona.id && p.estado !== 'CANCELADA'
@@ -741,7 +761,7 @@ export const generarPatrullasRango = async (params: {
   const advertencias: string[] = [];
 
   // Obtener patrullas existentes
-  await getPatrullas();
+  await getPatrullas(undefined, MAINTENANCE_MODE);
 
   // Iterar fechas (utilizando fechas puras para evitar desfases horarios)
   const fechas = generarRangoFechasPuras(fechaInicio, fechaFin);
@@ -813,6 +833,8 @@ export const sustituirPatrulla = async (params: {
   assertNotImpersonating('sustituirPatrulla');
   const { patrullaId, nuevaPersonaId, motivo, personas, adminInfo } = params;
 
+  // En mantenimiento la memoria sólo puede usarse tras una lectura confirmada.
+  if (MAINTENANCE_MODE) await getPatrullas(undefined, true);
   // Buscar patrulla en memoria o recargar desde Firestore
   let patrulla = memoryPatrullasCache.find((p) => p.id === patrullaId);
   if (!patrulla) {
@@ -966,6 +988,7 @@ export const cambiarEstadoPatrulla = async (params: {
 }): Promise<Patrulla> => {
   assertNotImpersonating('cambiarEstadoPatrulla');
   const { patrullaId, nuevoEstado, adminInfo, motivo } = params;
+  if (MAINTENANCE_MODE) await getPatrullas(undefined, true);
   let patrulla = memoryPatrullasCache.find((p) => p.id === patrullaId);
   if (!patrulla) {
     const snap = await getDoc(doc(db, PATRULLAS_COLLECTION, patrullaId));
@@ -1052,8 +1075,12 @@ export const eliminarPatrulla = async (params: {
     throw new Error('Operación denegada: Solo los administradores pueden eliminar patrullas.');
   }
 
-  // 2. Localizar la patrulla a retirar
+  // 2. Localizar la patrulla a retirar a partir de datos confirmados.
+  if (MAINTENANCE_MODE) await getPatrullas(undefined, true);
   const patrullaAEliminar = memoryPatrullasCache.find((p) => p.id === patrullaId);
+  if (MAINTENANCE_MODE && !patrullaAEliminar) {
+    throw new Error('La patrulla no existe en el servidor; no se ha modificado nada.');
+  }
   const secuencial = patrullaAEliminar?.numeroSecuencial || 0;
 
   // 3. NC-10: Baja lógica en Firestore (preserva trazabilidad y cumple allow delete: if false)

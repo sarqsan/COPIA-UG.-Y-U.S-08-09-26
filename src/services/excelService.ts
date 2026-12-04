@@ -44,6 +44,30 @@ const readFirstSheetMatrixWithExcelJS = async (
   return { hasSheet: true, rows };
 };
 
+// En la revisión de identidades de mantenimiento se exige una columna ROL
+// explícita: los parsers históricos admiten roles inferidos o alternados.
+// Esta validación es de solo lectura y no modifica el formato del modo normal.
+export const validarRolesExplicitosMantenimiento = async (file: File): Promise<void> => {
+  if (file.size > MAX_EXCEL_FILE_BYTES) throw new Error('El archivo supera el límite de 10 MB.');
+  const { hasSheet, rows } = await readFirstSheetMatrixWithExcelJS(await file.arrayBuffer());
+  if (!hasSheet || rows.length < 2) throw new Error('Se necesita una hoja con cabecera ROL y APELLIDO y al menos una fila.');
+  const header = rows[0].map((cell) => String(cell ?? '').trim().toLocaleUpperCase('es-ES'));
+  const roles = header.map((value, index) => value === 'ROL' ? index : -1).filter((index) => index >= 0);
+  const names = header.map((value, index) => ['APELLIDO', 'APELLIDOS', 'NOMBRE', 'NOMBRES'].includes(value) ? index : -1).filter((index) => index >= 0);
+  if (roles.length !== 1 || names.length !== 1 || roles[0] === names[0]) {
+    throw new Error('Durante el mantenimiento utiliza una sola columna ROL y una sola columna APELLIDO o NOMBRE; no se infieren roles.');
+  }
+  for (let i = 1; i < rows.length; i++) {
+    const row = rows[i];
+    if (!row.some((value) => String(value ?? '').trim())) continue;
+    const role = typeof row[roles[0]] === 'string' || typeof row[roles[0]] === 'number' ? String(row[roles[0]]) : '';
+    const name = typeof row[names[0]] === 'string' ? row[names[0]].trim() : '';
+    if (!normalizeEmpleo(role) || !name) {
+      throw new Error(`La fila de datos ${i} debe indicar un rol válido y un apellido o nombre explícito. No se ha aplicado ningún cambio.`);
+    }
+  }
+};
+
 const downloadAoaWithExcelJS = async (
   data: any[][],
   sheetName: string,
@@ -95,6 +119,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
+import { getMaintenanceImportBlock } from '../constants/maintenance';
 import { registrarAuditLog } from './auditService';
 import { setMemoryPersonasCache, getPersonas, guardarPersonasMemoriaYLocal } from './personasService';
 import { asegurarCuentasParaPersonas } from './cuentasService';
@@ -603,6 +628,8 @@ export const ejecutarImportacionConfirmada = async (
   nombreCiclo: string = 'Ciclo Importado'
 ): Promise<{ success: boolean; message: string; count: number }> => {
   assertNotImpersonating('ejecutarImportacionConfirmada');
+  const maintenanceBlock = getMaintenanceImportBlock();
+  if (maintenanceBlock) return { success: false, message: maintenanceBlock, count: 0 };
   try {
     const batch = writeBatch(db);
     const now = new Date().toISOString();
@@ -1073,6 +1100,8 @@ export const ejecutarImportacionConfirmadaUS = async (
   nombreCiclo: string = 'Ciclo U.S. 2026'
 ): Promise<{ success: boolean; message: string; count: number }> => {
   assertNotImpersonating('ejecutarImportacionConfirmadaUS');
+  const maintenanceBlock = getMaintenanceImportBlock();
+  if (maintenanceBlock) return { success: false, message: maintenanceBlock, count: 0 };
   try {
     const batch = writeBatch(db);
     const now = new Date().toISOString();

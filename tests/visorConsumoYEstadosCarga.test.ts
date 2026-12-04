@@ -24,7 +24,7 @@ import {
   recordFirestoreRead,
   resetReadUsageForTests,
 } from '../src/services/firestoreReadUsage';
-import { getPersonas, getPersonasLoadState } from '../src/services/personasService';
+import { getPersonas, getPersonasLoadState, setMemoryPersonasCache } from '../src/services/personasService';
 import {
   clearMemoryServiciosTest,
   getCuadrantes,
@@ -229,6 +229,17 @@ async function main() {
     assert.ok(portal.includes('cargarServiciosCuadrante'));
     assert.ok(portal.includes('serviciosEnCargaRef'));
     assert.ok(!portal.includes('for (const c of confirmados)'));
+  });
+
+  await test('V-17 lectura vacía sin servidor devuelve una lista de caché, nunca undefined', async () => {
+    setMemoryPersonasCache([{
+      id: 'persona-cache-sintetica', nombre: 'ZZ E2E', empleo: 'ROL 1',
+      grupo: 'U.G.', tipoServicio: 'GUARDIA', activo: true,
+    } as any]);
+    const personas = await getPersonas({ requesterRol: 'ADMIN', activoOnly: false });
+    assert.ok(Array.isArray(personas));
+    assert.ok(personas.some((p) => p.id === 'persona-cache-sintetica'));
+    assert.equal(getPersonasLoadState().status, 'cached');
   });
 
   console.log(`\nRESULTADO VISOR/ESTADOS: ${passed} PASS / ${failed} FAIL\n`);

@@ -11,7 +11,9 @@ on:
     branches: [main]
     paths:
       - 'firestore.rules'
+      - 'firestore.maintenance.rules'
       - 'scripts/deployFirestoreRules.mjs'
+      - 'scripts/generateMaintenanceRules.mjs'
       - '.github/workflows/firestore-rules-deploy.yml'
   workflow_dispatch:
     inputs:
@@ -19,11 +21,20 @@ on:
         description: 'Escribe PUBLICAR_REGLAS para confirmar la publicación en la base nombrada'
         required: true
         type: string
+      mantenimiento:
+        description: 'MANTENIMIENTO para sólo lectura, NORMAL para restaurar; vacío = usar variable MAINTENANCE_MODE'
+        required: false
+        type: string
+        default: ''
   workflow_call:
     inputs:
       confirmar:
         required: true
         type: string
+      mantenimiento:
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -41,9 +52,16 @@ jobs:
     steps:
       - name: Validar confirmación expresa (sólo ejecución manual)
         if: github.event_name != 'push'
+        env:
+          INPUT_CONFIRMAR: ${{ inputs.confirmar }}
+          INPUT_MAINTENANCE_MODE: ${{ inputs.mantenimiento }}
         run: |
-          if [ "${{ inputs.confirmar }}" != "PUBLICAR_REGLAS" ]; then
+          if [ "$INPUT_CONFIRMAR" != "PUBLICAR_REGLAS" ]; then
             echo "::error title=Confirmación requerida::Debes escribir PUBLICAR_REGLAS para publicar las reglas."
+            exit 1
+          fi
+          if [ -n "$INPUT_MAINTENANCE_MODE" ] && [ "$INPUT_MAINTENANCE_MODE" != "NORMAL" ] && [ "$INPUT_MAINTENANCE_MODE" != "MANTENIMIENTO" ]; then
+            echo "::error title=Modo inválido::Usa NORMAL, MANTENIMIENTO o deja vacío para respetar la variable."
             exit 1
           fi
 
@@ -54,6 +72,35 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+
+      - name: Seleccionar ruleset normal o mantenimiento
+        id: ruleset
+        env:
+          VARS_MAINTENANCE_MODE: ${{ vars.MAINTENANCE_MODE }}
+          INPUT_MAINTENANCE_MODE: ${{ inputs.mantenimiento }}
+        run: |
+          set -euo pipefail
+          MODE="${VARS_MAINTENANCE_MODE:-false}"
+          if [ "${INPUT_MAINTENANCE_MODE:-}" = "MANTENIMIENTO" ]; then
+            MODE="true"
+          elif [ "${INPUT_MAINTENANCE_MODE:-}" = "NORMAL" ]; then
+            MODE="false"
+          fi
+          case "$(printf '%s' "$MODE" | tr '[:upper:]' '[:lower:]')" in
+            true|1|yes|on)
+              # No publicar un ruleset generado silenciosamente sin revisión.
+              node scripts/generateMaintenanceRules.mjs --check
+              FILE=firestore.maintenance.rules
+              LABEL=mantenimiento
+              ;;
+            *)
+              FILE=firestore.rules
+              LABEL=normal
+              ;;
+          esac
+          echo "file=$FILE" >> "$GITHUB_OUTPUT"
+          echo "mode=$LABEL" >> "$GITHUB_OUTPUT"
+          echo "::notice title=Ruleset seleccionado::$LABEL ($FILE)"
 
       - name: Comprobar credencial de despliegue
         id: credencial
@@ -68,11 +115,13 @@ jobs:
             echo "::warning title=Reglas no publicadas::Sin credencial no se publica. Configura el secreto FIREBASE_SERVICE_ACCOUNT_JSON (o GOOGLE_APPLICATION_CREDENTIALS) en el entorno firebase_rules_deploy."
           fi
 
-      - name: Publicar y verificar firestore.rules
+      - name: Publicar y verificar firestore.rules (normal o mantenimiento)
         if: steps.credencial.outputs.disponible == 'true'
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
           GOOGLE_APPLICATION_CREDENTIALS: ${{ secrets.GOOGLE_APPLICATION_CREDENTIALS }}
           FIREBASE_RULES_PROJECT_ID: startup-sanctuary-sln7n
           FIRESTORE_DATABASE_ID: ai-studio-copiaparaarenare-515803b6-e919-45f1-b85c-678bfaf81f13
-        run: node scripts/deployFirestoreRules.mjs --file firestore.rules
+        run: |
+          echo "Publicando ruleset: ${{ steps.ruleset.outputs.mode }} (${{ steps.ruleset.outputs.file }})"
+          node scripts/deployFirestoreRules.mjs --file "${{ steps.ruleset.outputs.file }}"

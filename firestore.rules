@@ -1091,7 +1091,7 @@ service cloud.firestore {
     }
 
     // ------------------------------------------------------------------------
-    // 11. PATRULLAS (SOLO U.G.) Y CONTROL DE MATRÍCULAS (SOLO U.S. / ADMIN)
+    // 11. PATRULLAS (SOLO U.G.)
     // ------------------------------------------------------------------------
     match /patrullas/{patrullaId} {
       allow read: if canAccessAdminOrUG();
@@ -1102,14 +1102,6 @@ service cloud.firestore {
     match /patrullas_config/{configId} {
       allow read: if canAccessAdminOrUG();
       allow write: if isAdmin();
-    }
-
-    // Matrículas: mantenimiento y lectura directa reservados exclusivamente a ADMIN.
-    // Los usuarios ordinarios de U.S. realizan comprobaciones puntuales únicamente a través
-    // del endpoint autenticado POST /api/matriculas/comprobar, que devuelve { registrado: boolean }.
-    match /matriculas_autorizadas/{matriculaId} {
-      allow read: if isAdmin();
-      allow create, update, delete: if isAdmin();
     }
 
     // ------------------------------------------------------------------------
@@ -1156,14 +1148,6 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Índice de comprobación puntual de matrículas por hash (SOLO get; list prohibido; sin datos de titular)
-    match /matriculas_indice_verificacion/{plateHash} {
-      allow get: if canAccessAdminOrUS();
-      allow list: if false;
-      allow create, update: if isAdmin();
-      allow delete: if false;
-    }
-
     // Cupos agregados de ausencias U.S. (solo fechas y estado para cálculo de cupo; sin personaId ni motivo)
     match /ausencias_us_cupos/{ausenciaId} {
       allow read: if canAccessAdminOrUS();
@@ -1193,12 +1177,6 @@ service cloud.firestore {
     match /patrullas_audit/{logId} {
       allow read: if isAdmin();
       allow create: if canCreatePatrullaAudit(request.resource.data);
-      allow update, delete: if false;
-    }
-
-    match /matriculas_auditoria/{logId} {
-      allow read: if isAdmin();
-      allow create: if isAdmin();
       allow update, delete: if false;
     }
 

@@ -257,29 +257,12 @@ test('FR-09 NC-10: allow delete: if false activo en colecciones con trazabilidad
   }
 });
 
-test('FR-10 Matrículas: lectura y escritura de /matriculas_autorizadas y /matriculas_auditoria reservadas exclusivamente a ADMIN', () => {
-  const matBlock = extractMatchBlock(rules, 'match /matriculas_autorizadas/{matriculaId}');
-  assert.ok(
-    matBlock.includes('allow read: if isAdmin();'),
-    '/matriculas_autorizadas debe restringir lectura exclusivamente a isAdmin()'
-  );
-  assert.ok(
-    matBlock.includes('allow create, update, delete: if isAdmin();'),
-    '/matriculas_autorizadas debe restringir escritura exclusivamente a isAdmin()'
-  );
-  assert.ok(
-    !matBlock.includes("currentUnit() == 'US'"),
-    'Usuario ordinario U.S. no debe poder leer directamente documentos de /matriculas_autorizadas'
-  );
-
-  const auditBlock = extractMatchBlock(rules, 'match /matriculas_auditoria/{logId}');
-  assert.ok(auditBlock.includes('allow read: if isAdmin();'), 'Lectura de matriculas_auditoria solo ADMIN');
-  assert.ok(auditBlock.includes('allow create: if isAdmin();'), 'Creación en matriculas_auditoria solo ADMIN');
-  assert.ok(auditBlock.includes('allow update, delete: if false;'), 'matriculas_auditoria sigue siendo append-only');
-  assert.ok(
-    !auditBlock.includes("currentUnit() == 'US'"),
-    'Usuario ordinario U.S. no debe poder crear registros en /matriculas_auditoria'
-  );
+test('FR-10: colecciones del módulo retirado quedan denegadas por defecto', () => {
+  for (const name of ['matriculas_autorizadas', 'matriculas_indice_verificacion', 'matriculas_auditoria']) {
+    assert.ok(!rules.includes(`match /${name}/`), `${name} ya no tiene autorización específica`);
+  }
+  assert.ok(rules.includes('match /{document=**}'));
+  assert.ok(rules.includes('allow read, write: if false;'));
 });
 
 test('FR-11 C-02: docMatchesUserUnitForList usa predicados positivos isDataUG/isDataUS y ausencias_us restringe lectura cliente a propias', () => {
@@ -377,12 +360,6 @@ test('FR-16 Zero-IAM: auth_links, proyecciones mínimas, rate_limits monotónico
   assert.ok(authLinksBlock.includes('allow list: if isAdmin();'));
   assert.ok(authLinksBlock.includes('allow create, update: if isAdmin()'));
   assert.ok(authLinksBlock.includes('allow delete: if false;'));
-
-  const matIdxBlock = extractMatchBlock(rules, 'match /matriculas_indice_verificacion/{plateHash}');
-  assert.ok(matIdxBlock.includes('canAccessAdminOrUS()') || matIdxBlock.includes("currentUnit() == 'US'"));
-  assert.ok(matIdxBlock.includes('allow list: if false;'), 'matriculas_indice_verificacion jamás debe permitir list');
-  assert.ok(matIdxBlock.includes('allow create, update: if isAdmin();'));
-  assert.ok(matIdxBlock.includes('allow delete: if false;'));
 
   const dirBlock = extractMatchBlock(rules, 'match /directorio_operativo/{personaId}');
   assert.ok(dirBlock.includes('allow create, update: if isAdmin();'));

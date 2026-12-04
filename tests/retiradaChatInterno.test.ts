@@ -446,15 +446,12 @@ async function run() {
   });
 
   // 7. Cierre definitivo de firestore.rules (chat cerrado, /personas minimizado, matrículas solo ADMIN, v4), aviso v4 coherente, MatriculasModuleView exclusivo ADMIN, inventario histórico y WhatsApp
-  await test('7. firestore.rules cierra mensajes_chat y matrículas directas (v4), aviso v4 coherente, MatriculasModuleView exclusivo ADMIN, inventario histórico y WhatsApp intactos', () => {
+  await test('7. Reglas deniegan chat y colección retirada, aviso v4 coherente e inventario histórico intacto', () => {
     const rulesText = fs.readFileSync(path.join(REPO_ROOT, 'firestore.rules'), 'utf8');
     assert.ok(rulesText.includes("return '2026-11-27-v4';"), 'Versión del aviso alineada localmente a v4');
     assert.ok(rulesText.includes('match /mensajes_chat/{msgId}'), 'Bloque mensajes_chat presente');
     assert.ok(rulesText.includes('match /{subdocument=**}'), 'Cierre explícito de subcolecciones de mensajes_chat');
-    assert.ok(
-      rulesText.includes('allow read: if isAdmin();\n      allow create, update, delete: if isAdmin();'),
-      'matriculas_autorizadas reservado exclusivamente a ADMIN'
-    );
+    assert.ok(!rulesText.includes('match /matriculas_autorizadas/'), 'Colección retirada denegada por defecto');
 
     const avisoText = fs.readFileSync(path.join(REPO_ROOT, 'src/constants/proteccionDatosAviso.ts'), 'utf8');
     assert.ok(avisoText.includes("PROTECCION_DATOS_AVISO_VERSION = '2026-11-27-v4'"), 'Versión del aviso v4 coherente con firestore.rules');

@@ -147,6 +147,7 @@ async function run() {
       'src/utils/ausenciaSobrevenidaValidator.ts',
       'src/constants/proteccionDatosAviso.ts',
       'src/constants/featureFlags.ts',
+      'src/constants/maintenance.ts',
       'src/constants/dataIntegrity.ts',
       'src/utils/projectedIdentity.ts',
     ];
@@ -209,6 +210,7 @@ async function run() {
         'src/utils/ausenciaSobrevenidaValidator.ts',
         'src/constants/proteccionDatosAviso.ts',
         'src/constants/featureFlags.ts',
+        'src/constants/maintenance.ts',
         'src/constants/dataIntegrity.ts',
         'src/utils/projectedIdentity.ts',
       ];

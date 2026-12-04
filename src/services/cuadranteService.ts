@@ -5,12 +5,14 @@ import {
   getDoc,
   setDoc,
   writeBatch,
+  runTransaction,
   updateDoc,
   query,
   where,
   orderBy,
 } from 'firebase/firestore';
 import { db, FIREBASE_RUNTIME_ENV } from '../firebase/config';
+import { MAINTENANCE_MODE, getMaintenancePublicationBlock, getMaintenanceUSEditBlock } from '../constants/maintenance';
 import {
   CuadranteMaestro,
   ServicioDia,
@@ -229,6 +231,13 @@ const fetchCuadrantes = async (options?: { tipoServicio?: TipoServicio }): Promi
             ];
 
       const settled = await Promise.allSettled(unitQueries.map((uq) => getDocs(uq)));
+      if (MAINTENANCE_MODE) {
+        const rejected = settled.find((result) => result.status === 'rejected') as PromiseRejectedResult | undefined;
+        if (rejected) throw rejected.reason;
+        if (settled.some((result) => result.status === 'fulfilled' && (result.value.metadata.fromCache || result.value.metadata.hasPendingWrites))) {
+          throw Object.assign(new Error('Consulta de cuadrantes sin confirmación del servidor.'), { code: 'unavailable' });
+        }
+      }
       let allSuccessfulFromCache = true;
       let totalDocs = 0;
       let successfulQueries = 0;
@@ -264,6 +273,9 @@ const fetchCuadrantes = async (options?: { tipoServicio?: TipoServicio }): Promi
       const q = query(colRef, orderBy('fechaCreacion', 'desc'));
       const snapshot = await getDocs(q);
       recordFirestoreRead('cuadrantes', 'getDocs', snapshot.size);
+      if (MAINTENANCE_MODE && (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites)) {
+        throw Object.assign(new Error('Consulta de cuadrantes sin confirmación del servidor.'), { code: 'unavailable' });
+      }
       globalFromCacheOnly = snapshot.metadata.fromCache && snapshot.empty;
       snapshot.forEach((docSnap) => {
         const item = docSnap.data() as CuadranteMaestro & { eliminadoLogico?: boolean };
@@ -272,6 +284,16 @@ const fetchCuadrantes = async (options?: { tipoServicio?: TipoServicio }): Promi
           byId.set(norm.id, norm);
         }
       });
+    }
+
+    // En mantenimiento la verificación muestra únicamente documentos que han
+    // llegado del servidor, sin mezclar ni sobrescribir la caché del dispositivo.
+    if (MAINTENANCE_MODE) {
+      clearDataAccessIssue('cuadrantes');
+      lastCuadrantesLoadState = successState();
+      return Array.from(byId.values()).sort(
+        (a, b) => new Date(b.fechaCreacion || 0).getTime() - new Date(a.fechaCreacion || 0).getTime()
+      );
     }
 
     const fromCacheOnly = options?.tipoServicio ? unitServedFromCacheOnly : globalFromCacheOnly;
@@ -352,6 +374,10 @@ const fetchCuadrantes = async (options?: { tipoServicio?: TipoServicio }): Promi
     return [];
   } catch (err: any) {
     reportDataAccessIssue('cuadrantes', err);
+    if (MAINTENANCE_MODE) {
+      lastCuadrantesLoadState = errorState('No se han podido verificar los cuadrantes en el servidor.');
+      return [];
+    }
     console.warn('Lectura Firestore de cuadrantes diferida (usando memoria):', err.message || err);
     lastCuadrantesLoadState =
       memoryCuadrantesCache.length > 0
@@ -404,13 +430,18 @@ export const getCuadranteById = async (
   try {
     const docRef = doc(db, CUADRANTES_COLLECTION, cuadranteId);
     const docSnap = await getDoc(docRef);
+    if (MAINTENANCE_MODE && (docSnap.metadata.fromCache || docSnap.metadata.hasPendingWrites)) {
+      throw Object.assign(new Error('Cuadrante sin confirmación del servidor.'), { code: 'unavailable' });
+    }
     if (docSnap.exists()) {
       return normalizeCuadrante(docSnap.data());
     }
   } catch (err: any) {
+    if (MAINTENANCE_MODE) reportDataAccessIssue('cuadrantes', err);
     console.warn('Lectura de cuadrante individual diferida:', err.message || err);
   }
 
+  if (MAINTENANCE_MODE) return null;
   const found = memoryCuadrantesCache.find((c) => c.id === cuadranteId);
   return found ? normalizeCuadrante(found) : null;
 };
@@ -427,6 +458,16 @@ const fetchServiciosByCuadranteId = async (
     const q = query(srvCol, orderBy('fecha', 'asc'));
     const snapshot = await getDocs(q);
     recordFirestoreRead('servicios', 'getDocs', snapshot.size);
+    if (MAINTENANCE_MODE) {
+      if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) {
+        throw Object.assign(new Error('Servicios sin confirmación del servidor.'), { code: 'unavailable' });
+      }
+      const confirmed: ServicioDia[] = [];
+      snapshot.forEach((docSnap) => confirmed.push(docSnap.data() as ServicioDia));
+      clearDataAccessIssue('cuadrantes');
+      serviciosLoadStates.set(cuadranteId, successState());
+      return confirmed;
+    }
     const servedFromCacheOnly = snapshot.metadata.fromCache && snapshot.empty;
     const servedFromCacheWithData = snapshot.metadata.fromCache && !snapshot.empty;
     if (servedFromCacheWithData) {
@@ -473,6 +514,10 @@ const fetchServiciosByCuadranteId = async (
   } catch (err: any) {
     readFailed = true;
     reportDataAccessIssue('cuadrantes', err);
+    if (MAINTENANCE_MODE) {
+      serviciosLoadStates.set(cuadranteId, errorState('No se han podido verificar los servicios en el servidor.'));
+      return [];
+    }
     console.warn('Lectura de servicios de cuadrante diferida (usando memoria):', err.message || err);
   }
 
@@ -645,6 +690,9 @@ export const obtenerPersonalEnServicioOImaginaria = async (
 
   try {
     const cuadrantesGuardia = await getCuadrantes({ tipoServicio: 'GUARDIA' });
+    if (MAINTENANCE_MODE && getCuadrantesLoadState().status !== 'success') {
+      throw new Error('No se pueden verificar los cuadrantes para comprobar las incompatibilidades.');
+    }
     if (cuadrantesGuardia.length > 0) {
       // Ordenar por prioridad: cuadranteId explícito -> CONFIRMADO -> más reciente (modificación / creación)
       const ordenados = [...cuadrantesGuardia].sort((a, b) => {
@@ -674,6 +722,9 @@ export const obtenerPersonalEnServicioOImaginaria = async (
       const serviciosPorCuadrante = new Map<string, ServicioDia[]>();
       for (const cid of candidatosIds) {
         const srvs = await getServiciosByCuadranteId(cid);
+        if (MAINTENANCE_MODE && getServiciosLoadState(cid).status !== 'success') {
+          throw new Error('No se pueden verificar los servicios para comprobar las incompatibilidades.');
+        }
         if (Array.isArray(srvs) && srvs.length > 0) {
           serviciosPorCuadrante.set(cid, srvs);
         }
@@ -700,11 +751,13 @@ export const obtenerPersonalEnServicioOImaginaria = async (
       }
     }
   } catch (err) {
+    if (MAINTENANCE_MODE) throw err;
     console.warn('Búsqueda de servicios/imaginarias en Firestore diferida:', err);
   }
 
-  // Fallback para tests unitarios o caché local sin metadatos de cuadrante
-  if (!resolvedFromCuadrantes) {
+  // No usar memoria no confirmada al preparar operaciones administrativas.
+  // Fallback para tests unitarios o caché local sin metadatos de cuadrante.
+  if (!resolvedFromCuadrantes && !MAINTENANCE_MODE) {
     if (options?.cuadranteId && memoryServiciosCache.has(options.cuadranteId)) {
       const list = memoryServiciosCache.get(options.cuadranteId) || [];
       procesarServicios(
@@ -744,6 +797,10 @@ export const confirmarCuadrante = async (
   adminInfo: { uid: string; nombre: string }
 ): Promise<{ success: boolean; cuadranteId?: string; message: string }> => {
   assertNotImpersonating('confirmarCuadrante');
+  // También cubre llamadas indirectas como el planificador, antes de cualquier
+  // escritura del cuadrante o de sincronización automática de cuentas.
+  const publicationBlock = getMaintenancePublicationBlock();
+  if (publicationBlock) return { success: false, message: publicationBlock };
   // Validación previa operativa
   if (!simulacion.validacion.valido) {
     return {
@@ -769,6 +826,33 @@ export const confirmarCuadrante = async (
   const cuadranteId = cuadranteConfirmado.id;
   const servicios = simulacion.serviciosUS || simulacion.servicios || simulacion.serviciosStandard || [];
 
+  // En mantenimiento la publicación debe ser totalmente confirmada, sin
+  // escrituras parciales ni éxito ficticio cuando falla Firestore.
+  if (MAINTENANCE_MODE) {
+    if (servicios.length > 400) {
+      return { success: false, message: 'El cuadrante supera el límite seguro de publicación atómica (400 servicios). No se ha publicado.' };
+    }
+    try {
+      const ref = doc(db, CUADRANTES_COLLECTION, cuadranteId);
+      await runTransaction(db, async (transaction) => {
+        const existing = await transaction.get(ref);
+        if (existing.exists()) {
+          throw Object.assign(new Error('Ya existe un cuadrante con este identificador.'), { code: 'cuadrante-existente' });
+        }
+        transaction.set(ref, sanitizeForFirestore(cuadranteConfirmado));
+        for (const srv of servicios) {
+          transaction.set(doc(db, CUADRANTES_COLLECTION, cuadranteId, 'servicios', srv.id), sanitizeForFirestore(srv));
+        }
+      });
+    } catch (err: any) {
+      if (err?.code === 'cuadrante-existente') {
+        return { success: false, message: 'Ya existe un cuadrante con este identificador. No se ha sobrescrito.' };
+      }
+      reportDataAccessIssue('cuadrantes', err);
+      return { success: false, message: 'No se pudo publicar el cuadrante en el servidor. No se ha confirmado la operación.' };
+    }
+  }
+
   // Actualizar caché en memoria preservando cuadrantes de ambas unidades
   const idx = memoryCuadrantesCache.findIndex((c) => c.id === cuadranteId);
   if (idx >= 0) {
@@ -778,8 +862,8 @@ export const confirmarCuadrante = async (
   }
   memoryServiciosCache.set(cuadranteId, [...servicios]);
 
-  // Persistir en Firestore
-  try {
+  // La operación en mantenimiento ya se confirmó atómicamente arriba.
+  if (!MAINTENANCE_MODE) try {
     // 1. Guardar documento maestro
     const batch = writeBatch(db);
     const docRef = doc(db, CUADRANTES_COLLECTION, cuadranteId);
@@ -845,7 +929,24 @@ export const eliminarCuadrante = async (
   adminInfo: { uid: string; nombre: string }
 ): Promise<{ success: boolean; message: string }> => {
   assertNotImpersonating('eliminarCuadrante');
-  const target = memoryCuadrantesCache.find((c) => c.id === cuadranteId);
+  let target = memoryCuadrantesCache.find((c) => c.id === cuadranteId);
+  if (MAINTENANCE_MODE) {
+    try {
+      const ref = doc(db, CUADRANTES_COLLECTION, cuadranteId);
+      target = await runTransaction(db, async (transaction) => {
+        const snap = await transaction.get(ref);
+        if (!snap.exists()) throw Object.assign(new Error('Cuadrante inexistente.'), { code: 'cuadrante-inexistente' });
+        transaction.update(ref, {
+          eliminadoLogico: true, estado: 'ARCHIVADO',
+          eliminadoEn: new Date().toISOString(), eliminadoPorUid: adminInfo.uid,
+        });
+        return normalizeCuadrante(snap.data());
+      });
+    } catch (err: any) {
+      if (err?.code !== 'cuadrante-inexistente') reportDataAccessIssue('cuadrantes', err);
+      return { success: false, message: 'No se ha podido confirmar la baja del cuadrante en el servidor.' };
+    }
+  }
   const nombre = target?.nombre || cuadranteId;
 
   // 1. Quitar de caché en memoria y mapa de servicios
@@ -854,8 +955,8 @@ export const eliminarCuadrante = async (
   localStorage.setItem('cuadrantes_manually_cleared', 'true');
   saveLocalCache();
 
-  // 2. NC-10: Baja lógica en Firestore (alineada con allow delete: if false)
-  try {
+  // 2. En mantenimiento la baja ya se confirmó mediante transacción.
+  if (!MAINTENANCE_MODE) try {
     const docRef = doc(db, CUADRANTES_COLLECTION, cuadranteId);
     await setDoc(
       docRef,
@@ -894,6 +995,47 @@ export const eliminarTodosCuadrantes = async (
   tipoServicio?: TipoServicio
 ): Promise<{ success: boolean; message: string }> => {
   assertNotImpersonating('eliminarTodosCuadrantes');
+  if (MAINTENANCE_MODE) {
+    try {
+      const snap = await getDocs(collection(db, CUADRANTES_COLLECTION));
+      if (snap.metadata.fromCache || snap.metadata.hasPendingWrites) {
+        throw Object.assign(new Error('Listado sin confirmar.'), { code: 'unavailable' });
+      }
+      const docs = snap.docs.filter((d) => {
+        const data = d.data();
+        return !data.eliminadoLogico && (!tipoServicio || (data.tipoServicio || 'GUARDIA') === tipoServicio);
+      });
+      if (docs.length > 400) {
+        return { success: false, message: 'La baja supera el límite seguro de 400 cuadrantes; no se ha aplicado ningún cambio.' };
+      }
+      if (docs.length) {
+        await runTransaction(db, async (transaction) => {
+          const current = await Promise.all(docs.map((d) => transaction.get(d.ref)));
+          if (current.some((d) => !d.exists() || d.data()?.eliminadoLogico ||
+            (tipoServicio && (d.data()?.tipoServicio || 'GUARDIA') !== tipoServicio))) {
+            throw new Error('El listado ha cambiado. Vuelve a intentarlo.');
+          }
+          const now = new Date().toISOString();
+          for (const d of docs) transaction.update(d.ref, {
+            eliminadoLogico: true, estado: 'ARCHIVADO', eliminadoEn: now, eliminadoPorUid: adminInfo.uid,
+          });
+        });
+      }
+      const removed = new Set(docs.map((d) => d.id));
+      memoryCuadrantesCache = memoryCuadrantesCache.filter((c) => !removed.has(c.id));
+      removed.forEach((id) => memoryServiciosCache.delete(id));
+      saveLocalCache();
+      const unidad = tipoServicio === 'US' ? 'U.S.' : tipoServicio === 'GUARDIA' ? 'U.G.' : 'todas las unidades';
+      await registrarAuditLog({
+        adminUid: adminInfo.uid, adminNombre: adminInfo.nombre, accion: 'ELIMINAR_CUADRANTE' as any,
+        detalles: `Se eliminaron los cuadrantes de ${unidad} (${docs.length} en total).`,
+      });
+      return { success: true, message: `Se han eliminado los cuadrantes de ${unidad}.` };
+    } catch (err: any) {
+      reportDataAccessIssue('cuadrantes', err);
+      return { success: false, message: 'No se ha podido confirmar la baja de los cuadrantes en el servidor.' };
+    }
+  }
   let cuadrantesAEliminar: CuadranteMaestro[] = [];
   if (tipoServicio) {
     cuadrantesAEliminar = memoryCuadrantesCache.filter(
@@ -992,12 +1134,16 @@ export const modificarServicioManual = async (params: {
 
   // 2. Obtener los servicios del cuadrante
   const servicios = await getServiciosByCuadranteId(cuadranteId);
+  if (MAINTENANCE_MODE && getServiciosLoadState(cuadranteId).status !== 'success') {
+    return { success: false, message: 'No se han podido verificar los servicios en el servidor.' };
+  }
   const srvIndex = servicios.findIndex((s) => s.id === servicioId);
   if (srvIndex === -1) {
     return { success: false, message: `No se encontró el servicio con ID "${servicioId}".` };
   }
 
-  const srvActual = { ...servicios[srvIndex] };
+  // No mutar objetos anidados compartidos con la memoria hasta confirmar escritura.
+  const srvActual = structuredClone(servicios[srvIndex]);
   const hoyStr = new Date().toISOString().split('T')[0];
   const esServicioPasado = srvActual.fecha < hoyStr;
 
@@ -1134,36 +1280,44 @@ export const modificarServicioManual = async (params: {
   // 4. Recalcular métricas
   const nuevasMetricas = calcularMetricasCuadrante(copiaServicios, personas);
 
-  // 5. Persistir actualización (sin regeneración global)
-  servicios[srvIndex] = srvActual;
-  memoryServiciosCache.set(cuadranteId, servicios);
-
-  const cuadrante = memoryCuadrantesCache.find((c) => c.id === cuadranteId);
-  if (cuadrante) {
-    cuadrante.metricasEquilibrio = nuevasMetricas;
-    cuadrante.fechaModificacion = new Date().toISOString();
-    cuadrante.modificadoPorUid = adminInfo.uid;
-  }
-  saveLocalCache();
-
-  try {
-    const srvRef = doc(
-      db,
-      CUADRANTES_COLLECTION,
-      cuadranteId,
-      'servicios',
-      servicioId
-    );
-    await updateDoc(srvRef, sanitizeForFirestore({ ...srvActual }));
-
-    const cuadranteRef = doc(db, CUADRANTES_COLLECTION, cuadranteId);
-    await updateDoc(cuadranteRef, sanitizeForFirestore({
-      metricasEquilibrio: nuevasMetricas,
-      fechaModificacion: new Date().toISOString(),
-      modificadoPorUid: adminInfo.uid,
-    }));
-  } catch (err: any) {
-    console.warn('Actualización Firestore diferida (usando memoria):', err.message || err);
+  // En mantenimiento ambos documentos se confirman en una sola operación:
+  // un fallo nunca se presenta como cambio guardado sólo en caché.
+  if (MAINTENANCE_MODE) {
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, CUADRANTES_COLLECTION, cuadranteId, 'servicios', servicioId), sanitizeForFirestore({ ...srvActual }));
+      batch.update(doc(db, CUADRANTES_COLLECTION, cuadranteId), sanitizeForFirestore({
+        metricasEquilibrio: nuevasMetricas,
+        fechaModificacion: new Date().toISOString(),
+        modificadoPorUid: adminInfo.uid,
+      }));
+      await batch.commit();
+    } catch (err: any) {
+      reportDataAccessIssue('cuadrantes', err);
+      return { success: false, message: 'No se pudo guardar el cambio en el servidor. No se ha confirmado la modificación.' };
+    }
+    servicios[srvIndex] = srvActual;
+    memoryServiciosCache.set(cuadranteId, servicios);
+  } else {
+    servicios[srvIndex] = srvActual;
+    memoryServiciosCache.set(cuadranteId, servicios);
+    const cuadrante = memoryCuadrantesCache.find((c) => c.id === cuadranteId);
+    if (cuadrante) {
+      cuadrante.metricasEquilibrio = nuevasMetricas;
+      cuadrante.fechaModificacion = new Date().toISOString();
+      cuadrante.modificadoPorUid = adminInfo.uid;
+    }
+    saveLocalCache();
+    try {
+      await updateDoc(doc(db, CUADRANTES_COLLECTION, cuadranteId, 'servicios', servicioId), sanitizeForFirestore({ ...srvActual }));
+      await updateDoc(doc(db, CUADRANTES_COLLECTION, cuadranteId), sanitizeForFirestore({
+        metricasEquilibrio: nuevasMetricas,
+        fechaModificacion: new Date().toISOString(),
+        modificadoPorUid: adminInfo.uid,
+      }));
+    } catch (err: any) {
+      console.warn('Actualización Firestore diferida (usando memoria):', err.message || err);
+    }
   }
 
   const personaAnteriorObj = personas.find((p) => p.id === personaIdAnterior);
@@ -1296,6 +1450,9 @@ export const permutarServicioImaginariaAdmin = async (params: {
 
   // 3. Localizar el servicio de la fecha indicada
   const servicios = await getServiciosByCuadranteId(cuadranteId);
+  if (MAINTENANCE_MODE && getServiciosLoadState(cuadranteId).status !== 'success') {
+    return { success: false, message: 'No se han podido verificar los servicios en el servidor.' };
+  }
   const srvIndex = servicios.findIndex(
     (s) => (servicioId && s.id === servicioId) || s.fecha === fecha
   );
@@ -1443,32 +1600,42 @@ export const permutarServicioImaginariaAdmin = async (params: {
   copiaServicios[srvIndex] = srvActual;
   const nuevasMetricas = calcularMetricasCuadrante(copiaServicios, personas);
 
-  servicios[srvIndex] = srvActual;
-  memoryServiciosCache.set(cuadranteId, servicios);
-
-  const cuadrante = memoryCuadrantesCache.find((c) => c.id === cuadranteId);
-  if (cuadrante) {
-    cuadrante.metricasEquilibrio = nuevasMetricas;
-    cuadrante.fechaModificacion = nowIso;
-    cuadrante.modificadoPorUid = adminInfo.uid;
-  }
-  saveLocalCache();
-
-  try {
-    const srvRef = doc(db, CUADRANTES_COLLECTION, cuadranteId, 'servicios', srvActual.id);
-    await updateDoc(srvRef, sanitizeForFirestore({ ...srvActual }));
-
-    const cuadranteRef = doc(db, CUADRANTES_COLLECTION, cuadranteId);
-    await updateDoc(
-      cuadranteRef,
-      sanitizeForFirestore({
+  if (MAINTENANCE_MODE) {
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, CUADRANTES_COLLECTION, cuadranteId, 'servicios', srvActual.id), sanitizeForFirestore({ ...srvActual }));
+      batch.update(doc(db, CUADRANTES_COLLECTION, cuadranteId), sanitizeForFirestore({
         metricasEquilibrio: nuevasMetricas,
         fechaModificacion: nowIso,
         modificadoPorUid: adminInfo.uid,
-      })
-    );
-  } catch (err: any) {
-    console.warn('Actualización Firestore diferida (usando memoria):', err.message || err);
+      }));
+      await batch.commit();
+    } catch (err: any) {
+      reportDataAccessIssue('cuadrantes', err);
+      return { success: false, message: 'No se pudo guardar la permuta en el servidor. No se ha confirmado la modificación.' };
+    }
+    servicios[srvIndex] = srvActual;
+    memoryServiciosCache.set(cuadranteId, servicios);
+  } else {
+    servicios[srvIndex] = srvActual;
+    memoryServiciosCache.set(cuadranteId, servicios);
+    const cuadrante = memoryCuadrantesCache.find((c) => c.id === cuadranteId);
+    if (cuadrante) {
+      cuadrante.metricasEquilibrio = nuevasMetricas;
+      cuadrante.fechaModificacion = nowIso;
+      cuadrante.modificadoPorUid = adminInfo.uid;
+    }
+    saveLocalCache();
+    try {
+      await updateDoc(doc(db, CUADRANTES_COLLECTION, cuadranteId, 'servicios', srvActual.id), sanitizeForFirestore({ ...srvActual }));
+      await updateDoc(doc(db, CUADRANTES_COLLECTION, cuadranteId), sanitizeForFirestore({
+        metricasEquilibrio: nuevasMetricas,
+        fechaModificacion: nowIso,
+        modificadoPorUid: adminInfo.uid,
+      }));
+    } catch (err: any) {
+      console.warn('Actualización Firestore diferida (usando memoria):', err.message || err);
+    }
   }
 
   if (typeof window !== 'undefined') {
@@ -1527,6 +1694,8 @@ export const modificarServicioUSManual = async (params: {
   servicioActualizado: any;
 }> => {
   assertNotImpersonating('modificarServicioUSManual');
+  const editBlock = getMaintenanceUSEditBlock();
+  if (editBlock) return { success: false, message: editBlock, servicioActualizado: null };
   const { cuadranteId, servicioActualizado, motivo = 'Modificación manual U.S.', personasUS, adminInfo } = params;
 
   // 1. Verificación de autorización de Administrador
@@ -1547,65 +1716,69 @@ export const modificarServicioUSManual = async (params: {
     };
   }
 
-  let servicios = memoryServiciosCache.get(cuadranteId);
-  if (!servicios || servicios.length === 0) {
+  let servicios = MAINTENANCE_MODE
+    ? await getServiciosByCuadranteId(cuadranteId)
+    : memoryServiciosCache.get(cuadranteId);
+  if (!servicios || (!MAINTENANCE_MODE && servicios.length === 0)) {
     servicios = await getServiciosByCuadranteId(cuadranteId);
+  }
+  if (MAINTENANCE_MODE && getServiciosLoadState(cuadranteId).status !== 'success') {
+    return { success: false, message: 'No se han podido verificar los servicios en el servidor.', servicioActualizado: null };
   }
 
   const srvIndex = servicios.findIndex((s) => s.id === servicioActualizado.id || s.fecha === servicioActualizado.fecha);
-  if (srvIndex !== -1) {
-    servicios[srvIndex] = servicioActualizado;
-  } else {
-    servicios.push(servicioActualizado);
+  if (MAINTENANCE_MODE && srvIndex === -1) {
+    return { success: false, message: 'El servicio no existe en el servidor; no se ha modificado nada.', servicioActualizado: null };
   }
-  memoryServiciosCache.set(cuadranteId, servicios);
+  const serviciosActualizados = [...servicios];
+  if (srvIndex !== -1) serviciosActualizados[srvIndex] = servicioActualizado;
+  else serviciosActualizados.push(servicioActualizado);
 
-  // Recalcular métricas US si aplica
   let nuevasMetricasUS: any = null;
   if (personasUS && personasUS.length > 0) {
     try {
-      nuevasMetricasUS = calcularMetricasCuadranteUS(servicios as any, personasUS);
+      nuevasMetricasUS = calcularMetricasCuadranteUS(serviciosActualizados as any, personasUS);
     } catch (e) {
       console.warn('Error recalculando métricas US:', e);
     }
   }
 
   const cuadrante = memoryCuadrantesCache.find((c) => c.id === cuadranteId);
-  if (cuadrante) {
-    if (nuevasMetricasUS) {
-      cuadrante.metricasEquilibrioUS = nuevasMetricasUS;
-      cuadrante.metricasEquilibrio = nuevasMetricasUS as any;
-      (cuadrante as any).metricasUS = nuevasMetricasUS;
+  const metadata = sanitizeForFirestore({
+    fechaModificacion: new Date().toISOString(), modificadoPorUid: adminInfo.uid,
+    ...(nuevasMetricasUS ? {
+      metricasEquilibrioUS: nuevasMetricasUS, metricasEquilibrio: nuevasMetricasUS, metricasUS: nuevasMetricasUS,
+    } : {}),
+  });
+  if (MAINTENANCE_MODE) {
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, CUADRANTES_COLLECTION, cuadranteId, 'servicios', servicioActualizado.id), sanitizeForFirestore(servicioActualizado));
+      batch.update(doc(db, CUADRANTES_COLLECTION, cuadranteId), metadata);
+      await batch.commit();
+    } catch (err: any) {
+      reportDataAccessIssue('cuadrantes', err);
+      return { success: false, message: 'No se pudo guardar el cambio en el servidor. No se ha confirmado la modificación.', servicioActualizado: null };
     }
-    cuadrante.fechaModificacion = new Date().toISOString();
-    cuadrante.modificadoPorUid = adminInfo.uid;
-  }
-  saveLocalCache();
-
-  try {
-    const srvRef = doc(db, CUADRANTES_COLLECTION, cuadranteId, 'servicios', servicioActualizado.id);
-    await setDoc(srvRef, sanitizeForFirestore(servicioActualizado), { merge: true });
-
+    memoryServiciosCache.set(cuadranteId, serviciosActualizados);
+  } else {
+    memoryServiciosCache.set(cuadranteId, serviciosActualizados);
     if (cuadrante) {
-      const cuadranteRef = doc(db, CUADRANTES_COLLECTION, cuadranteId);
-      await setDoc(
-        cuadranteRef,
-        sanitizeForFirestore({
-          fechaModificacion: new Date().toISOString(),
-          modificadoPorUid: adminInfo.uid,
-          ...(nuevasMetricasUS
-            ? {
-                metricasEquilibrioUS: nuevasMetricasUS,
-                metricasEquilibrio: nuevasMetricasUS,
-                metricasUS: nuevasMetricasUS,
-              }
-            : {}),
-        }),
-        { merge: true }
-      );
+      if (nuevasMetricasUS) {
+        cuadrante.metricasEquilibrioUS = nuevasMetricasUS;
+        cuadrante.metricasEquilibrio = nuevasMetricasUS as any;
+        (cuadrante as any).metricasUS = nuevasMetricasUS;
+      }
+      cuadrante.fechaModificacion = new Date().toISOString();
+      cuadrante.modificadoPorUid = adminInfo.uid;
     }
-  } catch (err: any) {
-    console.warn('Actualización Firestore diferida (usando memoria y caché local):', err.message || err);
+    saveLocalCache();
+    try {
+      await setDoc(doc(db, CUADRANTES_COLLECTION, cuadranteId, 'servicios', servicioActualizado.id), sanitizeForFirestore(servicioActualizado), { merge: true });
+      if (cuadrante) await setDoc(doc(db, CUADRANTES_COLLECTION, cuadranteId), metadata, { merge: true });
+    } catch (err: any) {
+      console.warn('Actualización Firestore diferida (usando memoria y caché local):', err.message || err);
+    }
   }
 
   try {

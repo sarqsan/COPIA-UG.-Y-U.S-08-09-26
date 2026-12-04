@@ -56,9 +56,10 @@ jobs:
       - name: Suite de pruebas unitarias e integración (npm test)
         run: npm test
 
-      - name: Suite oficial del Emulador Firestore (Rules + Distribuido + Respaldo >1 MiB)
+      - name: Suite oficial del Emulador Firestore (Mantenimiento + Rules + Distribuido + Respaldo >1 MiB)
         run: |
           set +e
+          # El comando ejecuta primero firestore.maintenance.emulator.test.mjs.
           npm run test:rules:emulator 2>&1 | tee /tmp/emulator-test.log
           EC=${PIPESTATUS[0]}
           if [ "$EC" -ne 0 ]; then
@@ -102,6 +103,7 @@ jobs:
           firebase --version
 
       - name: Instalar navegador de pruebas (Chromium)
+        timeout-minutes: 5
         run: npx playwright install --with-deps chromium
 
       - name: Compilación cliente y servidor en modo emulador (VITE_USE_FIREBASE_EMULATORS=true)
@@ -131,6 +133,33 @@ jobs:
           fi
           SUMMARY=$(grep -E 'passed|✓' /tmp/e2e-test.log | tail -n 12 | tr '\n' ' | ')
           echo "::notice title=E2E Summary::$SUMMARY"
+
+      - name: Compilación de mantenimiento para emulador
+        run: npm run build
+        env:
+          VITE_MAINTENANCE_MODE: 'true'
+          VITE_USE_FIREBASE_EMULATORS: 'true'
+          VITE_FIRESTORE_EMULATOR_HOST: '127.0.0.1:8080'
+          VITE_FIRESTORE_EMULATOR_PORT: '8080'
+          VITE_AUTH_EMULATOR_HOST: '127.0.0.1:9099'
+
+      - name: E2E de mantenimiento (reglas y datos sintéticos)
+        run: |
+          set +e
+          npm run test:e2e:maintenance 2>&1 | tee /tmp/e2e-maintenance.log
+          EC=${PIPESTATUS[0]}
+          if [ "$EC" -ne 0 ]; then
+            DIAG=$(grep -E '✘|failed|Error:|Expected:|Received:|Call log:|waiting for|\[e2e\] (TEXTO|volcado|FALL)|\[browser-console\]' /tmp/e2e-maintenance.log | tail -n 40 | tr '\n' '~' | head -c 7500 | sed 's/%/%25/g')
+            echo "::error title=E2E Mantenimiento Failure::$DIAG"
+            SERVER_DIAG=$(grep '\[e2e\] SERVER-LOG:' /tmp/e2e-maintenance.log | tail -1 | head -c 9000 | sed 's/%/%25/g')
+            echo "::error title=E2E Mantenimiento Server::$SERVER_DIAG"
+            exit "$EC"
+          fi
+          SUMMARY=$(grep -E 'passed|✓' /tmp/e2e-maintenance.log | tail -n 12 | tr '\n' ' | ')
+          echo "::notice title=E2E Mantenimiento Summary::$SUMMARY"
+        env:
+          E2E_MAINTENANCE: 'true'
+          MAINTENANCE_MODE: 'true'
 
       - name: Subir evidencias Playwright (solo en fallo)
         if: failure()

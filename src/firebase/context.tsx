@@ -62,6 +62,7 @@ import {
   type DataProtectionStatus,
 } from '../constants/proteccionDatosAviso';
 import { BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO } from '../constants/featureFlags';
+import { MAINTENANCE_MODE } from '../constants/maintenance';
 
 export interface AuthContextType {
   firebaseUser: User | null;
@@ -136,6 +137,12 @@ export const AuthContext = createContext<AuthContextType | undefined>(undefined)
 const sesionPermiteCargarPersonas = (dp?: DataProtectionStatus | null): boolean =>
   !BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO || Boolean(dp?.aceptadoVigente);
 
+// Modalidad 2: durante mantenimiento sólo la administración puede seguir
+// recibiendo datos operativos. Los usuarios conservan su sesión para poder
+// cerrar sesión, pero no se cargan sus paneles ni datos de trabajo.
+const sesionTieneAccesoOperativo = (cuenta?: Pick<Cuenta, 'rol'> | null): boolean =>
+  !MAINTENANCE_MODE || cuenta?.rol === 'ADMIN';
+
 const DEFAULT_PENDING_DP_STATUS: DataProtectionStatus = {
   aceptadoVigente: false,
   versionVigente: PROTECCION_DATOS_AVISO_VERSION,
@@ -182,6 +189,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const loadPersonasForSession = async (cuenta: Cuenta) => {
     try {
       const esAdmin = cuenta.rol === 'ADMIN';
+      // Modalidad 2: durante mantenimiento no cargar datos operativos para
+      // sesiones ordinarias, ni siquiera si ya estaban autenticadas.
+      if (MAINTENANCE_MODE && !esAdmin) {
+        setPersonas([]);
+        setCurrentPersona(null);
+        setPersonasLoad({ status: 'idle', message: null, at: Date.now() });
+        return;
+      }
       const lista = await getPersonas({
         activoOnly: false,
         requesterRol: esAdmin ? 'ADMIN' : 'USUARIO',
@@ -282,7 +297,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         // Misma reversión temporal que el resto de la sesión: con el bloqueo desactivado,
         // la carga de personas no exige constancia v4 (antes quedaba fuera de la reversión
         // y dejaba la sesión restaurada con listas vacías).
-        if (sesionPermiteCargarPersonas(dpStatus)) {
+        if (sesionPermiteCargarPersonas(dpStatus) && sesionTieneAccesoOperativo(cuenta)) {
           await loadPersonasForSession(cuenta);
           registrarAccesoCuenta(cuenta.uid).catch(() => {});
         }
@@ -319,10 +334,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Inicializar FCM solo cuando el usuario está autenticado, ha aceptado el aviso y no está simulando
   useEffect(() => {
-    if (currentCuenta?.uid && dataProtectionAccepted && !impersonationState.active) {
+    if (currentCuenta?.uid && dataProtectionAccepted && !impersonationState.active &&
+        (!MAINTENANCE_MODE || currentCuenta.rol === 'ADMIN')) {
       initFCMClient(currentCuenta.uid).catch(() => {});
     }
-  }, [currentCuenta?.uid, dataProtectionAccepted, impersonationState.active]);
+  }, [currentCuenta?.uid, currentCuenta?.rol, dataProtectionAccepted, impersonationState.active]);
 
   // Receptor centralizado de notificaciones de navegador/Chrome del lado DESTINATARIO:
   // solo proyecta notificaciones cuya sesión autenticada coincida exactamente con el destinatario
@@ -334,7 +350,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       : 'GUARDIA';
 
   useEffect(() => {
-    if (!currentCuenta?.uid || !dataProtectionAccepted || impersonationState.active) {
+    if (!currentCuenta?.uid || !dataProtectionAccepted || impersonationState.active ||
+        (MAINTENANCE_MODE && currentCuenta.rol !== 'ADMIN')) {
       return;
     }
 
@@ -408,7 +425,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setAuthSessionInfo(bundle.authSessionInfo ?? null);
           setCurrentCuenta(bundle.cuenta);
           setAuthError(null);
-          if (sesionPermiteCargarPersonas(bundle.proteccionDatos)) {
+          if (sesionPermiteCargarPersonas(bundle.proteccionDatos) && sesionTieneAccesoOperativo(bundle.cuenta)) {
             await loadPersonasForSession(bundle.cuenta);
           }
           if (active) setLoading(false);
@@ -439,7 +456,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               setAuthSessionInfo(bundle.authSessionInfo ?? null);
               setCurrentCuenta(bundle.cuenta);
               setAuthError(null);
-              if (sesionPermiteCargarPersonas(bundle.proteccionDatos)) {
+              if (sesionPermiteCargarPersonas(bundle.proteccionDatos) && sesionTieneAccesoOperativo(bundle.cuenta)) {
                 await loadPersonasForSession(bundle.cuenta);
               }
               if (active) setLoading(false);
@@ -492,7 +509,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const { password: _p, passwordHash: _h, passwordSalt: _s, ...safeCuenta } = cuenta;
       setCurrentCuenta(safeCuenta as Cuenta);
-      if (sesionPermiteCargarPersonas(resolvedDp)) {
+      if (sesionPermiteCargarPersonas(resolvedDp) && sesionTieneAccesoOperativo(safeCuenta as Cuenta)) {
         await loadPersonasForSession(safeCuenta as Cuenta);
       }
     } finally {
