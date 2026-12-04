@@ -198,14 +198,20 @@ export const CuadranteUSEdicionManualModal: FC<CuadranteUSEdicionManualModalProp
       return;
     }
 
-    const crearSlotModificado = (pId: string, pOrig?: string): SlotAsignacionUS => ({
-      personaIdOriginal: pOrig || pId,
-      personaIdReal: pId,
-      estadoAsignacion: 'PROGRAMADO',
-      tipoOrigen: 'MODIFICADO_MANUAL',
-      motivoCambio: motivo,
-      fechaModificacion: new Date().toISOString(),
-    });
+    const crearSlotModificado = (pId: string, anterior?: SlotAsignacionUS): SlotAsignacionUS => {
+      // Un slot no modificado conserva estado e historial; no se convierte
+      // accidentalmente en PROGRAMADO al cambiar otro puesto.
+      if (anterior && anterior.personaIdReal === pId) return anterior;
+      return {
+        ...anterior,
+        personaIdOriginal: anterior?.personaIdOriginal || pId,
+        personaIdReal: pId,
+        estadoAsignacion: 'PROGRAMADO',
+        tipoOrigen: 'MODIFICADO_MANUAL',
+        motivoCambio: motivo,
+        fechaModificacion: new Date().toISOString(),
+      };
+    };
 
     const infoDia = clasificarDiaUS(servicio.fecha);
 
@@ -217,19 +223,19 @@ export const CuadranteUSEdicionManualModal: FC<CuadranteUSEdicionManualModalProp
       diurno: {
         ...servicio.diurno,
         titulares: [
-          crearSlotModificado(d1, servicio.diurno?.titulares?.[0]?.personaIdOriginal),
-          crearSlotModificado(d2, servicio.diurno?.titulares?.[1]?.personaIdOriginal),
+          crearSlotModificado(d1, servicio.diurno?.titulares?.[0]),
+          crearSlotModificado(d2, servicio.diurno?.titulares?.[1]),
         ],
       },
       nocturno: {
         ...servicio.nocturno,
         titulares: [
-          crearSlotModificado(n1, servicio.nocturno?.titulares?.[0]?.personaIdOriginal),
-          crearSlotModificado(n2, servicio.nocturno?.titulares?.[1]?.personaIdOriginal),
+          crearSlotModificado(n1, servicio.nocturno?.titulares?.[0]),
+          crearSlotModificado(n2, servicio.nocturno?.titulares?.[1]),
         ],
       },
-      imaginaria: crearSlotModificado(imag, servicio.imaginaria?.personaIdOriginal),
-      presentes: presentes.map((pId) => crearSlotModificado(pId)),
+      imaginaria: crearSlotModificado(imag, servicio.imaginaria),
+      presentes: presentes.map((pId) => crearSlotModificado(pId, servicio.presentes?.find((p) => p.personaIdReal === pId))),
       ausencias,
       tieneModificacionesManuales: true,
       ultimaActualizacion: new Date().toISOString(),

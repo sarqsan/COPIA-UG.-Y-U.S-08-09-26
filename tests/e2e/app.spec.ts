@@ -737,7 +737,7 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     }
   });
 
-  test('consulta U.S. en mantenimiento impide la edición y conserva los servicios', async ({ page, request }) => {
+  test('ADMIN cambia una asignación U.S. durante mantenimiento y conserva el resto del servicio', async ({ page, request }) => {
     const headers = { Authorization: `Bearer ${TOKENS['e2eadmin'].idToken}`, 'Content-Type': 'application/json' };
     const str = (value: string) => ({ stringValue: value });
     const id = 'e2e-edicion-us';
@@ -761,11 +761,9 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
       diurno: { mapValue: { fields: { titulares: { arrayValue: { values: [slot] } } } } },
       nocturno: { mapValue: { fields: { titulares: { arrayValue: { values: [] } } } } },
       presentes: { arrayValue: { values: [] } }, ausencias: { arrayValue: { values: [] } },
+      observaciones: str('ZZ E2E dato histórico conservado'),
     };
     expect((await request.patch(serviceUrl, { headers, data: { fields: serviceFields } })).status()).toBe(200);
-    const beforeCuadrante = (await (await request.get(docUrl, { headers })).json()).fields;
-    const beforeService = (await (await request.get(serviceUrl, { headers })).json()).fields;
-
     await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
     await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
     await page.locator('#btn-switch-us').click();
@@ -773,15 +771,20 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     await expect(page.getByRole('heading', { name: 'ZZ E2E Edición U.S.' })).toBeVisible({ timeout: 30000 });
     const card = page.getByRole('heading', { name: 'ZZ E2E Edición U.S.' }).locator('..').locator('..');
     await card.getByRole('button', { name: 'Consultar Cuadrante' }).click();
-    await expect(page.getByText(/La edición manual de asignaciones U.S. está temporalmente suspendida/)).toBeVisible();
     await page.getByRole('button', { name: 'Vista Tarjetas / Diarios' }).click();
-    await expect(page.getByTitle('Editar asignación manual de este día')).toHaveCount(0);
-    await expect(page.getByRole('heading', { name: 'Edición de Asignación U.S. (12 Horas)' })).toHaveCount(0);
-    expect((await (await request.get(docUrl, { headers })).json()).fields).toEqual(beforeCuadrante);
-    expect((await (await request.get(serviceUrl, { headers })).json()).fields).toEqual(beforeService);
+    await page.getByTitle('Editar asignación manual de este día').click();
+    const modal = page.locator('div.fixed').filter({ has: page.getByRole('heading', { name: 'Edición de Asignación U.S. (12 Horas)' }) });
+    await expect(modal).toBeVisible();
+    await modal.locator('select').first().selectOption('e2e-p-us2');
+    await modal.locator('textarea').fill('Ajuste sintético autorizado');
+    await modal.getByRole('button', { name: 'Guardar Ajuste' }).click();
+    await expect(modal).toHaveCount(0, { timeout: 30000 });
+    const after = (await (await request.get(serviceUrl, { headers })).json()).fields;
+    expect(after.diurno.mapValue.fields.titulares.arrayValue.values[0].mapValue.fields.personaIdReal.stringValue).toBe('e2e-p-us2');
+    expect(after.observaciones.stringValue).toBe('ZZ E2E dato histórico conservado');
   });
 
-  test('Excel U.G. requiere revisión individual y no publica durante mantenimiento', async ({ page, request }) => {
+  test('Excel U.G. publica tras revisión sin modificar personas ni cuentas durante mantenimiento', async ({ page, request }) => {
     const headers = { Authorization: `Bearer ${TOKENS['e2eadmin'].idToken}`, 'Content-Type': 'application/json' };
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet('Plantilla');
@@ -831,9 +834,12 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     };
     const before = await Promise.all(['personas', 'cuentas', 'cuadrantes'].map(snapshot));
     await confirm.click();
-    await expect(page.getByText(/La publicación de cuadrantes está temporalmente suspendida/)).toBeVisible();
+    await expect(confirm).toHaveCount(0, { timeout: 30000 });
     const after = await Promise.all(['personas', 'cuentas', 'cuadrantes'].map(snapshot));
-    expect(after).toEqual(before);
+    expect(after[0]).toEqual(before[0]);
+    expect(after[1]).toEqual(before[1]);
+    expect(after[2]).toHaveLength(before[2].length + 1);
+    for (const existing of before[2]) expect(after[2]).toContainEqual(existing);
 
     // La importación histórica también queda contenida y muestra el motivo en UI.
     await page.getByRole('button', { name: /Importar Personal Excel/i }).click();

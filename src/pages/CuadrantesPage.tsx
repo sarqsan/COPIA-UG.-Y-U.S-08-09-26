@@ -75,7 +75,7 @@ import {
 } from '../services/cuadranteUSNavidadHelper';
 
 import { useAuth } from '../firebase/context';
-import { MAINTENANCE_MODE, getMaintenanceImportBlock, getMaintenancePublicationBlock, getMaintenanceUSEditBlock } from '../constants/maintenance';
+import { MAINTENANCE_MODE, getMaintenanceImportBlock } from '../constants/maintenance';
 import {
   CalendarDays,
   Plus,
@@ -617,8 +617,17 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
 
   // Manejar Confirmación de Simulación U.G.
   const handleConfirmarSimulacionUG = async (sim: CuadranteSimulacionResult) => {
-    const publicationBlock = getMaintenancePublicationBlock();
-    if (publicationBlock) throw new Error(publicationBlock);
+    if (MAINTENANCE_MODE && creationMode === 'excel') {
+      if (!excelResult?.isValid) throw new Error('Revisa de nuevo la plantilla antes de publicar.');
+      const snapshot = await getDocsFromServer(collection(db, 'personas'));
+      if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) throw new Error('No se puede verificar el personal en el servidor.');
+      const actuales = snapshot.docs.map(entry => ({ ...entry.data(), id: entry.id }) as Persona);
+      const revisadas = aplicarConciliacionRevisada(excelResult.validRows, actuales, tipoServicio, seleccionesConciliacion);
+      if (revisadas.length !== excelPersonasGeneradas.length || revisadas.some((p, i) => p.id !== excelPersonasGeneradas[i]?.id)) {
+        throw new Error('La plantilla ha cambiado. Revisa y genera de nuevo la simulación.');
+      }
+    }
+    if (!MAINTENANCE_MODE) {
     // Si se subió un Excel, validar que la plantilla sea viable antes de sincronizar
     if (creationMode === 'excel' && excelPersonasGeneradas.length > 0) {
       const capacidadExcel = validarCapacidadPlantilla(excelPersonasGeneradas);
@@ -673,6 +682,8 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
       }
     }
 
+    }
+
     const res = await confirmarCuadrante(sim, adminInfo);
     if (res.success) {
       resetExcelState();
@@ -694,8 +705,17 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
 
   // Manejar Confirmación de Simulación U.S.
   const handleConfirmarSimulacionUS = async (simUS: CuadranteSimulacionUSResult) => {
-    const publicationBlock = getMaintenancePublicationBlock();
-    if (publicationBlock) throw new Error(publicationBlock);
+    if (MAINTENANCE_MODE && creationMode === 'excel') {
+      if (!excelResult?.isValid) throw new Error('Revisa de nuevo la plantilla antes de publicar.');
+      const snapshot = await getDocsFromServer(collection(db, 'personas'));
+      if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) throw new Error('No se puede verificar el personal en el servidor.');
+      const actuales = snapshot.docs.map(entry => ({ ...entry.data(), id: entry.id }) as Persona);
+      const revisadas = aplicarConciliacionRevisada(excelResult.validRows, actuales, tipoServicio, seleccionesConciliacion);
+      if (revisadas.length !== excelPersonasGeneradas.length || revisadas.some((p, i) => p.id !== excelPersonasGeneradas[i]?.id)) {
+        throw new Error('La plantilla ha cambiado. Revisa y genera de nuevo la simulación.');
+      }
+    }
+    if (!MAINTENANCE_MODE) {
     // Si se subió un Excel, actualizar exclusivamente el personal de US
     if (creationMode === 'excel' && excelPersonasGeneradas.length > 0) {
       const allDbPersonas = await getPersonas({ activoOnly: false });
@@ -740,11 +760,13 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
       await asegurarCuentasParaPersonas(allDbPersonas, true, 'US');
     }
 
+    }
+
     const res = await confirmarCuadrante(simUS as any, adminInfo);
     if (res.success) {
       // Marcar imaginarias compensadas en el registro del sistema
       if (
-        simUS.compensacionesImaginariaAplicadas &&
+        !MAINTENANCE_MODE && simUS.compensacionesImaginariaAplicadas &&
         simUS.compensacionesImaginariaAplicadas.length > 0
       ) {
         await marcarImaginariasCompensadasUS(
@@ -928,6 +950,7 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
       const res = await modificarServicioUSManual({
         cuadranteId: selectedCuadrante.id,
         servicioActualizado,
+        servicioOriginal: editingServicioUS,
         motivo,
         personasUS: personalUS,
         adminInfo: {
@@ -943,7 +966,7 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
 
       // Actualizar estado local asegurando coincidencia por id o fecha
       const nuevosServicios = selectedServiciosUS.map((s) =>
-        (s.id && s.id === servicioActualizado.id) || s.fecha === servicioActualizado.fecha ? servicioActualizado : s
+        (s.id && s.id === servicioActualizado.id) || s.fecha === servicioActualizado.fecha ? res.servicioActualizado : s
       );
       setSelectedServiciosUS(nuevosServicios);
 
@@ -960,14 +983,8 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
       alert(res.message || 'Asignación de U.S. actualizada correctamente.');
     } catch (e: any) {
       console.error('Error guardando servicio US:', e);
-      // Fallback local garantizado
-      const nuevosServicios = selectedServiciosUS.map((s) =>
-        (s.id && s.id === servicioActualizado.id) || s.fecha === servicioActualizado.fecha ? servicioActualizado : s
-      );
-      setSelectedServiciosUS(nuevosServicios);
-      setIsEditUSModalOpen(false);
-      setEditingServicioUS(null);
-      alert('Asignación de U.S. actualizada localmente.');
+      // No presentar como guardado un cambio que el servidor no confirmó.
+      alert('No se pudo confirmar el cambio en el servidor. No se ha aplicado la modificación.');
     }
   };
 
@@ -1110,7 +1127,7 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
                     </h3>
                     <p className="text-[11px] text-slate-500">
                       {MAINTENANCE_MODE
-                        ? 'En mantenimiento se exige una columna ROL y otra APELLIDO o NOMBRE, con rol explícito en cada fila. La publicación sigue suspendida.'
+                        ? 'En mantenimiento se exige una columna ROL y otra APELLIDO o NOMBRE, con rol explícito en cada fila. La publicación conserva las fichas y cuentas existentes.'
                         : isUS
                         ? 'Formato de 2 columnas: ROL y APELLIDO. Dotación flexible sin datos personales requeridos.'
                         : 'Formato de 2 columnas: ROL 1 y ROL 2 con 11 personas por columna.'}
@@ -1213,7 +1230,7 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
                   {MAINTENANCE_MODE && excelResult.isValid && excelResult.validRows.length > 0 && (
                     <section aria-label="Revisión de identidades de la plantilla" className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
                       <p className="font-bold">Revisión obligatoria de identidades</p>
-                      <p>Selecciona expresamente la ficha correcta para cada fila. Un nombre coincidente no acredita por sí solo la identidad. No se crean ni modifican fichas o cuentas. Esta revisión solo prepara una simulación; la publicación sigue suspendida durante el mantenimiento.</p>
+                      <p>Selecciona expresamente la ficha correcta para cada fila. Un nombre coincidente no acredita por sí solo la identidad. No se crean ni modifican fichas o cuentas. La publicación usa las fichas seleccionadas y no modifica cuentas ni personal.</p>
                       {proponerConciliacionPlantilla(excelResult.validRows, personalConciliacion, tipoServicio).map((fila) => (
                         <div key={fila.indice} className="flex flex-col gap-1 border-t border-amber-200 pt-2">
                           <label htmlFor={`conciliacion-fila-${fila.indice}`} className="font-semibold">Fila {fila.numeroFila}: {fila.nombre} · {fila.empleo}</label>
@@ -1712,13 +1729,6 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
             )}
           </div>
 
-          {/* La consulta sigue disponible, pero no se ofrece una edición insegura. */}
-          {esCuadranteSeleccionadoUS && getMaintenanceUSEditBlock() && (
-            <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
-              {getMaintenanceUSEditBlock()}
-            </div>
-          )}
-
           {/* Contenido Pestaña */}
           <div>
             {esCuadranteSeleccionadoUS ? (
@@ -1730,7 +1740,7 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
                     personasUS={personas}
                     metricasUS={selectedCuadrante.metricasEquilibrioUS}
                     isAdmin={isAdmin}
-                    onEditDia={getMaintenanceUSEditBlock() ? undefined : (srv) => {
+                    onEditDia={(srv) => {
                       setEditingServicioUS(srv);
                       setIsEditUSModalOpen(true);
                     }}
@@ -1743,7 +1753,7 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
                     serviciosUS={selectedServiciosUS}
                     personasUS={personas}
                     isAdmin={isAdmin}
-                    onEditDia={getMaintenanceUSEditBlock() ? undefined : (srv) => {
+                    onEditDia={(srv) => {
                       setEditingServicioUS(srv);
                       setIsEditUSModalOpen(true);
                     }}

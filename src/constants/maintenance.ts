@@ -45,30 +45,11 @@ export function isClientMaintenanceModeEnabled(): boolean {
 
 export const MAINTENANCE_MODE = isClientMaintenanceModeEnabled();
 
-// Contención temporal: la publicación completa desde la interfaz incluye
-// sincronizaciones de personal/cuentas y compensaciones no atómicas con el
-// cuadrante. No sustituye a los permisos Firestore ni a una solución integral.
-export const MAINTENANCE_PUBLICATION_BLOCK_MESSAGE =
-  'La publicación de cuadrantes está temporalmente suspendida durante el mantenimiento: la sincronización de personal, cuentas y compensaciones requiere revisión. No se ha aplicado ningún cambio.';
-
-export function getMaintenancePublicationBlock(enabled = MAINTENANCE_MODE): string | null {
-  return enabled ? MAINTENANCE_PUBLICATION_BLOCK_MESSAGE : null;
-}
-
 export const MAINTENANCE_IMPORT_BLOCK_MESSAGE =
   'La importación de personal y la carga de plantillas de ejemplo están temporalmente suspendidas durante el mantenimiento mientras se revisa la conservación de identidades y datos. No se ha aplicado ningún cambio.';
 
 export function getMaintenanceImportBlock(enabled = MAINTENANCE_MODE): string | null {
   return enabled ? MAINTENANCE_IMPORT_BLOCK_MESSAGE : null;
-}
-
-// La edición U.S. reescribe asignaciones completas desde el estado de la pantalla;
-// hasta resolver conflictos y conservación de metadatos se bloquea en mantenimiento.
-export const MAINTENANCE_US_EDIT_BLOCK_MESSAGE =
-  'La edición manual de asignaciones U.S. está temporalmente suspendida durante el mantenimiento mientras se verifica la conservación de turnos y cambios simultáneos. No se ha aplicado ningún cambio.';
-
-export function getMaintenanceUSEditBlock(enabled = MAINTENANCE_MODE): string | null {
-  return enabled ? MAINTENANCE_US_EDIT_BLOCK_MESSAGE : null;
 }
 
 // Evita anular en masa constancias durante la restauración. No es una regla de servidor.

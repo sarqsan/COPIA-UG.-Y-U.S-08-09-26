@@ -12,7 +12,8 @@ import {
   orderBy,
 } from 'firebase/firestore';
 import { db, FIREBASE_RUNTIME_ENV } from '../firebase/config';
-import { MAINTENANCE_MODE, getMaintenancePublicationBlock, getMaintenanceUSEditBlock } from '../constants/maintenance';
+import { aplicarEdicionUSConfirmada } from '../utils/edicionServicioUS';
+import { MAINTENANCE_MODE } from '../constants/maintenance';
 import {
   CuadranteMaestro,
   ServicioDia,
@@ -797,10 +798,6 @@ export const confirmarCuadrante = async (
   adminInfo: { uid: string; nombre: string }
 ): Promise<{ success: boolean; cuadranteId?: string; message: string }> => {
   assertNotImpersonating('confirmarCuadrante');
-  // También cubre llamadas indirectas como el planificador, antes de cualquier
-  // escritura del cuadrante o de sincronización automática de cuentas.
-  const publicationBlock = getMaintenancePublicationBlock();
-  if (publicationBlock) return { success: false, message: publicationBlock };
   // Validación previa operativa
   if (!simulacion.validacion.valido) {
     return {
@@ -829,22 +826,39 @@ export const confirmarCuadrante = async (
   // En mantenimiento la publicación debe ser totalmente confirmada, sin
   // escrituras parciales ni éxito ficticio cuando falla Firestore.
   if (MAINTENANCE_MODE) {
-    if (servicios.length > 400) {
-      return { success: false, message: 'El cuadrante supera el límite seguro de publicación atómica (400 servicios). No se ha publicado.' };
+    const compensaciones = simulacion.compensacionesImaginariaAplicadas || [];
+    if (!Array.isArray(servicios) || !Array.isArray(compensaciones) || servicios.length + compensaciones.length > 400) {
+      return { success: false, message: 'El cuadrante supera el límite seguro de publicación atómica. No se ha publicado.' };
+    }
+    const idsValidos = (ids: any[]) => ids.every(id => typeof id === 'string' && id.length > 0 && !id.includes('/')) && new Set(ids).size === ids.length;
+    if (!idsValidos(servicios.map((s: any) => s?.id)) || !idsValidos(compensaciones.map((c: any) => c?.registroId))) {
+      return { success: false, message: 'Hay identificadores de servicios o compensaciones inválidos o duplicados. No se ha publicado.' };
     }
     try {
       const ref = doc(db, CUADRANTES_COLLECTION, cuadranteId);
       await runTransaction(db, async (transaction) => {
-        const existing = await transaction.get(ref);
-        if (existing.exists()) {
-          throw Object.assign(new Error('Ya existe un cuadrante con este identificador.'), { code: 'cuadrante-existente' });
+        const servicioRefs = servicios.map((srv: any) => doc(db, CUADRANTES_COLLECTION, cuadranteId, 'servicios', srv.id));
+        const compensacionRefs = compensaciones.map((c: any) => doc(db, 'imaginarias_activadas_us', c.registroId));
+        const [existing, ...others] = await Promise.all([ref, ...servicioRefs, ...compensacionRefs].map(r => transaction.get(r)));
+        if (existing.exists() || others.slice(0, servicios.length).some(s => s.exists())) {
+          throw Object.assign(new Error('Ya existe un cuadrante o servicio con este identificador.'), { code: 'cuadrante-existente' });
+        }
+        for (let i = 0; i < compensaciones.length; i++) {
+          const c = compensaciones[i];
+          const snap = others[servicios.length + i];
+          if (!snap.exists() || snap.data().compensada !== false || snap.data().personaId !== c.personaId || !c.fechaPermisoAsignada || !c.motivo) {
+            throw Object.assign(new Error('Una compensación ha cambiado o ya no está pendiente. Vuelve a generar la simulación.'), { code: 'compensacion-cambiada' });
+          }
         }
         transaction.set(ref, sanitizeForFirestore(cuadranteConfirmado));
-        for (const srv of servicios) {
-          transaction.set(doc(db, CUADRANTES_COLLECTION, cuadranteId, 'servicios', srv.id), sanitizeForFirestore(srv));
-        }
+        servicios.forEach((srv: any, i: number) => transaction.set(servicioRefs[i], sanitizeForFirestore(srv)));
+        compensaciones.forEach((c: any, i: number) => transaction.update(compensacionRefs[i], {
+          compensada: true, cuadranteCompensacionId: cuadranteId,
+          fechaCompensacion: c.fechaPermisoAsignada, motivoCompensacion: c.motivo,
+        }));
       });
     } catch (err: any) {
+      if (err?.code === 'compensacion-cambiada') return { success: false, message: err.message };
       if (err?.code === 'cuadrante-existente') {
         return { success: false, message: 'Ya existe un cuadrante con este identificador. No se ha sobrescrito.' };
       }
@@ -894,8 +908,8 @@ export const confirmarCuadrante = async (
 
   saveLocalCache();
 
-  // Asegurar cuentas para todo el personal registrado
-  try {
+  // Durante mantenimiento no se crean ni reescriben cuentas o proyecciones.
+  if (!MAINTENANCE_MODE) try {
     const pers = await getPersonas({ activoOnly: false });
     await asegurarCuentasParaPersonas(pers, false);
   } catch (e) {
@@ -903,7 +917,7 @@ export const confirmarCuadrante = async (
   }
 
   // Sincronización idempotente exclusiva ADMIN de proyecciones /directorio_operativo
-  sincronizarIndicesZeroIamAdmin({ force: true }).catch(() => {});
+  if (!MAINTENANCE_MODE) sincronizarIndicesZeroIamAdmin({ force: true }).catch(() => {});
 
   // Registrar auditoría inmutable
   await registrarAuditLog({
@@ -1685,6 +1699,7 @@ export const permutarServicioImaginariaRol2Admin = permutarServicioImaginariaAdm
 export const modificarServicioUSManual = async (params: {
   cuadranteId: string;
   servicioActualizado: any;
+  servicioOriginal?: any;
   motivo?: string;
   personasUS: Persona[];
   adminInfo: { uid: string; nombre: string; rol?: string };
@@ -1694,12 +1709,14 @@ export const modificarServicioUSManual = async (params: {
   servicioActualizado: any;
 }> => {
   assertNotImpersonating('modificarServicioUSManual');
-  const editBlock = getMaintenanceUSEditBlock();
-  if (editBlock) return { success: false, message: editBlock, servicioActualizado: null };
-  const { cuadranteId, servicioActualizado, motivo = 'Modificación manual U.S.', personasUS, adminInfo } = params;
+  const { cuadranteId, motivo = 'Modificación manual U.S.', personasUS, adminInfo, servicioOriginal } = params;
+  let { servicioActualizado } = params;
+  if (MAINTENANCE_MODE && !servicioOriginal) {
+    return { success: false, message: 'Recarga el servicio antes de editarlo.', servicioActualizado: null };
+  }
 
   // 1. Verificación de autorización de Administrador
-  const esAdmin = Boolean(
+  const esAdmin = MAINTENANCE_MODE ? adminInfo?.rol === 'ADMIN' : Boolean(
     !adminInfo ||
       adminInfo.rol === 'ADMIN' ||
       adminInfo.uid?.startsWith('admin-') ||
@@ -1752,13 +1769,23 @@ export const modificarServicioUSManual = async (params: {
   });
   if (MAINTENANCE_MODE) {
     try {
-      const batch = writeBatch(db);
-      batch.update(doc(db, CUADRANTES_COLLECTION, cuadranteId, 'servicios', servicioActualizado.id), sanitizeForFirestore(servicioActualizado));
-      batch.update(doc(db, CUADRANTES_COLLECTION, cuadranteId), metadata);
-      await batch.commit();
+      const servicioRef = doc(db, CUADRANTES_COLLECTION, cuadranteId, 'servicios', servicioActualizado.id);
+      const cuadranteRef = doc(db, CUADRANTES_COLLECTION, cuadranteId);
+      let confirmado: any;
+      await runTransaction(db, async transaction => {
+        const [servicioSnap, cuadranteSnap] = await Promise.all([transaction.get(servicioRef), transaction.get(cuadranteRef)]);
+        if (!servicioSnap.exists() || !cuadranteSnap.exists() || cuadranteSnap.data().eliminadoLogico) {
+          throw new Error('El servicio o el cuadrante ya no está disponible. Recarga antes de editar.');
+        }
+        confirmado = aplicarEdicionUSConfirmada(servicioOriginal, servicioSnap.data(), servicioActualizado);
+        transaction.update(servicioRef, sanitizeForFirestore(confirmado));
+        transaction.update(cuadranteRef, metadata);
+      });
+      servicioActualizado = confirmado;
+      serviciosActualizados[srvIndex] = confirmado;
     } catch (err: any) {
       reportDataAccessIssue('cuadrantes', err);
-      return { success: false, message: 'No se pudo guardar el cambio en el servidor. No se ha confirmado la modificación.', servicioActualizado: null };
+      return { success: false, message: err?.message?.includes('Recarga') || err?.message?.includes('recarga') ? err.message : 'No se pudo guardar el cambio en el servidor. No se ha confirmado la modificación.', servicioActualizado: null };
     }
     memoryServiciosCache.set(cuadranteId, serviciosActualizados);
   } else {
