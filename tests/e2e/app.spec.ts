@@ -917,6 +917,14 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
       };
       expect((await request.patch(`${EMULATOR_REST}/personas/${id}`, { headers, data: { fields } })).status()).toBe(200);
     }
+    const absenceId = 'e2e-ausencia-confirmada';
+    const absenceFields = {
+      id: str(absenceId), personaId: str('e2e-us-nueva-01'), personaNombre: str('ZZ E2E US NUEVA 1'),
+      tipoAusencia: str('VACACIONES'), fechaInicio: str('2027-03-05'), fechaFin: str('2027-03-05'),
+      fechasAfectadas: { arrayValue: { values: [str('2027-03-05')] } },
+      estado: str('APROBADA'), fechaSolicitud: str('2026-01-01T00:00:00.000Z'),
+    };
+    expect((await request.patch(`${EMULATOR_REST}/ausencias_us/${absenceId}`, { headers, data: { fields: absenceFields } })).status()).toBe(200);
     const compensationId = 'e2e-compensacion-pendiente';
     const compensationUrl = `${EMULATOR_REST}/imaginarias_activadas_us/${compensationId}`;
     const compensationFields = {
@@ -963,6 +971,8 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     expect(documents).toHaveLength(14);
     const matchingDay = documents.find(d => d.fields.fecha.stringValue === comp.fechaCompensacion.stringValue);
     expect(matchingDay.fields.ausencias.arrayValue.values.some(a => a.mapValue.fields.personaId.stringValue === 'e2e-us-nueva-00')).toBe(true);
+    const vacationDay = documents.find(d => d.fields.fecha.stringValue === '2027-03-05');
+    expect(vacationDay.fields.ausencias.arrayValue.values.some(a => a.mapValue.fields.personaId.stringValue === 'e2e-us-nueva-01' && a.mapValue.fields.solicitudId.stringValue === absenceId)).toBe(true);
   });
 
 });

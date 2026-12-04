@@ -1,4 +1,5 @@
 import { maskPersonalLabel } from '../utils/personalDisplayPrivacy';
+import { validarAusenciasUSParaGeneracion } from '../utils/ausenciasUSGeneracion';
 import { getMaintenanceUSBulkResetBlock, MAINTENANCE_MODE } from '../constants/maintenance';
 import { SolicitudAusenciaUS, AusenciaDiaUS, TipoAusenciaUS } from '../types/usTypes';
 import { Persona } from '../types';
@@ -16,6 +17,7 @@ import {
   collection,
   doc,
   getDocs,
+  getDocsFromServer,
   setDoc,
   updateDoc,
   onSnapshot,
@@ -1443,8 +1445,22 @@ export const subscribeAusenciasUS = subscribeSolicitudesAusenciaUS;
  * Obtiene el mapa de ausencias aprobadas por día para el generador de cuadrantes.
  */
 export const getMapaAusenciasAprobadasUS = async (fechaInicio: string, fechaFin: string): Promise<Record<string, AusenciaDiaUS[]>> => {
-  const todas = await getSolicitudesAusenciaUS();
-  const aprobadas = todas.filter((s) => s.estado === 'APROBADA');
+  let aprobadas: SolicitudAusenciaUS[];
+  if (MAINTENANCE_MODE) {
+    // No sustituir fallo ni vacío confirmado por datos cacheados. Las
+    // reconstrucciones históricas solo sirven como indicio para exigir una
+    // revisión, nunca para crear ni alterar registros automáticamente.
+    const snapshot = await getDocsFromServer(collection(db, AUSENCIAS_US_COLLECTION));
+    if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites || snapshot.docs.some(d => d.metadata.hasPendingWrites)) {
+      throw new Error('No se pueden verificar las ausencias U.S. en el servidor.');
+    }
+    const confirmadas = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as SolicitudAusenciaUS & { eliminadoLogico?: boolean }));
+    const indicios = await getSolicitudesAusenciaUS({ force: true, isAdmin: true });
+    aprobadas = validarAusenciasUSParaGeneracion(confirmadas, indicios, fechaInicio, fechaFin);
+  } else {
+    const todas = await getSolicitudesAusenciaUS();
+    aprobadas = todas.filter((s) => s.estado === 'APROBADA');
+  }
 
   const mapa: Record<string, AusenciaDiaUS[]> = {};
 
