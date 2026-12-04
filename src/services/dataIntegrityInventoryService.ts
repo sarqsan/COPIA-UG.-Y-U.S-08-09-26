@@ -90,6 +90,7 @@ export const KNOWN_LOCAL_STORAGE_DATA_KEYS = [
   'app_cached_ciclos',
   'app_cached_email_personal_config',
   'app_cached_envios_email_cambios',
+  'app_cached_matriculas_autorizadas',
   'app_cached_fcm_tokens',
   'fcm_device_token_v1',
 ] as const;
@@ -499,20 +500,9 @@ export async function rescatarDatosNoSincronizadosLocalStorage(
   const rescuedPayload: Record<string, unknown> = {};
   const keysWithData: string[] = [];
   let totalItemsRescued = 0;
-  const keysToScan = new Set<string>(KNOWN_LOCAL_STORAGE_DATA_KEYS);
 
   if (typeof localStorage !== 'undefined') {
-    // Las cachés antiguas con el prefijo de la aplicación se inspeccionan antes
-    // de la purga sin conservar referencias específicas a módulos retirados.
-    try {
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (key?.startsWith('app_cached_')) keysToScan.add(key);
-      }
-    } catch {
-      // La lista conocida se sigue inspeccionando en entornos restringidos.
-    }
-    for (const key of keysToScan) {
+    for (const key of KNOWN_LOCAL_STORAGE_DATA_KEYS) {
       try {
         const raw = localStorage.getItem(key);
         if (!raw) continue;
@@ -539,16 +529,8 @@ export async function rescatarDatosNoSincronizadosLocalStorage(
 
   let syncedToServer = false;
   if (syncHandler && keysWithData.length > 0) {
-    // Nunca enviar automáticamente contenidos de cachés desconocidas o de
-    // módulos retirados. Pueden contener datos sensibles o estructuras antiguas.
-    const known = new Set<string>(KNOWN_LOCAL_STORAGE_DATA_KEYS);
-    const syncPayload = Object.fromEntries(Object.entries(rescuedPayload).filter(([key]) => known.has(key)));
-    const hasUnknown = keysWithData.some((key) => !known.has(key));
     try {
-      if (Object.keys(syncPayload).length > 0) {
-        const syncedKnown = await syncHandler(syncPayload);
-        syncedToServer = syncedKnown && !hasUnknown;
-      }
+      syncedToServer = await syncHandler(rescuedPayload);
     } catch {
       syncedToServer = false;
     }
@@ -557,7 +539,7 @@ export async function rescatarDatosNoSincronizadosLocalStorage(
   const sha256 = await sha256Hex(canonicalizeForHash(rescuedPayload));
 
   return {
-    keysScanned: keysToScan.size,
+    keysScanned: KNOWN_LOCAL_STORAGE_DATA_KEYS.length,
     keysWithData,
     totalItemsRescued,
     syncedToServer,
