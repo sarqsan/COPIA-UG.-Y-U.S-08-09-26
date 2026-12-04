@@ -29,7 +29,7 @@ const HEADER = `// =============================================================
 // Origen: firestore.rules (SHA-256: {{SHA256}})
 // Las reglas ordinarias siguen aplicándose a ADMIN; las consultas y escrituras
 // operativas de usuarios no ADMIN quedan denegadas. Excepciones de sesión:
-// lectura de la cuenta y del vínculo propios, y actualización del ciclo de sesión.
+// cuenta, vínculo y constancia propios; ciclo de sesión, revocaciones y auditoría.
 // ============================================================================
 
 `;
@@ -67,6 +67,18 @@ function maintenanceCondition(matchPath, ops, originalCondition) {
     return originalCondition;
   }
   if (matchPath === '/auth_links/{firebaseUid}' && ops.length === 1 && ops[0] === 'get') {
+    return originalCondition;
+  }
+  // El inicio de sesión consulta la constancia propia (sin modificarla), y
+  // requiere leer y registrar revocaciones para no reutilizar tokens cerrados.
+  if (matchPath === '/aceptaciones_proteccion_datos/{uid}' && ops.length === 1 && ops[0] === 'read') {
+    return originalCondition;
+  }
+  if (matchPath === '/cuentas/{uid}/sesiones_revocadas/{tokenHash}' && ops.length === 1 && ['read', 'create'].includes(ops[0])) {
+    return originalCondition;
+  }
+  // La auditoría validada y append-only recoge también intentos de acceso.
+  if (matchPath === '/auditLogs/{logId}' && ops.length === 1 && ops[0] === 'create') {
     return originalCondition;
   }
   if (matchPath === '/cuentas/{uid}' && ops.length === 1 && ops[0] === 'update') {

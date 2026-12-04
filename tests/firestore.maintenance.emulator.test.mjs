@@ -174,7 +174,10 @@ async function main() {
     await assertFails(
       userDb.doc('cuentas/maint-ug/fcmTokens/tok-maint').delete()
     );
-    await assertFails(
+    await assertSucceeds(userDb.doc('aceptaciones_proteccion_datos/maint-ug').get());
+    await assertFails(userDb.doc('aceptaciones_proteccion_datos/maint-admin').get());
+    await assertSucceeds(userDb.doc('cuentas/maint-ug/sesiones_revocadas/hash-maint').get());
+    await assertSucceeds(
       userDb.doc('cuentas/maint-ug/sesiones_revocadas/hash-maint').set({
         tokenHash: 'hash-maint',
         exp: Math.floor(Date.now() / 1000) + 3600,

@@ -4,7 +4,7 @@
 // Origen: firestore.rules (SHA-256: 01e48da58e05206664417ab2faf60cdea9f210575f110ec4c6c3ef64fd18e98a)
 // Las reglas ordinarias siguen aplicándose a ADMIN; las consultas y escrituras
 // operativas de usuarios no ADMIN quedan denegadas. Excepciones de sesión:
-// lectura de la cuenta y del vínculo propios, y actualización del ciclo de sesión.
+// cuenta, vínculo y constancia propios; ciclo de sesión, revocaciones y auditoría.
 // ============================================================================
 
 rules_version = '2';
@@ -837,7 +837,7 @@ service cloud.firestore {
     //    para actualizarlo a v4 con SHA-256 exacto; delete siempre prohibido.
     // ------------------------------------------------------------------------
     match /aceptaciones_proteccion_datos/{uid} {
-      allow read: if isAdmin() && ((isSignedIn() && isSelfAccount(uid)) || isAdmin());
+      allow read: if (isSignedIn() && isSelfAccount(uid)) || isAdmin();
       allow create: if isAdmin() && (isSignedIn() && isSelfAccount(uid) && hasValidDataProtectionAcceptancePayload(uid));
       allow update: if isAdmin() && (isSignedIn() && isSelfAccount(uid) &&
         resource.data.get('version', '') != currentDataProtectionVersion() &&
@@ -934,13 +934,13 @@ service cloud.firestore {
 
       // Zero-IAM: revocación persistente e inmutable de Firebase ID Tokens por usuario (append-only)
       match /sesiones_revocadas/{tokenHash} {
-        allow read: if isAdmin() && ((isSignedIn() && isSelfAccount(uid)) || isAdmin());
-        allow create: if isAdmin() && (isSignedIn() && isSelfAccount(uid) &&
+        allow read: if (isSignedIn() && isSelfAccount(uid)) || isAdmin();
+        allow create: if isSignedIn() && isSelfAccount(uid) &&
           isCuentaActiveByUid(uid) &&
           'tokenHash' in request.resource.data &&
           request.resource.data.tokenHash == tokenHash &&
           'exp' in request.resource.data &&
-          request.resource.data.exp is int);
+          request.resource.data.exp is int;
         allow update, delete: if false;
       }
 
@@ -1194,7 +1194,7 @@ service cloud.firestore {
     // ------------------------------------------------------------------------
     match /auditLogs/{logId} {
       allow read: if isAdmin() && (isAdmin());
-      allow create: if isAdmin() && (canCreateAuditLog(request.resource.data));
+      allow create: if canCreateAuditLog(request.resource.data);
       allow update, delete: if false;
     }
 

@@ -127,7 +127,10 @@ test('MR-02 conserva todas las operaciones y condiciones originales para ADMIN',
     if (before.condition === 'false') {
       assert.equal(after.condition, 'false');
     } else if ((before.path === '/cuentas/{uid}' && before.ops.join(',') === 'read') ||
-               (before.path === '/auth_links/{firebaseUid}' && before.ops.join(',') === 'get')) {
+               (before.path === '/auth_links/{firebaseUid}' && before.ops.join(',') === 'get') ||
+               (before.path === '/aceptaciones_proteccion_datos/{uid}' && before.ops.join(',') === 'read') ||
+               (before.path === '/cuentas/{uid}/sesiones_revocadas/{tokenHash}' && ['read', 'create'].includes(before.ops.join(','))) ||
+               (before.path === '/auditLogs/{logId}' && before.ops.join(',') === 'create')) {
       assert.equal(after.condition, before.condition);
     } else if (before.path === '/cuentas/{uid}' && before.ops.join(',') === 'update') {
       assert.ok(after.condition.includes(`isAdmin() && (${before.condition})`));
