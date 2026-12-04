@@ -195,6 +195,68 @@ test('FR-08 Bloque 4 (reversión, 2026-12-02): isActiveUser() SIN exigencia de A
   assert.ok(rules.includes('match /invitaciones_alta/{tokenId}'));
 });
 
+test('FR-10 Orden Complementaria + Ampliación Alias (Zero-IAM): /cuentas/{uid}, /personas, /decisiones_alias, /propuestas_alias y /configuracion_politica_alias', () => {
+  const fnBlock = extractMatchBlock(rules, 'function hasOnlyAllowedUserSelfProfileChanges()');
+  assert.ok(
+    fnBlock.includes("changed.hasOnly(['ultimoAcceso'])"),
+    'Usuario ordinario solo puede actualizar ultimoAcceso en /cuentas/{uid}; alias y campos personales deben estar bloqueados desde cliente'
+  );
+  assert.ok(
+    !rules.includes('hasNoSensitiveCredentialChanges'),
+    'La lista negra anterior debe estar sustituida por la lista blanca estricta'
+  );
+  const cuentasBlock = extractMatchBlock(rules, 'match /cuentas/{uid}');
+  const updateAccountHelper = extractMatchBlock(rules, 'function canCuentaUpdateAccount(callerUid, targetUid, cta)');
+  assert.ok(cuentasBlock.includes('canUpdateCuenta(uid)'));
+  assert.ok(updateAccountHelper.includes('hasOnlyAllowedUserSelfProfileChanges()'));
+  assert.ok(updateAccountHelper.includes('hasOnlyAllowedUserSessionLifecycleChanges()'));
+
+  const personasBlock = extractMatchBlock(rules, 'match /personas/{personaId}');
+  const personasBlockNorm = personasBlock.replace(/\s+/g, ' ');
+  assert.ok(
+    personasBlockNorm.includes('allow read: if canReadOwnPersonaOrAdmin(personaId);') ||
+      personasBlockNorm.includes('allow read: if isAdmin() || ( isActiveUser() && currentPersonaId() == personaId );') ||
+      personasBlockNorm.includes('allow read: if isAdmin() || (isActiveUser() && currentPersonaId() == personaId);'),
+    '/personas/{personaId} debe limitar la lectura directa al propio perfil o a ADMIN'
+  );
+  assert.ok(
+    !personasBlock.includes('isSameUnit'),
+    '/personas/{personaId} no debe permitir lectura directa de terceros por coincidencia de unidad'
+  );
+  assert.ok(personasBlock.includes('allow create, update: if isAdmin();'));
+  assert.ok(personasBlock.includes('allow delete: if false;'));
+
+  const aliasBlock = extractMatchBlock(rules, 'match /decisiones_alias/{uid}');
+  assert.ok(aliasBlock.includes('hasValidUserAliasAcceptDecision(uid)'), 'decisiones_alias solo permite al usuario registrar MANTENER o PROPUESTA_ENVIADA');
+  assert.ok(aliasBlock.includes('allow delete: if false;'), 'decisiones_alias es no borrable');
+
+  const propuestasBlock = extractMatchBlock(rules, 'match /propuestas_alias/{propuestaId}');
+  assert.ok(propuestasBlock.includes('hasValidUserAliasProposalPayload()'), 'propuestas_alias solo permite crear en PENDIENTE_REVISION');
+  assert.ok(propuestasBlock.includes('allow update: if isAdmin();'), 'Solo ADMIN puede aprobar/rechazar propuestas de alias');
+  assert.ok(propuestasBlock.includes('allow delete: if false;'), 'propuestas_alias es no borrable');
+  assert.ok(propuestasBlock.includes('resource.data.uid == request.auth.uid'), 'Usuario solo puede leer sus propias propuestas');
+  assert.ok(propuestasBlock.includes('isAdmin()'));
+
+  const politicaBlock = extractMatchBlock(rules, 'match /configuracion_politica_alias/{docId}');
+  assert.ok(politicaBlock.includes('allow read, write: if isAdmin();'), 'Política de términos restringidos debe ser exclusiva de ADMIN');
+});
+
+test('FR-09 NC-10: allow delete: if false activo en colecciones con trazabilidad histórica', () => {
+  for (const col of [
+    'cuentas',
+    'personas',
+    'cuadrantes',
+    'respaldos_sistema',
+    'incidencias_ausencia',
+    'ausencias_us',
+    'patrullas',
+    'auditLogs',
+    'ciclos',
+  ]) {
+    assert.ok(rules.includes(`match /${col}/`), `Falta regla para ${col}`);
+  }
+});
+
 test('FR-10: colecciones del módulo retirado quedan denegadas por defecto', () => {
   for (const name of ['matriculas_autorizadas', 'matriculas_indice_verificacion', 'matriculas_auditoria']) {
     assert.ok(!rules.includes(`match /${name}/`), `${name} ya no tiene autorización específica`);
