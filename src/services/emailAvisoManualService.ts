@@ -460,8 +460,9 @@ const validarBufferXlsx = (bytes: Uint8Array, unidad: 'UG' | 'US') => {
  * reutilizando directamente los exportadores de la aplicación (excelCuadranteExport
  * y excelUSCuadranteExport) con los últimos datos de cuadrantes, patrullas y personal.
  */
-export const generarDosExcelsActualizados = async (): Promise<ExcelsCuadrantesGenerados> => {
-  const ahora = new Date();
+export const generarDosExcelsActualizados = async (
+  ahora: Date = new Date()
+): Promise<ExcelsCuadrantesGenerados> => {
   const madrid = obtenerFechaHoraMadrid(ahora);
 
   const [todasPersonas, patrullas, datosUG, datosUS] = await Promise.all([

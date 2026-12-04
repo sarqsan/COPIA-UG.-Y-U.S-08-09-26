@@ -11,6 +11,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
+import { MAINTENANCE_MODE } from '../constants/maintenance';
 import { Persona, Cuenta, StatsPersonal, Empleo, Grupo, TipoServicio } from '../types';
 import { registrarAuditLog } from './auditService';
 import { assertNotImpersonating } from '../utils/impersonationGuard';
@@ -323,15 +324,43 @@ const fetchPersonas = async (options?: {
         personas.push(personaItem);
       });
 
+      if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) {
+        reportDataAccessIssue('personas', Object.assign(new Error('Personal sin confirmación del servidor.'), { code: 'unavailable' }));
+        if (MAINTENANCE_MODE) {
+          lastPersonasLoadState = errorState('No se ha podido verificar el personal en el servidor.');
+          return [];
+        }
+        lastPersonasLoadState = cachedState();
+        return applyFiltersAndSort(personas);
+      }
       clearDataAccessIssue('personas');
       guardarPersonasMemoriaYLocal(personas);
       lastPersonasLoadState = successState();
       return applyFiltersAndSort(personas);
     }
-    // Consulta correcta pero sin documentos: no es un fallo, se informa como "sin datos" en el panel
+    if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) {
+      // Un resultado vacío de caché no acredita que el servidor esté vacío.
+      // Conservar los datos locales, marcándolos como no confirmados.
+      reportDataAccessIssue('personas', Object.assign(new Error('Personal sin confirmación del servidor.'), { code: 'unavailable' }));
+      if (MAINTENANCE_MODE) {
+        lastPersonasLoadState = errorState('No se ha podido verificar el personal en el servidor.');
+        return [];
+      }
+      const fallback = applyFiltersAndSort(getSandboxPersonas());
+      lastPersonasLoadState = fallback.length > 0 ? cachedState() : errorState();
+      return fallback;
+    }
+    // Vacío confirmado por el servidor: devolver siempre una lista, sin borrar
+    // la caché local ni inventar registros.
     clearDataAccessIssue('personas');
     lastPersonasLoadState = successState();
+    return [];
   } catch (error: any) {
+    if (MAINTENANCE_MODE) {
+      reportDataAccessIssue('personas', error);
+      lastPersonasLoadState = errorState('No se ha podido verificar el personal en el servidor.');
+      return [];
+    }
     // Si Firestore deniega la colección completa (usuario ordinario), recurrir al directorio proyectado
     const dirRes = await fetchOperationalPersonasDirectoryViaServer({
       activoOnly: options?.activoOnly,
@@ -390,11 +419,13 @@ export const getPersonas = async (options?: {
   }
   const run = fetchPersonas(options);
   personasReadsInFlight.set(key, { at: Date.now(), promise: run });
-  run.finally(() => {
+  const clearInFlight = () => {
     if (personasReadsInFlight.get(key)?.promise === run) {
       personasReadsInFlight.delete(key);
     }
-  });
+  };
+  // No crear una promesa rechazada sin observador cuando falle la consulta.
+  run.then(clearInFlight, clearInFlight);
   return run;
 };
 

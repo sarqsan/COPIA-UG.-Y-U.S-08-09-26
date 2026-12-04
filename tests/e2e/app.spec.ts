@@ -442,6 +442,39 @@ test.describe('E2E sintético (emulador) — incidencia acceso U.G./U.S.', () =>
     expect(okBody.cuenta?.passwordHash).toBeUndefined();
     expect(okBody.cuenta?.password).toBeUndefined();
   });
+
+  test('una lista vacía de personal confirmada no produce error ni datos de caché', async ({ page }) => {
+    await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
+    await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
+    await page.getByRole('button', { name: /Cuentas de Acceso/i }).click();
+    await expect(page.getByText('ZZ E2E Guardia Uno').first()).toBeVisible({ timeout: 30000 });
+
+    // El borrado es exclusivamente de datos sintéticos del emulador local.
+    // Abortamos antes de crear el cliente si no se cumplen ambas condiciones.
+    if (!/^(127\.0\.0\.1|localhost):8080$/.test(process.env.FIRESTORE_EMULATOR_HOST || '') ||
+        PROJECT_ID !== 'startup-sanctuary-sln7n') {
+      throw new Error('Prueba de vacío rechazada: no se ha acreditado el emulador local.');
+    }
+    const { initializeApp, deleteApp } = await import('firebase-admin/app');
+    const { getFirestore } = await import('firebase-admin/firestore');
+    const app = initializeApp({ projectId: PROJECT_ID }, 'e2e-personas-empty');
+    try {
+      const db = getFirestore(app);
+      const snapshot = await db.collection('personas').get();
+      for (const item of snapshot.docs) {
+        if (!item.id.startsWith('e2e-')) throw new Error('Documento no sintético en emulador; abortando.');
+      }
+      const batch = db.batch();
+      snapshot.docs.forEach((item) => batch.delete(item.ref));
+      await batch.commit();
+    } finally {
+      await deleteApp(app);
+    }
+    await page.reload();
+    await expect(page.getByText('No hay documentos que mostrar')).toBeVisible({ timeout: 30000 });
+    await expect(page.getByText('ZZ E2E Guardia Uno')).toHaveCount(0);
+  });
+
 });
 
 
