@@ -367,6 +367,12 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
   const store: ServerDataStore = {
     isFirebaseAdminReady: false,
     isZeroIamMode: true,
+    runWithRequestAuthContext: runWithZeroIamAuthContext,
+    verifyLegacyFirebaseToken: (token, verifyOptions) => verifyFirebaseIdTokenZeroIam(token, {
+      projectId: options.projectId || getConfiguredFirebaseProjectId(),
+      ...(options.idTokenVerifyOptions || {}),
+      ...(verifyOptions || {}),
+    }),
     storeMode: 'zero-iam-firestore-rest',
 
     async resolveAuthenticatedAccountByFirebaseUid(firebaseUid: string) {

@@ -1,5 +1,5 @@
 import { verifyFirebaseIdTokenWithAdmin } from './firebaseAdminTokenVerifier.js';
-import { getConfiguredFirebaseProjectId, type VerifiedFirebaseIdToken } from './firebaseIdTokenVerifier.js';
+import { getConfiguredFirebaseProjectId, type VerifiedFirebaseIdToken, type VerifyFirebaseIdTokenOptions } from './firebaseIdTokenVerifier.js';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
@@ -12,7 +12,7 @@ import {
   type InvitationRecord,
   type PersistentLockoutStore,
 } from './securityConfig.js';
-import type { SecurityAuditEntry } from './authMiddleware.js';
+import type { RequestAuthContext, SecurityAuditEntry } from './authMiddleware.js';
 import type {
   AliasDecisionRecord,
   AliasProposalRecord,
@@ -561,6 +561,10 @@ export class AuthLinkConflictError extends Error {
 export interface ServerDataStore extends PersistentLockoutStore {
   isFirebaseAdminReady: boolean;
   verifyNativeFirebaseIdToken?(token: string): Promise<VerifiedFirebaseIdToken>;
+  /** Solo el adaptador histórico acepta claves de prueba explícitas. */
+  verifyLegacyFirebaseToken?(token: string, options?: VerifyFirebaseIdTokenOptions): Promise<VerifiedFirebaseIdToken>;
+  /** Adaptador opcional para almacenes de pruebas heredados; Admin no lo implementa. */
+  runWithRequestAuthContext?<T>(ctx: RequestAuthContext, fn: () => T): T;
   isZeroIamMode?: boolean;
   storeMode?: 'firebase-admin' | 'zero-iam-firestore-rest' | 'memory-local';
   resolveAuthenticatedAccountByFirebaseUid?(

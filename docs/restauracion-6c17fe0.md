@@ -171,3 +171,10 @@ se informa de que no se pudo confirmar y se pide comprobar el estado antes de
 reintentar: una pérdida de conexión puede dejar el resultado incierto. Las
 fases posteriores de respuesta y resolución no quedan cubiertas por esta
 mejora y siguen pendientes de revisar para evitar confirmaciones falsas.
+
+El servidor y middleware ya no importan directamente el contexto ni invocan el
+verificador criptográfico del almacén antiguo: la compatibilidad de pruebas está
+encapsulada en el propio almacén legado. Con Firebase Admin, el arranque falla
+cerrado si falta el verificador Admin o la resolución de cuenta, sin recurrir al
+verificador antiguo. La implementación antigua aún existe y por eso la retirada
+no está terminada.

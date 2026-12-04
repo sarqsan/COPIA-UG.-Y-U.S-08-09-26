@@ -48,6 +48,19 @@ async function main() {
     if (token !== 'signed-token') throw new FirebaseIdTokenVerificationError('INVALID_SIGNATURE', 'invalid');
     return result;
   };
+  const withoutVerifier = { ...store, verifyNativeFirebaseIdToken: undefined,
+    verifyLegacyFirebaseToken: async () => result };
+  await assert.rejects(
+    () => createServerApp({ store: withoutVerifier, firebaseClientAuth: true, zeroIamVerifyOptions: { publicKeysOverride: {} }, enableFrontendMiddleware: false }),
+    /verificación de ID tokens/,
+    'Admin no debe retroceder al verificador histórico aunque se inyecten opciones de prueba',
+  );
+  const withoutResolver = { ...store, resolveAuthenticatedAccountByFirebaseUid: undefined };
+  await assert.rejects(
+    () => createServerApp({ store: withoutResolver, firebaseClientAuth: true, enableFrontendMiddleware: false }),
+    /resolución de cuentas/,
+    'Admin no puede arrancar sin resolver la cuenta autorizada',
+  );
   const { app } = await createServerApp({ store, firebaseClientAuth: true, disableRateLimit: true, enableFrontendMiddleware: false });
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve) => server.once('listening', resolve));

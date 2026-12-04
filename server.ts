@@ -82,13 +82,9 @@ import {
 import {
   FirebaseIdTokenVerificationError,
   getConfiguredFirebaseProjectId,
-  verifyFirebaseIdTokenZeroIam,
   type VerifyFirebaseIdTokenOptions,
 } from './server/firebaseIdTokenVerifier.js';
-import {
-  runWithZeroIamAuthContext,
-  type ZeroIamRequestAuthContext,
-} from './server/firebaseRequestContext.js';
+import type { RequestAuthContext } from './server/authMiddleware.js';
 import {
   AdminPasswordResetError,
   createAdminPasswordResetServiceFromEnv,
@@ -517,13 +513,15 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
   const firebaseClientAuth = isZeroIamMode || Boolean(
     store.isFirebaseAdminReady && (options.firebaseClientAuth === true || !options.store)
   );
-  // Producción siempre verifica mediante Admin SDK. El verificador sintético
-  // inyectado solo se admite con un almacén explícito de pruebas.
-  const nativeTokenVerifier = store.isFirebaseAdminReady && !(options.store && options.zeroIamVerifyOptions)
+  // El almacén Admin verifica con Admin Auth. Solo un almacén de pruebas
+  // explícito puede proporcionar el adaptador del verificador histórico.
+  const nativeTokenVerifier = store.isFirebaseAdminReady
     ? store.verifyNativeFirebaseIdToken
-    : undefined;
-  if (firebaseClientAuth && store.isFirebaseAdminReady && !nativeTokenVerifier && !(options.store && options.zeroIamVerifyOptions)) {
-    throw new Error('El almacén Firebase Admin no implementa verificación de ID tokens.');
+    : options.store && store.verifyLegacyFirebaseToken
+      ? (token: string) => store.verifyLegacyFirebaseToken!(token, options.zeroIamVerifyOptions)
+      : undefined;
+  if (firebaseClientAuth && (!nativeTokenVerifier || !store.resolveAuthenticatedAccountByFirebaseUid)) {
+    throw new Error('El almacén no implementa verificación de ID tokens o resolución de cuentas.');
   }
   const allowedOrigins = (options.allowedOrigins ?? getAllowedCorsOrigins()).map((o) =>
     normalizeOriginUrl(o)
@@ -534,8 +532,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
   const requireAuth = createRequireAuthMiddleware({
     zeroIamMode: firebaseClientAuth,
-    ...(isZeroIamMode ? { runWithRequestAuthContext: runWithZeroIamAuthContext } : {}),
-    zeroIamVerifyOptions: options.zeroIamVerifyOptions,
+    runWithRequestAuthContext: store.runWithRequestAuthContext,
     verifyNativeFirebaseIdToken: nativeTokenVerifier,
     allowVerifiedFirebaseUid: (uid) => !isServerMaintenanceModeEnabled() || uid === configuredMaintenanceOwnerUid(),
     resolveZeroIamAccount: store.resolveAuthenticatedAccountByFirebaseUid
@@ -1002,12 +999,8 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
         let verified;
         try {
-          verified = nativeTokenVerifier
-            ? await nativeTokenVerifier(rawIdToken)
-            : await verifyFirebaseIdTokenZeroIam(rawIdToken, {
-                projectId: getConfiguredFirebaseProjectId(),
-                ...(options.zeroIamVerifyOptions || {}),
-              });
+          if (!nativeTokenVerifier) throw new FirebaseIdTokenVerificationError('CERTS_UNAVAILABLE', 'Verificador Firebase no configurado.');
+          verified = await nativeTokenVerifier(rawIdToken);
         } catch (verifyErr: any) {
           const vCode =
             verifyErr instanceof FirebaseIdTokenVerificationError ? verifyErr.code : 'INVALID_SIGNATURE';
@@ -1048,14 +1041,13 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           return res.status(403).json({ success: false, code: 'MAINTENANCE_MODE', error: 'Acceso reservado durante el mantenimiento.' });
         }
 
-        const loginCtx: ZeroIamRequestAuthContext = {
+        const loginCtx: RequestAuthContext = {
           firebaseIdToken: rawIdToken,
           firebaseUid: verified.uid,
         };
 
-        const runLogin = isZeroIamMode
-          ? runWithZeroIamAuthContext
-          : <T>(_ctx: ZeroIamRequestAuthContext, fn: () => T): T => fn();
+        const runLogin = store.runWithRequestAuthContext
+          ?? (<T>(_ctx: RequestAuthContext, fn: () => T): T => fn());
         return await runLogin(loginCtx, async () => {
             let account;
             try {

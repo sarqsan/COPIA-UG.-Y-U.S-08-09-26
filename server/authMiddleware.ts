@@ -15,9 +15,6 @@ import { requiresInitialCredentialChange } from '../src/utils/initialCredentialP
 
 import {
   FirebaseIdTokenVerificationError,
-  getConfiguredFirebaseProjectId,
-  verifyFirebaseIdTokenZeroIam,
-  type VerifyFirebaseIdTokenOptions,
   type VerifiedFirebaseIdToken,
 } from './firebaseIdTokenVerifier.js';
 
@@ -148,7 +145,7 @@ export function extractBearerToken(req: Request): string | null {
   return null;
 }
 
-interface RequestAuthContext {
+export interface RequestAuthContext {
   firebaseIdToken: string;
   firebaseUid: string;
   cuentaUid?: string;
@@ -162,7 +159,6 @@ export interface AuthMiddlewareDeps {
   zeroIamMode?: boolean;
   /** Adaptador de compatibilidad del almacén legado; Admin no lo necesita. */
   runWithRequestAuthContext?: <T>(ctx: RequestAuthContext, fn: () => T) => T;
-  zeroIamVerifyOptions?: VerifyFirebaseIdTokenOptions;
   verifyNativeFirebaseIdToken?: (token: string) => Promise<VerifiedFirebaseIdToken>;
   /** Restringe la identidad verificada antes de cualquier lectura de cuenta. */
   allowVerifiedFirebaseUid?: (uid: string) => boolean;
@@ -225,12 +221,8 @@ export function createRequireAuthMiddleware(deps: AuthMiddlewareDeps = {}) {
     if (deps.zeroIamMode && deps.resolveZeroIamAccount) {
       let verified;
       try {
-        verified = deps.verifyNativeFirebaseIdToken
-          ? await deps.verifyNativeFirebaseIdToken(token)
-          : await verifyFirebaseIdTokenZeroIam(token, {
-              projectId: getConfiguredFirebaseProjectId(),
-              ...(deps.zeroIamVerifyOptions || {}),
-            });
+        if (!deps.verifyNativeFirebaseIdToken) throw new FirebaseIdTokenVerificationError('CERTS_UNAVAILABLE', 'Verificador Firebase no configurado.');
+        verified = await deps.verifyNativeFirebaseIdToken(token);
       } catch (err: any) {
         const code =
           err instanceof FirebaseIdTokenVerificationError ? err.code : 'INVALID_TOKEN';
