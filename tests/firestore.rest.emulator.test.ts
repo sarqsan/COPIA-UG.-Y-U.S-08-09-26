@@ -871,10 +871,13 @@ async function main() {
       );
       assert.equal(rOcr.status, 404);
 
-      // /matriculas_autorizadas: firestore.rules permite delete por ADMIN
-      await restForEmulator.deleteDocument('matriculas_autorizadas/1234BCD', admin1Token);
-      const afterDeleteMat = await restForEmulator.getDocument('matriculas_autorizadas/1234BCD', admin1Token);
-      assert.equal(afterDeleteMat.exists, false);
+      // Datos históricos permanecen intactos y no son accesibles desde cliente.
+      for (const action of [
+        () => restForEmulator.getDocument('matriculas_autorizadas/1234BCD', admin1Token),
+        () => restForEmulator.deleteDocument('matriculas_autorizadas/1234BCD', admin1Token),
+      ]) {
+        await assert.rejects(action, (err: any) => err instanceof FirestoreRestError && err.status === 403);
+      }
 
       // /matriculas_indice_verificacion: firestore.rules bloquea list y delete incluso a ADMIN (403)
       let idxListErr: any = null;
@@ -901,6 +904,15 @@ async function main() {
         audDelErr = err;
       }
       assert.ok(audDelErr instanceof FirestoreRestError && audDelErr.status === 403);
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        for (const path of [
+          'matriculas_autorizadas/1234BCD',
+          'matriculas_indice_verificacion/hash-demo-01',
+          'matriculas_auditoria/aud-demo-01',
+        ]) {
+          assert.equal((await ctx.firestore().doc(path).get()).exists, true, `Dato histórico conservado: ${path}`);
+        }
+      });
     });
 
     console.log(`[PASS] Suite oficial Firestore REST Zero-IAM Emulator completada (${checks} verificaciones).`);

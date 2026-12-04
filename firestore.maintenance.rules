@@ -1,7 +1,7 @@
 // ============================================================================
 // FIRESTORE RULES — MODO MANTENIMIENTO, ADMIN OPERATIVO
 // ARCHIVO GENERADO POR scripts/generateMaintenanceRules.mjs
-// Origen: firestore.rules (SHA-256: 01e48da58e05206664417ab2faf60cdea9f210575f110ec4c6c3ef64fd18e98a)
+// Origen: firestore.rules (SHA-256: 55482fe4bce52416f041490dd2a1dcdd29dc65fc85685f59b67bdc9a5b29ba24)
 // Las reglas ordinarias siguen aplicándose a ADMIN; las consultas y escrituras
 // operativas de usuarios no ADMIN quedan denegadas. Excepciones de sesión:
 // cuenta, vínculo y constancia propios; ciclo de sesión, revocaciones y auditoría.
@@ -1100,7 +1100,7 @@ service cloud.firestore {
     }
 
     // ------------------------------------------------------------------------
-    // 11. PATRULLAS (SOLO U.G.) Y CONTROL DE MATRÍCULAS (SOLO U.S. / ADMIN)
+    // 11. PATRULLAS (SOLO U.G.)
     // ------------------------------------------------------------------------
     match /patrullas/{patrullaId} {
       allow read: if isAdmin() && (canAccessAdminOrUG());
@@ -1111,14 +1111,6 @@ service cloud.firestore {
     match /patrullas_config/{configId} {
       allow read: if isAdmin() && (canAccessAdminOrUG());
       allow write: if isAdmin() && (isAdmin());
-    }
-
-    // Matrículas: mantenimiento y lectura directa reservados exclusivamente a ADMIN.
-    // Los usuarios ordinarios de U.S. realizan comprobaciones puntuales únicamente a través
-    // del endpoint autenticado POST /api/matriculas/comprobar, que devuelve { registrado: boolean }.
-    match /matriculas_autorizadas/{matriculaId} {
-      allow read: if isAdmin() && (isAdmin());
-      allow create, update, delete: if isAdmin() && (isAdmin());
     }
 
     // ------------------------------------------------------------------------
@@ -1165,14 +1157,6 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Índice de comprobación puntual de matrículas por hash (SOLO get; list prohibido; sin datos de titular)
-    match /matriculas_indice_verificacion/{plateHash} {
-      allow get: if isAdmin() && (canAccessAdminOrUS());
-      allow list: if false;
-      allow create, update: if isAdmin() && (isAdmin());
-      allow delete: if false;
-    }
-
     // Cupos agregados de ausencias U.S. (solo fechas y estado para cálculo de cupo; sin personaId ni motivo)
     match /ausencias_us_cupos/{ausenciaId} {
       allow read: if isAdmin() && (canAccessAdminOrUS());
@@ -1202,12 +1186,6 @@ service cloud.firestore {
     match /patrullas_audit/{logId} {
       allow read: if isAdmin() && (isAdmin());
       allow create: if isAdmin() && (canCreatePatrullaAudit(request.resource.data));
-      allow update, delete: if false;
-    }
-
-    match /matriculas_auditoria/{logId} {
-      allow read: if isAdmin() && (isAdmin());
-      allow create: if isAdmin() && (isAdmin());
       allow update, delete: if false;
     }
 

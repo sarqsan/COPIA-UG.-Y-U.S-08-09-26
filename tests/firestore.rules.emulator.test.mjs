@@ -353,15 +353,15 @@ async function main() {
     await assertFails(ugDb.collection('solicitudes_cambio').where('tipoServicio', '==', 'US').get());
     await assertFails(usDb.collection('solicitudes_cambio').where('tipoServicio', '==', 'GUARDIA').get());
 
-    // 4. Matrículas lectura/escritura directa solo ADMIN (U.S. y U.G. bloqueados en Firestore; U.S. usa API /api/matriculas/comprobar); Patrullas solo U.G. y ADMIN
+    // 4. Colecciones retiradas denegadas a todos; patrullas solo U.G. y ADMIN
     section('4. matriculas-patrullas');
     await assertFails(ugDb.doc('matriculas_autorizadas/mat-1').get());
     await assertFails(usDb.doc('matriculas_autorizadas/mat-1').get());
     await assertFails(usDb.collection('matriculas_autorizadas').get());
     await assertFails(usDb.doc('matriculas_autorizadas/mat-new').set({ id: 'mat-new', matricula: '9999ZZZ' }));
     await assertFails(usDb.doc('matriculas_auditoria/aud-us-1').set({ id: 'aud-us-1', accion: 'ALTA' }));
-    await assertSucceeds(adminDb.doc('matriculas_autorizadas/mat-1').get());
-    await assertSucceeds(adminDb.doc('matriculas_auditoria/aud-admin-1').set({ id: 'aud-admin-1', accion: 'ALTA' }));
+    await assertFails(adminDb.doc('matriculas_autorizadas/mat-1').get());
+    await assertFails(adminDb.doc('matriculas_auditoria/aud-admin-1').set({ id: 'aud-admin-1', accion: 'ALTA' }));
     await assertFails(usDb.doc('patrullas/pat-1').get());
     await assertSucceeds(ugDb.doc('patrullas/pat-1').get());
 
@@ -1000,12 +1000,12 @@ async function main() {
     await assertFails(adminDb.doc('respaldos_sistema/bkp-1/fragmentos/chunk-valid-0000').delete());
     await assertFails(ugDb.doc('respaldos_sistema/bkp-1/fragmentos/chunk-valid-0000').get());
 
-    // 13.6 Proyecciones mínimas Zero-IAM: directorio_operativo, matriculas_indice_verificacion (get-only), ausencias_us_cupos, push_buzones
+    // 13.6 Proyecciones mínimas Zero-IAM y denegación de colección retirada
     await assertSucceeds(usDb.collection('directorio_operativo').where('tipoServicio', '==', 'US').get());
     await assertFails(usDb.collection('directorio_operativo').where('tipoServicio', '==', 'GUARDIA').get());
     await assertFails(usDb.doc('directorio_operativo/pers-us-1').update({ alias: 'Hacked' }));
 
-    await assertSucceeds(usDb.doc('matriculas_indice_verificacion/hash-mat-01').get());
+    await assertFails(usDb.doc('matriculas_indice_verificacion/hash-mat-01').get());
     await assertFails(usDb.collection('matriculas_indice_verificacion').get()); // list PROHIBIDO
     await assertFails(ugDb.doc('matriculas_indice_verificacion/hash-mat-01').get()); // U.G. PROHIBIDO
     await assertFails(usDb.doc('matriculas_indice_verificacion/hash-mat-02').set({ activo: true }));
@@ -1294,7 +1294,7 @@ async function main() {
       legacyLinkedDb.collection('solicitudes_cambio').where('tipoServicio', '==', 'US').get()
     );
     await assertSucceeds(legacyLinkedDb.doc('notificaciones/notif-us-99').get());
-    await assertSucceeds(legacyLinkedDb.doc('matriculas_indice_verificacion/hash-mat-01').get());
+    await assertFails(legacyLinkedDb.doc('matriculas_indice_verificacion/hash-mat-01').get());
     await assertFails(legacyLinkedDb.collection('matriculas_indice_verificacion').get());
     await assertSucceeds(
       legacyLinkedDb.doc('push_buzones/legacy-us-99').set({
