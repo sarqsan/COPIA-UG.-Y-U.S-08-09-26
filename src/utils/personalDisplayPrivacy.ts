@@ -1,4 +1,4 @@
-import { isNeutralPlaceholderLabel, maskDisplayName } from './nameMask';
+import { isNeutralPlaceholderLabel, maskDisplayName } from './nameMask.js';
 
 /**
  * Política de presentación para la restauración. No modifica ni sustituye datos

@@ -11,6 +11,8 @@ import {
   ResultadoTransparenciaCandidatosUS,
 } from '../../services/cambiosService';
 import { SelectorTransparenteCandidatosUS } from './SelectorTransparenteCandidatosUS';
+import { maskPersonalLabel } from '../../utils/personalDisplayPrivacy';
+import { disambiguateVisibleLabels } from '../../utils/nameMask';
 import {
   ArrowRightLeft,
   Calendar,
@@ -472,7 +474,24 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
     resultadoTransparenciaCambioUS,
   ]);
 
+  // Las máscaras pueden coincidir: el sufijo distingue personas sin mostrar
+  // más caracteres y la operación sigue utilizando siempre el id original.
+  const etiquetasCandidatosUG = useMemo(() => {
+    const candidatos = modalidad === 'PERMUTA'
+      ? candidatosPermuta.map((c) => c.persona)
+      : candidatosCompatibles;
+    const labels = disambiguateVisibleLabels({
+      items: candidatos,
+      getLabel: (p) => maskPersonalLabel(getCuadranteDisplayAlias(p, 'GUARDIA')) || 'Usuario',
+      getId: (p) => p.id,
+    });
+    return new Map(candidatos.map((p, i) => [p.id, labels[i]]));
+  }, [modalidad, candidatosPermuta, candidatosCompatibles]);
   const destinatarioSeleccionado = personasOperativas.find((p) => p.id === destinatarioId);
+  const etiquetaDestinatario = destinatarioSeleccionado
+    ? (isUS ? maskPersonalLabel(getCuadranteDisplayAlias(destinatarioSeleccionado, 'US'))
+      : etiquetasCandidatosUG.get(destinatarioSeleccionado.id) || maskPersonalLabel(getCuadranteDisplayAlias(destinatarioSeleccionado, 'GUARDIA')))
+    : '';
 
   // Servicios disponibles del compañero para permutar
   const serviciosPermutaDisponibles = useMemo(() => {
@@ -744,7 +763,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
       if (res.success) {
         setSolicitudEnviadaConExito({
           modalidad,
-          destinatarioNombre: getCuadranteDisplayAlias(destinatarioSeleccionado, isUS ? 'US' : 'GUARDIA'),
+          destinatarioNombre: etiquetaDestinatario,
           destinatarioEmpleo: destinatarioSeleccionado.empleo,
           fecha: itemSeleccionado.label,
           fechaDevolucion:
@@ -993,7 +1012,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
                       >
                         {candidatosPermuta.map((c) => (
                           <option key={c.persona.id} value={c.persona.id}>
-                            {getCuadranteDisplayAlias(c.persona, isUS ? 'US' : 'GUARDIA')} ({c.persona.grupo || 'U.G.'}) — {c.serviciosViables.length} servicio(s) intercambiable(s)
+                            {etiquetasCandidatosUG.get(c.persona.id)} ({c.persona.grupo || 'U.G.'}) — {c.serviciosViables.length} servicio(s) intercambiable(s)
                           </option>
                         ))}
                       </select>
@@ -1005,7 +1024,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
                     <div>
                       <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1 flex items-center gap-1.5">
                         <ArrowRightLeft className="w-4 h-4 text-blue-600" />
-                        3. Servicio de {getCuadranteDisplayAlias(destinatarioSeleccionado, isUS ? 'US' : 'GUARDIA')} que asumirás tú
+                        3. Servicio de {etiquetaDestinatario} que asumirás tú
                       </label>
                       {serviciosPermutaDisponibles.length === 0 ? (
                         <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-500">
@@ -1043,7 +1062,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
                       <span className="text-blue-700 font-semibold block">➜ Asumes servicio: día {servicioPermutaSeleccionado.fecha}</span>
                     </div>
                     <div className="p-2 bg-white rounded-lg border border-blue-100 shadow-2xs">
-                      <span className="font-bold text-slate-800 block">{getCuadranteDisplayAlias(destinatarioSeleccionado, isUS ? 'US' : 'GUARDIA')}:</span>
+                      <span className="font-bold text-slate-800 block">{etiquetaDestinatario}:</span>
                       <span className="text-emerald-700 font-semibold block">✓ Queda libre: día {servicioPermutaSeleccionado.fecha}</span>
                       <span className="text-blue-700 font-semibold block">➜ Asume tu servicio: día {itemSeleccionado.servicio.fecha}</span>
                     </div>
@@ -1109,7 +1128,7 @@ export const SolicitarCambioModal: React.FC<SolicitarCambioModalProps> = ({
                     >
                       {candidatosCompatibles.map((p) => (
                         <option key={p.id} value={p.id}>
-                          {getCuadranteDisplayAlias(p, isUS ? 'US' : 'GUARDIA')} ({p.grupo || 'U.G.'}) — Compatible
+                          {etiquetasCandidatosUG.get(p.id)} ({p.grupo || 'U.G.'}) — Compatible
                         </option>
                       ))}
                     </select>

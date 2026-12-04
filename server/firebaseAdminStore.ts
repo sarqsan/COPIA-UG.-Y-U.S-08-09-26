@@ -590,6 +590,8 @@ export interface ServerDataStore extends PersistentLockoutStore {
   listAccountsAdmin?(): Promise<StoredAccountRecord[]>;
   /** Lectura dirigida: cuentas vinculadas a una persona (detección de duplicados). */
   listAccountsByPersonaId?(personaId: string): Promise<StoredAccountRecord[]>;
+  /** Identidad mínima de cuentas vinculadas, solo para proyectar el directorio de la misma unidad. */
+  listAccountIdentityHints?(personaIds: string[]): Promise<Array<{ personaId: string; alias?: string; nombre?: string; activo: boolean }>>;
   syncOperationalProjectionsAdmin?(): Promise<{
     directorioCount: number;
     directorioActualizadosCount?: number;
@@ -951,6 +953,13 @@ export function createInMemoryServerStore(initial?: {
     async getPersonaById(personaId: string) {
       const p = personas.get(personaId);
       return p ? { ...p } : null;
+    },
+
+    async listAccountIdentityHints(personaIds) {
+      const ids = new Set(personaIds);
+      return Array.from(accounts.values())
+        .filter((account) => account.activo === true && (account as any).eliminadoLogico !== true && account.personaId && ids.has(account.personaId))
+        .map((account) => ({ personaId: account.personaId!, alias: account.alias, nombre: account.nombre, activo: true }));
     },
 
     async listPersonasByUnit(tipoServicio?: 'GUARDIA' | 'US') {
@@ -2195,6 +2204,23 @@ export async function createFirebaseAdminServerStore(
       async getPersonaById(personaId: string) {
         const snap = await adminDb.collection('personas').doc(personaId).get();
         return snap.exists ? ({ ...(snap.data() as Persona), id: snap.id } as Persona) : null;
+      },
+
+      async listAccountIdentityHints(personaIds) {
+        const ids = Array.from(new Set(personaIds.filter(Boolean)));
+        const results: Array<{ personaId: string; alias?: string; nombre?: string; activo: boolean }> = [];
+        // Firestore admite hasta 30 valores en cada consulta IN. No se leen ni
+        // se devuelven contraseñas, correos, teléfonos ni cuentas de otra ficha.
+        for (const idsChunk of chunkOperations(ids, 30)) {
+          const snap = await adminDb.collection('cuentas').where('personaId', 'in', idsChunk)
+            .select('personaId', 'alias', 'nombre', 'activo', 'eliminadoLogico').get();
+          for (const doc of snap.docs) {
+            const data = doc.data();
+            if (data.activo !== true || data.eliminadoLogico === true || typeof data.personaId !== 'string') continue;
+            results.push({ personaId: data.personaId, alias: data.alias, nombre: data.nombre, activo: true });
+          }
+        }
+        return results;
       },
 
       async listPersonasByUnit(tipoServicio?: 'GUARDIA' | 'US') {

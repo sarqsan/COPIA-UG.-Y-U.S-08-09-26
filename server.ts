@@ -148,8 +148,9 @@ import {
   resolveApprovedAlias,
   validateFreeAlias,
 } from './src/utils/aliasHelper.js';
+import { isNeutralPlaceholderLabel } from './src/utils/nameMask.js';
+import { maskPersonalLabel } from './src/utils/personalDisplayPrivacy.js';
 import {
-  countDegradedProjectedIdentities,
   hasUsableProjectedIdentity,
 } from './src/utils/projectedIdentity.js';
 import {
@@ -2372,7 +2373,27 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         }
 
         const ownPersonaId = req.authUser!.personaId || null;
-        const ownAccount = ownPersonaId
+        // La ficha no siempre contiene el alias aprobado: puede estar en la
+        // cuenta histórica. Leemos solo campos mínimos de cuentas vinculadas a
+        // las personas de esta unidad y no elegimos entre duplicados ambiguos.
+        const sameUnit = filtrada.filter((p) =>
+          (p.tipoServicio === 'US' || p.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA') === ownUnit
+        );
+        const needsIdentity = sameUnit.filter((p) => {
+          const alias = resolveApprovedAlias(p);
+          return !alias || isNeutralPlaceholderLabel(alias);
+        });
+        const identityHints = store.listAccountIdentityHints
+          ? await store.listAccountIdentityHints(needsIdentity.map((p) => p.id))
+          : [];
+        const hintsByPersona = new Map<string, typeof identityHints>();
+        for (const hint of identityHints) {
+          if (hint.activo !== true) continue;
+          const list = hintsByPersona.get(hint.personaId) || [];
+          list.push(hint);
+          hintsByPersona.set(hint.personaId, list);
+        }
+        const ownAccount = !store.listAccountIdentityHints && ownPersonaId
           ? await store.getAccountByUid(req.authUser!.uid).catch(() => null)
           : null;
         const ownAccountApprovedAlias = resolveApprovedAlias(ownAccount);
@@ -2387,11 +2408,19 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             const pUnit: TipoServicio =
               p.tipoServicio === 'US' || p.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA';
             const isSelf = Boolean(ownPersonaId && p.id === ownPersonaId);
-            const approvedAlias =
-              resolveApprovedAlias(
-                p,
-                isSelf && ownAccountApprovedAlias ? { alias: ownAccountApprovedAlias } : null
-              ) || undefined;
+            const hints = hintsByPersona.get(p.id) || [];
+            const hint = hints.length === 1 ? hints[0] : undefined;
+            const hintAlias = typeof hint?.alias === 'string' && !isNeutralPlaceholderLabel(hint.alias)
+              ? hint.alias : undefined;
+            const personaAlias = resolveApprovedAlias(p);
+            const approvedAlias = personaAlias && !isNeutralPlaceholderLabel(personaAlias)
+              ? personaAlias
+              : hintAlias?.trim() || (isSelf && ownAccountApprovedAlias && !isNeutralPlaceholderLabel(ownAccountApprovedAlias)
+                ? ownAccountApprovedAlias : undefined);
+            const personaName = typeof p.nombre === 'string' ? p.nombre.trim() : '';
+            const fallbackName = typeof hint?.nombre === 'string' && !isNeutralPlaceholderLabel(hint.nombre)
+              ? hint.nombre : '';
+            const usableName = personaName && !isNeutralPlaceholderLabel(personaName) ? personaName : fallbackName;
             // En Zero-IAM `listPersonasByUnit` ya devuelve la proyección mínima
             // segura (alias o nombre enmascarado): hay que conservarla. En el
             // resto de stores se reciben fichas completas y corresponde
@@ -2402,19 +2431,16 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
               ? getApprovedVisibleAlias({ alias: approvedAlias }, pUnit)
               : isZeroIamMode
                 ? projectedLabel || getNeutralTemporaryAlias(pUnit)
-                : getApprovedVisibleAlias(p, pUnit);
+                : maskPersonalLabel(usableName) || getNeutralTemporaryAlias(pUnit);
 
             const projectedIdentityState =
               (p as any).identidadEstado === 'ok' ||
               (p as any).identidadEstado === 'sin_datos'
                 ? (p as any).identidadEstado
                 : undefined;
-            const visibleAlias = approvedAlias
-              ? getApprovedVisibleAlias({ alias: approvedAlias }, pUnit)
-              : typeof (p as any).aliasVisible === 'string' &&
-                  (p as any).aliasVisible.trim()
-                ? (p as any).aliasVisible.trim()
-                : visibleLabel;
+            const visibleAlias = isZeroIamMode && !approvedAlias && typeof (p as any).aliasVisible === 'string'
+              ? (p as any).aliasVisible.trim() || visibleLabel
+              : visibleLabel;
             return {
               id: p.id,
               ...(approvedAlias ? { alias: approvedAlias } : {}),
@@ -2445,7 +2471,10 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             };
           });
 
-        const directorioDegradadoCount = countDegradedProjectedIdentities(proyectadas);
+        // No presentar fichas activas sin identidad utilizable como directorio completo.
+        const directorioDegradadoCount = proyectadas.filter(
+          (p) => p.activo !== false && !hasUsableProjectedIdentity(p)
+        ).length;
         return res.status(200).json({
           success: true,
           proyeccionMinima: true,

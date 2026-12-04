@@ -128,3 +128,25 @@ Para evitar dar por creada una cuenta sin vínculo válido en el almacén Admin 
 Por indicación del propietario se han retirado el envío y registro Web Push/FCM, la interfaz y las dependencias de mensajería. Las antiguas rutas `/api/push/*` responden 410; se deja un worker inerte y el cliente intenta desregistrar el worker anterior y su suscripción en cada navegador. Se conservan las notificaciones internas de Firestore y los avisos locales mientras la aplicación está abierta. No se borran buzones ni tokens históricos de Firestore, no se cambian reglas ni variables de producción. Las pestañas antiguas y navegadores que no vuelvan a abrir la aplicación pueden conservar su antiguo worker hasta que se actualicen; no se puede garantizar limpieza remota de todos los dispositivos.
 
 Con el almacén Admin en producción, el login y el middleware usan ahora la verificación de ID tokens del Admin SDK, y comprueban además el proyecto configurado. La resolución de cuentas históricas y los controles de estado permanecen; el verificador histórico se conserva por ahora para pruebas aisladas del almacén anterior. El adaptador tiene pruebas con mocks y con Firebase Admin SDK y Authentication Emulator usando datos sintéticos. El emulador no demuestra permisos ni configuración real, ni firma criptográfica de producción. No se ha hecho migración de identidades. Zero-IAM no está eliminado del repositorio: quedan el almacén REST heredado, rutas/proyecciones, compatibilidad y pruebas por revisar.
+
+### Directorio de compañeros: adaptación Admin (parcial)
+
+El servidor Admin lee las fichas de `/personas`; cuando falta un alias útil,
+consulta únicamente los campos mínimos de las cuentas vinculadas a las fichas
+de la misma unidad, por lotes. Usa el alias de una única cuenta activa; si hay
+varias cuentas activas vinculadas no decide entre ellas. Si no hay alias, usa el
+nombre de la ficha o el de esa cuenta única, enmascarado. No consulta ni muestra
+propuestas de alias pendientes. Los datos de origen no se escriben. Si no hay
+identidad utilizable, se señala como incidencia real y no se afirma que el
+listado sea completo. El selector U.G. distingue máscaras repetidas con un
+ordinal y sigue seleccionando mediante el ID original; U.S. ya las distingue.
+Un ordinal por sí solo no aporta información adicional para reconocer a un
+compañero: si dos máscaras coinciden puede ser necesario revisar sus alias.
+
+Las pruebas locales usan cuentas/fichas sintéticas: API autenticada con almacén
+en memoria, sanitización cliente y renderizado de selectores U.G./U.S., sin
+nombres completos. Se añadió una prueba de la consulta Admin por lotes contra
+Firestore Emulator en CI. Estas pruebas no verifican las cuentas ni la interfaz
+real de producción y no acreditan todavía la retirada total de Zero-IAM. Siguen
+pendientes el recorrido interactivo completo de solicitud y la comprobación de
+los datos y permisos reales antes de declarar resuelto el problema.
