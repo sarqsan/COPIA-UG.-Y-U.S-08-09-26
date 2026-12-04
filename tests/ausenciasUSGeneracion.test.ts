@@ -18,3 +18,13 @@ assert.throws(() => validar([item({ personaId: '' })], [], from, to), /datos inc
 assert.throws(() => validar([item({ fechasAfectadas: [] })], [], from, to), /datos incompletos/);
 assert.throws(() => validar([], [item({ fechasAfectadas: [] })], from, to), /histórica recuperada/);
 console.log('[PASS] Ausencias U.S.: datos confirmados prevalecen y discrepancias impiden generar.');
+
+import { firmaMapaAusenciasUS, mapaAusenciasUSDesdeSolicitudes } from '../src/utils/ausenciasUSGeneracion';
+const second = item({ id: 'sol-b', personaId: 'persona-b', tipoAusencia: 'PERMISO', fechasAfectadas: ['2027-03-02'] });
+const mapa1 = mapaAusenciasUSDesdeSolicitudes([remote, second], from, to);
+const mapa2 = mapaAusenciasUSDesdeSolicitudes([second, remote], from, to);
+assert.equal(firmaMapaAusenciasUS(mapa1), firmaMapaAusenciasUS(mapa2), 'El orden de lectura no es una modificación');
+assert.notEqual(firmaMapaAusenciasUS(mapa1), firmaMapaAusenciasUS(mapaAusenciasUSDesdeSolicitudes([remote], from, to)));
+assert.notEqual(firmaMapaAusenciasUS(mapa1), firmaMapaAusenciasUS(mapaAusenciasUSDesdeSolicitudes([remote, { ...second, personaId: 'otra-persona' }], from, to)));
+assert.notEqual(firmaMapaAusenciasUS(mapa1), firmaMapaAusenciasUS(mapaAusenciasUSDesdeSolicitudes([remote, { ...second, motivo: 'cambio' }], from, to)));
+console.log('[PASS] La comparación detecta cambios de ausencias sin depender del orden.');

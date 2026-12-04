@@ -32,3 +32,34 @@ export function validarAusenciasUSParaGeneracion(
   }
   return vigentes;
 }
+
+export type MapaAusenciasUS = Record<string, import('../types/usTypes').AusenciaDiaUS[]>;
+
+/** Comparación estable sin depender del orden devuelto por Firestore. */
+export function firmaMapaAusenciasUS(mapa: MapaAusenciasUS): string {
+  const filas: string[] = [];
+  for (const [fecha, ausencias] of Object.entries(mapa)) {
+    for (const ausencia of ausencias) {
+      filas.push(JSON.stringify([fecha, ausencia.solicitudId ?? '', ausencia.personaId, ausencia.personaNombre, ausencia.tipo, ausencia.motivo ?? '']));
+    }
+  }
+  return JSON.stringify(filas.sort());
+}
+
+/** Construye el mapa operativo a partir de documentos aprobados. */
+export function mapaAusenciasUSDesdeSolicitudes(
+  aprobadas: SolicitudAusenciaUS[], inicio: string, fin: string,
+): MapaAusenciasUS {
+  const mapa: MapaAusenciasUS = {};
+  for (const sol of aprobadas) {
+    for (const f of sol.fechasAfectadas) {
+      if (f < inicio || f > fin) continue;
+      (mapa[f] ||= []).push({
+        personaId: sol.personaId, personaNombre: sol.personaNombre,
+        tipo: sol.tipoAusencia === 'VACACIONES' ? 'V' : sol.tipoAusencia === 'PERMISO' ? 'P' : 'AP',
+        motivo: sol.motivo, solicitudId: sol.id,
+      });
+    }
+  }
+  return mapa;
+}

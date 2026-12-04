@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { MAINTENANCE_MODE } from '../constants/maintenance';
 import { useDataAccessDiagnostics } from '../services/dataAccessDiagnostics';
+import { maskPersonalLabel } from '../utils/personalDisplayPrivacy';
 import {
   Persona,
   Cuenta,
@@ -58,7 +59,7 @@ import {
 import { AdminTab } from '../components/common/Sidebar';
 import {
   getRolUG,
-  formatUsuarioUG,
+  formatUsuarioUG as formatUsuarioUGOriginal,
   NOMBRE_GRUPO_UG,
 } from '../utils/ugNomenclatura';
 import { getCuadranteDisplayAlias } from '../utils/cuadranteDisplayHelper';
@@ -77,21 +78,20 @@ interface AdminDashboardPageProps {
   onClearPendingSolicitud?: () => void;
 }
 
-/**
- * Etiqueta visible para el administrador: EXACTAMENTE el alias aprobado de cada persona
- * (jamás se sustituye por el nombre real); sin alias, el dato disponible; sin ficha, la etiqueta almacenada.
- */
-const nombreVisibleAdminDash = (
-  personas: Persona[] | undefined,
-  personaId: string | undefined,
-  storedFallback: string | null | undefined,
-  esUS: boolean
+/** La etiqueta se oculta también para el administrador; los IDs no cambian. */
+export const nombreVisibleAdminDash = (
+  personas: Persona[] | undefined, personaId: string | undefined,
+  storedFallback: string | null | undefined, esUS: boolean,
 ): string => {
   const p = personaId ? (personas || []).find((x) => x.id === personaId) : undefined;
-  if (p) {
-    return getCuadranteDisplayAlias(p, esUS ? 'US' : 'GUARDIA', { isAdmin: true });
-  }
-  return (storedFallback && storedFallback.trim()) || 'Persona';
+  const nombre = p ? getCuadranteDisplayAlias(p, esUS ? 'US' : 'GUARDIA', { isAdmin: true }) : storedFallback;
+  return maskPersonalLabel(nombre) || 'Persona';
+};
+
+const formatUsuarioUG = (...args: Parameters<typeof formatUsuarioUGOriginal>): string => {
+  const text = formatUsuarioUGOriginal(...args);
+  const split = text.lastIndexOf(' — ');
+  return split < 0 ? maskPersonalLabel(text) : `${maskPersonalLabel(text.slice(0, split))}${text.slice(split)}`;
 };
 
 export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
@@ -589,7 +589,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                         PERMISO U.S.
                       </span>
                       <h4 className="text-xs font-bold text-slate-900 dark:text-white">
-                        {tipoLabel} — {aus.personaNombre}
+                        {tipoLabel} — {maskPersonalLabel(aus.personaNombre)}
                       </h4>
                       <span className="text-[11px] font-black px-2.5 py-0.5 rounded-full bg-amber-200 text-amber-900 dark:bg-amber-900/80 dark:text-amber-200">
                         ★ SOLICITUD DE USUARIO — PENDIENTE RESOLUCIÓN ADMINISTRATIVA
@@ -610,11 +610,11 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                         Usuario Solicitante (U.S.)
                       </p>
                       <p className="text-slate-900 dark:text-white font-bold text-sm">
-                        {aus.personaNombre}
+                        {maskPersonalLabel(aus.personaNombre)}
                       </p>
                       {aus.motivo && (
                         <p className="text-xs text-slate-600 dark:text-slate-400 italic">
-                          "{aus.motivo}"
+                          Motivo libre oculto por privacidad.
                         </p>
                       )}
                     </div>
@@ -734,7 +734,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
 
                   {sol.motivo && (
                     <p className="text-[11px] text-slate-600 dark:text-slate-300 bg-white/40 dark:bg-slate-900/40 px-3 py-1.5 rounded-lg italic">
-                      Motivo alegado: "{sol.motivo}"
+                      Motivo libre oculto por privacidad.
                     </p>
                   )}
 
@@ -1005,11 +1005,11 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                       <span
                         className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold ${accionInfo.badgeColor}`}
                       >
-                        {accionInfo.label}
+                        {accionInfo.label === log.accion ? 'Otra acción' : accionInfo.label}
                       </span>
-                      <span className="text-slate-400">• por {log.adminNombre}</span>
+                      <span className="text-slate-400">• por {maskPersonalLabel(log.adminNombre)}</span>
                     </div>
-                    <p className="text-slate-600 dark:text-slate-300">{log.detalles}</p>
+                    <p className="text-slate-600 dark:text-slate-300">Detalle libre oculto por privacidad.</p>
                   </div>
                   <span className="text-[10px] text-slate-400 font-mono whitespace-nowrap">
                     {formatFecha(log.timestamp)}

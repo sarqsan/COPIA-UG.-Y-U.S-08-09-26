@@ -13,6 +13,7 @@ import {
 } from 'firebase/firestore';
 import { db, FIREBASE_RUNTIME_ENV } from '../firebase/config';
 import { aplicarEdicionUSConfirmada } from '../utils/edicionServicioUS';
+import { firmaMapaAusenciasUS, mapaAusenciasUSDesdeSolicitudes, validarAusenciasUSParaGeneracion, type MapaAusenciasUS } from '../utils/ausenciasUSGeneracion';
 import { MAINTENANCE_MODE } from '../constants/maintenance';
 import {
   CuadranteMaestro,
@@ -835,12 +836,33 @@ export const confirmarCuadrante = async (
     if (!idsValidos(servicios.map((s: any) => s?.id)) || !idsValidos(compensaciones.map((c: any) => c?.registroId))) {
       return { success: false, message: 'Hay identificadores de servicios o compensaciones inválidos o duplicados. No se ha publicado.' };
     }
+    let ausenciasVerificadas: MapaAusenciasUS = {};
+    let ausenciaIds: string[] = [];
+    if (tipoServicioFinal === 'US') {
+      if (typeof simulacion.firmaAusenciasOrigen !== 'string') {
+        return { success: false, message: 'La simulación no incluye la fuente de ausencias verificada. Vuelve a generarla.' };
+      }
+      try {
+        const { getMapaAusenciasAprobadasUS } = await import('./ausenciasUSService');
+        ausenciasVerificadas = await getMapaAusenciasAprobadasUS(cuadranteConfirmado.fechaInicio, cuadranteConfirmado.fechaFin);
+        if (firmaMapaAusenciasUS(ausenciasVerificadas) !== simulacion.firmaAusenciasOrigen) {
+          return { success: false, message: 'Las ausencias U.S. han cambiado desde la simulación. Vuelve a generar el cuadrante.' };
+        }
+        ausenciaIds = Array.from(new Set(Object.values(ausenciasVerificadas).flat().map(a => a.solicitudId).filter((id): id is string => !!id)));
+        if (!idsValidos(ausenciaIds) || servicios.length + compensaciones.length + ausenciaIds.length > 400) {
+          return { success: false, message: 'Demasiadas ausencias para verificar la publicación de forma segura.' };
+        }
+      } catch {
+        return { success: false, message: 'No se han podido verificar las ausencias U.S. antes de publicar. No se ha publicado.' };
+      }
+    }
     try {
       const ref = doc(db, CUADRANTES_COLLECTION, cuadranteId);
       await runTransaction(db, async (transaction) => {
         const servicioRefs = servicios.map((srv: any) => doc(db, CUADRANTES_COLLECTION, cuadranteId, 'servicios', srv.id));
         const compensacionRefs = compensaciones.map((c: any) => doc(db, 'imaginarias_activadas_us', c.registroId));
-        const [existing, ...others] = await Promise.all([ref, ...servicioRefs, ...compensacionRefs].map(r => transaction.get(r)));
+        const ausenciaRefs = ausenciaIds.map(id => doc(db, 'ausencias_us', id));
+        const [existing, ...others] = await Promise.all([ref, ...servicioRefs, ...compensacionRefs, ...ausenciaRefs].map(r => transaction.get(r)));
         if (existing.exists() || others.slice(0, servicios.length).some(s => s.exists())) {
           throw Object.assign(new Error('Ya existe un cuadrante o servicio con este identificador.'), { code: 'cuadrante-existente' });
         }
@@ -851,6 +873,21 @@ export const confirmarCuadrante = async (
             throw Object.assign(new Error('Una compensación ha cambiado o ya no está pendiente. Vuelve a generar la simulación.'), { code: 'compensacion-cambiada' });
           }
         }
+        if (tipoServicioFinal === 'US') {
+          const snaps = others.slice(servicios.length + compensaciones.length);
+          if (snaps.some(s => !s.exists())) {
+            throw Object.assign(new Error('Las ausencias U.S. han cambiado durante la publicación. Vuelve a generar el cuadrante.'), { code: 'ausencia-cambiada' });
+          }
+          try {
+            const documentos = snaps.map(s => ({ ...s.data(), id: s.id } as any));
+            const aprobadas = validarAusenciasUSParaGeneracion(documentos, [], cuadranteConfirmado.fechaInicio, cuadranteConfirmado.fechaFin);
+            if (firmaMapaAusenciasUS(mapaAusenciasUSDesdeSolicitudes(aprobadas, cuadranteConfirmado.fechaInicio, cuadranteConfirmado.fechaFin)) !== firmaMapaAusenciasUS(ausenciasVerificadas)) {
+              throw new Error('Ausencias distintas');
+            }
+          } catch {
+            throw Object.assign(new Error('Las ausencias U.S. han cambiado durante la publicación. Vuelve a generar el cuadrante.'), { code: 'ausencia-cambiada' });
+          }
+        }
         transaction.set(ref, sanitizeForFirestore(cuadranteConfirmado));
         servicios.forEach((srv: any, i: number) => transaction.set(servicioRefs[i], sanitizeForFirestore(srv)));
         compensaciones.forEach((c: any, i: number) => transaction.update(compensacionRefs[i], {
@@ -859,7 +896,7 @@ export const confirmarCuadrante = async (
         }));
       });
     } catch (err: any) {
-      if (err?.code === 'compensacion-cambiada') return { success: false, message: err.message };
+      if (err?.code === 'compensacion-cambiada' || err?.code === 'ausencia-cambiada') return { success: false, message: err.message };
       if (err?.code === 'cuadrante-existente') {
         return { success: false, message: 'Ya existe un cuadrante con este identificador. No se ha sobrescrito.' };
       }

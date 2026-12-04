@@ -944,6 +944,20 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     const confirm = page.getByRole('button', { name: 'Confirmar y Activar Cuadrante' });
     await expect(confirm).toBeEnabled({ timeout: 30000 });
     const [personas, cuentas, cuadrantes] = await Promise.all(['personas', 'cuentas', 'cuadrantes'].map(snapshot));
+    // Otra sesión rechaza la ausencia después de simular. No se debe publicar
+    // un cuadrante que usó la aprobación anterior.
+    const absenceUrl = `${EMULATOR_REST}/ausencias_us/${absenceId}`;
+    expect((await request.patch(`${absenceUrl}?updateMask.fieldPaths=estado`, {
+      headers, data: { fields: { estado: str('RECHAZADA') } },
+    })).status()).toBe(200);
+    await confirm.click();
+    await expect(page.getByText(/Las ausencias U.S. han cambiado desde la simulación/)).toBeVisible({ timeout: 30000 });
+    expect(await snapshot('cuadrantes')).toEqual(cuadrantes);
+    expect(await snapshot('personas')).toEqual(personas);
+    expect(await snapshot('cuentas')).toEqual(cuentas);
+    expect((await request.patch(`${absenceUrl}?updateMask.fieldPaths=estado`, {
+      headers, data: { fields: { estado: str('APROBADA') } },
+    })).status()).toBe(200);
     // La compensación fue consumida por otra sesión tras la simulación: la
     // publicación completa debe fallar sin crear cuadrante ni servicios.
     expect((await request.patch(`${compensationUrl}?updateMask.fieldPaths=compensada`, {

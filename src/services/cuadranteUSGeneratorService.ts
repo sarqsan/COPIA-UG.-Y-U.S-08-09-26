@@ -1,3 +1,4 @@
+import { firmaMapaAusenciasUS } from '../utils/ausenciasUSGeneracion';
 import {
   Persona,
   CuadranteMaestro,
@@ -1039,6 +1040,7 @@ export const generarSimulacionCuadranteUS = (params: {
     metricasUS,
     validacion,
     compensacionesImaginariaAplicadas: compensacionesAplicadas,
+    firmaAusenciasOrigen: mapaAusenciasPrecalculadas === undefined ? undefined : firmaMapaAusenciasUS(mapaAusenciasPrecalculadas),
     planNavidad,
   };
 };

@@ -23,3 +23,20 @@ assert.ok(personaForm.includes('Reemplazar el nombre guardado'));
 assert.ok(cuentaForm.includes('Reemplazar el nombre guardado'));
 assert.equal(JSON.stringify({ persona, cuenta }), before, 'Renderizar no modifica los datos originales');
 console.log('[PASS] Tablas y formularios ADMIN sintéticos ocultan nombres y no modifican identidades.');
+
+import { AdminDashboardPage, nombreVisibleAdminDash } from '../src/pages/AdminDashboardPage';
+import { PersonaDetailPage } from '../src/pages/PersonaDetailPage';
+const audit = { id: 'sintetico-log', personaId: persona.id, personaNombre: persona.nombre, adminNombre: 'ADMIN SINTETICO COMPLETO', detalles: `Detalle ${persona.nombre}`, accion: 'MODIFICAR_PERSONA', timestamp: '2026-01-01T00:00:00Z' } as any;
+const extendPersona = { ...persona, notas: `Nota ${persona.nombre}` };
+const noop = () => {};
+const noopAsync = async () => {};
+const detail = renderToStaticMarkup(React.createElement(PersonaDetailPage, { persona: extendPersona, cuentas: [cuenta], auditLogs: [audit], onBack: noop, onUpdatePersona: noopAsync, onTogglePersonaActive: noopAsync, onToggleCuentaActive: noopAsync, onCreateCuentaForPersona: noopAsync }));
+const stats = { totalPersonal: 1, personalActivo: 1, personalInactivo: 0, rol1Activos: 1, rol2Activos: 0, cuentasActivas: 1, cuentasPendientes: 0, cuentasDesactivadas: 0, totalCuentas: 1 };
+const dashboard = renderToStaticMarkup(React.createElement(AdminDashboardPage, { personas: [extendPersona], cuentas: [cuenta], stats, recentLogs: [audit], onSelectTab: noop, onOpenNewPersonaModal: noop, adminInfo: { uid: 'synthetic', nombre: 'ADMIN SINTETICO COMPLETO' } }));
+for (const [label, html] of Object.entries({ detail, dashboard })) {
+  for (const nombre of [persona.nombre, persona.alias, audit.adminNombre]) assert.ok(!html.includes(nombre), `${label} revela ${nombre}`);
+}
+assert.notEqual(nombreVisibleAdminDash([persona], persona.id, '', false), persona.alias);
+assert.notEqual(nombreVisibleAdminDash([], 'ausente', persona.nombre, true), persona.nombre);
+assert.equal(extendPersona.notas, `Nota ${persona.nombre}`);
+console.log('[PASS] Panel y ficha ADMIN muestran nombres parciales y ocultan detalles libres.');

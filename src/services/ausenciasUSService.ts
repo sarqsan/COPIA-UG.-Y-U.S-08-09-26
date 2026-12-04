@@ -1,5 +1,5 @@
 import { maskPersonalLabel } from '../utils/personalDisplayPrivacy';
-import { validarAusenciasUSParaGeneracion } from '../utils/ausenciasUSGeneracion';
+import { validarAusenciasUSParaGeneracion, mapaAusenciasUSDesdeSolicitudes } from '../utils/ausenciasUSGeneracion';
 import { getMaintenanceUSBulkResetBlock, MAINTENANCE_MODE } from '../constants/maintenance';
 import { SolicitudAusenciaUS, AusenciaDiaUS, TipoAusenciaUS } from '../types/usTypes';
 import { Persona } from '../types';
@@ -1462,27 +1462,5 @@ export const getMapaAusenciasAprobadasUS = async (fechaInicio: string, fechaFin:
     aprobadas = todas.filter((s) => s.estado === 'APROBADA');
   }
 
-  const mapa: Record<string, AusenciaDiaUS[]> = {};
-
-  aprobadas.forEach((sol) => {
-    sol.fechasAfectadas.forEach((f) => {
-      if (f >= fechaInicio && f <= fechaFin) {
-        if (!mapa[f]) mapa[f] = [];
-        
-        // Convertir tipo
-        const tipoCode: 'V' | 'P' | 'AP' =
-          sol.tipoAusencia === 'VACACIONES' ? 'V' : sol.tipoAusencia === 'PERMISO' ? 'P' : 'AP';
-
-        mapa[f].push({
-          personaId: sol.personaId,
-          personaNombre: sol.personaNombre,
-          tipo: tipoCode,
-          motivo: sol.motivo,
-          solicitudId: sol.id,
-        });
-      }
-    });
-  });
-
-  return mapa;
+  return mapaAusenciasUSDesdeSolicitudes(aprobadas, fechaInicio, fechaFin);
 };

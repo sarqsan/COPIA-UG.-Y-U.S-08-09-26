@@ -17,6 +17,7 @@ import { SolicitarAusenciaUSModal } from '../components/ausencias/SolicitarAusen
 import { DetalleDiasConsumidosModal } from '../components/ausencias/DetalleDiasConsumidosModal';
 import { getRolUG, NOMBRE_GRUPO_UG } from '../utils/ugNomenclatura';
 import { getCuadranteDisplayAlias } from '../utils/cuadranteDisplayHelper';
+import { maskPersonalLabel } from '../utils/personalDisplayPrivacy';
 import {
   ArrowLeft,
   Edit2,
@@ -333,7 +334,7 @@ export const PersonaDetailPage: React.FC<PersonaDetailPageProps> = ({
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-xl font-extrabold text-slate-900 dark:text-white sm:text-2xl">
-                  {getCuadranteDisplayAlias(persona, isUS ? 'US' : 'GUARDIA', { isAdmin: true })}
+                  {maskPersonalLabel(getCuadranteDisplayAlias(persona, isUS ? 'US' : 'GUARDIA', { isAdmin: true }))}
                 </h1>
                 <Badge tipo="empleo" valor={persona.empleo} />
                 <Badge tipo="grupo" valor={persona.grupo} />
@@ -587,7 +588,7 @@ export const PersonaDetailPage: React.FC<PersonaDetailPageProps> = ({
           {persona.notas && (
             <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-3 text-xs dark:border-slate-800 dark:bg-slate-800/40">
               <span className="text-[11px] font-bold text-slate-500 uppercase">Observaciones:</span>
-              <p className="mt-1 text-slate-700 dark:text-slate-300">{persona.notas}</p>
+              <p className="mt-1 text-slate-700 dark:text-slate-300">Observaciones libres ocultas por privacidad.</p>
             </div>
           )}
         </div>
@@ -608,7 +609,7 @@ export const PersonaDetailPage: React.FC<PersonaDetailPageProps> = ({
                 <div className="flex justify-between items-center">
                   <span className="text-slate-500">Correo / Identificador:</span>
                   <span className="font-mono font-bold text-slate-900 dark:text-white">
-                    {cuentaVinculada.email}
+                    {maskPersonalLabel(cuentaVinculada.email)}
                   </span>
                 </div>
                 <div className="flex justify-between items-center">
@@ -676,7 +677,7 @@ export const PersonaDetailPage: React.FC<PersonaDetailPageProps> = ({
               Historial de Acciones y Auditoría de la Persona
             </h3>
             <p className="text-[11px] text-slate-500 mt-0.5">
-              Eventos auditados registrados para {getCuadranteDisplayAlias(persona, isUS ? 'US' : 'GUARDIA', { isAdmin: true })} con indicación del administrador responsable.
+              Eventos auditados registrados para {maskPersonalLabel(getCuadranteDisplayAlias(persona, isUS ? 'US' : 'GUARDIA', { isAdmin: true }))} con indicación del administrador responsable.
             </p>
           </div>
           <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
@@ -700,13 +701,13 @@ export const PersonaDetailPage: React.FC<PersonaDetailPageProps> = ({
                   <div className="space-y-1">
                     <div className="flex items-center gap-2">
                       <span className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-bold ${accionInfo.badgeColor}`}>
-                        {accionInfo.label}
+                        {accionInfo.label === log.accion ? 'Otra acción' : accionInfo.label}
                       </span>
                       <span className="font-bold text-slate-900 dark:text-white">
-                        Por: {log.adminNombre}
+                        Por: {maskPersonalLabel(log.adminNombre)}
                       </span>
                     </div>
-                    <p className="text-slate-600 dark:text-slate-300">{log.detalles}</p>
+                    <p className="text-slate-600 dark:text-slate-300">Detalle libre oculto por privacidad.</p>
                   </div>
                   <span className="font-mono text-[11px] text-slate-400 shrink-0">
                     {formatFecha(log.timestamp)}
