@@ -19,6 +19,7 @@ if (!artifactDir || !fs.existsSync(path.join(artifactDir, 'manifest.json'))) {
 const manifest: any = JSON.parse(fs.readFileSync(path.join(artifactDir, 'manifest.json'), 'utf8'));
 const TOKENS: Record<string, any> = manifest.tokens;
 const PROJECT_ID = manifest.projectId;
+const MAINTENANCE_E2E = process.env.E2E_MAINTENANCE === 'true';
 const EMULATOR_REST = `http://127.0.0.1:8080/v1/projects/${PROJECT_ID}/databases/${manifest.database}/documents`;
 
 const FAKE_MOCK_NAMES = ['Administrador 1', 'Administrador 2', 'admin1', 'admin2'];
@@ -195,6 +196,9 @@ async function stubIdentityProvider(page) {
 async function login(page, username, password) {
   await stubIdentityProvider(page);
   await page.goto('/');
+  if (MAINTENANCE_E2E) {
+    await page.getByRole('button', { name: /Acceso reservado a administración/i }).click();
+  }
   await page.getByPlaceholder('Introduce tu usuario').fill(username);
   await page.getByPlaceholder('Introduce tu contraseña').fill(password);
   await page.getByRole('button', { name: /Iniciar Sesión/i }).click();
@@ -207,6 +211,7 @@ async function expectMockNamesAbsent(page) {
 }
 
 test.describe('E2E sintético (emulador) — incidencia acceso U.G./U.S.', () => {
+  test.skip(MAINTENANCE_E2E, 'Esta suite comprueba el modo normal.');
   test('ADMIN inicia sesión, ve cuentas sintéticas de U.G. y U.S. (aisladas por pestaña) y nunca ficticias', async ({ page }) => {
     await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
 
@@ -436,5 +441,62 @@ test.describe('E2E sintético (emulador) — incidencia acceso U.G./U.S.', () =>
     // Sin rastro de contraseñas ni hashes en la respuesta al cliente
     expect(okBody.cuenta?.passwordHash).toBeUndefined();
     expect(okBody.cuenta?.password).toBeUndefined();
+  });
+});
+
+
+test.describe('E2E sintético — mantenimiento modalidad 2', () => {
+  test.skip(!MAINTENANCE_E2E, 'Esta suite requiere el build y las reglas de mantenimiento.');
+
+  test('visitante ve el cartel antes de acceder', async ({ page, request }) => {
+    const status = await request.get('/api/maintenance/status');
+    expect((await status.json()).enabled).toBe(true);
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: 'Aplicación en mantenimiento' })).toBeVisible();
+    await expect(page.getByPlaceholder('Introduce tu usuario')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Acceso reservado a administración/i })).toBeVisible();
+  });
+
+  test('usuario autenticado ve el cartel y no el portal, incluso tras recargar', async ({ page }) => {
+    await login(page, 'e2euguno', TOKENS['e2euguno'].password);
+    await expect(page.getByRole('heading', { name: 'Aplicación en mantenimiento' })).toBeVisible({ timeout: 30000 });
+    await expect(page.getByRole('button', { name: 'Cerrar sesión' })).toBeVisible();
+    await expect(page.getByText('Panel Principal')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Salir/i })).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByRole('heading', { name: 'Aplicación en mantenimiento' })).toBeVisible({ timeout: 30000 });
+    await expect(page.getByRole('button', { name: 'Cerrar sesión' })).toBeVisible();
+  });
+
+  test('ADMIN accede y consulta datos sintéticos con aviso de solo lectura', async ({ page }) => {
+    await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
+    await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
+    await expect(page.getByText('Modo mantenimiento activo')).toBeVisible();
+    await page.getByRole('button', { name: /Cuentas de Acceso/i }).click();
+    await page.locator('#btn-switch-guardia').click();
+    await expect(page.getByText('ZZ E2E Guardia Uno').first()).toBeVisible();
+    await expect(page.getByText(/Lectura obligatoria del Aviso de Privacidad/i)).toHaveCount(0);
+  });
+
+  test('reglas rechazan escrituras operativas incluso con sesión ADMIN o usuario antigua', async ({ request }) => {
+    const docUrl = `${EMULATOR_REST}/personas/e2e-p-gu1`;
+    const admin = TOKENS['e2eadmin'].idToken;
+    const user = TOKENS['e2euguno'].idToken;
+    const headers = (token) => ({ Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' });
+    const before = await request.get(docUrl, { headers: headers(admin) });
+    expect(before.status()).toBe(200);
+    const data = await before.json();
+    expect(data.fields.nombre.stringValue).toBe('ZZ E2E Guardia Uno');
+    for (const token of [admin, user]) {
+      const mutation = await request.patch(`${docUrl}?updateMask.fieldPaths=nombre`, {
+        headers: headers(token), data: { fields: { nombre: { stringValue: 'NO PERMITIDO' } } },
+      });
+      expect(mutation.status()).toBe(403);
+    }
+    const after = await request.get(docUrl, { headers: headers(admin) });
+    expect((await after.json()).fields.nombre.stringValue).toBe('ZZ E2E Guardia Uno');
+    const apiWrite = await request.post('/api/admin/indices/sincronizar', { headers: headers(admin), data: {} });
+    expect(apiWrite.status()).toBe(503);
+    expect((await apiWrite.json()).code).toBe('MAINTENANCE_READ_ONLY');
   });
 });

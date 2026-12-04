@@ -49,6 +49,7 @@
     "test:restauracion-credenciales": "tsx tests/restauracionCredencialesIniciales.test.ts",
     "test:restauracion-inapp": "tsx tests/restauracionInApp.test.ts",
     "test:suspension-acceso": "tsx tests/suspensionAccesoRestablecimientoIndividual.test.ts",
+    "test:e2e:maintenance": "firebase emulators:exec --config firebase.e2e.maintenance.json --project startup-sanctuary-sln7n --only firestore \"node tests/e2e/run-e2e.mjs\"",
     "test:e2e": "firebase emulators:exec --config firebase.e2e.json --project startup-sanctuary-sln7n --only firestore \"node tests/e2e/run-e2e.mjs\"",
     "test:visor-consumo": "tsx tests/visorConsumoYEstadosCarga.test.ts",
     "test:permutas-cobertura-parcial": "tsx tests/permutasCoberturaParcialUG.test.ts",

@@ -133,6 +133,21 @@ jobs:
           SUMMARY=$(grep -E 'passed|✓' /tmp/e2e-test.log | tail -n 12 | tr '\n' ' | ')
           echo "::notice title=E2E Summary::$SUMMARY"
 
+      - name: Compilación de mantenimiento para emulador
+        run: npm run build
+        env:
+          VITE_MAINTENANCE_MODE: 'true'
+          VITE_USE_FIREBASE_EMULATORS: 'true'
+          VITE_FIRESTORE_EMULATOR_HOST: '127.0.0.1:8080'
+          VITE_FIRESTORE_EMULATOR_PORT: '8080'
+          VITE_AUTH_EMULATOR_HOST: '127.0.0.1:9099'
+
+      - name: E2E de mantenimiento (reglas y datos sintéticos)
+        run: npm run test:e2e:maintenance
+        env:
+          E2E_MAINTENANCE: 'true'
+          MAINTENANCE_MODE: 'true'
+
       - name: Subir evidencias Playwright (solo en fallo)
         if: failure()
         uses: actions/upload-artifact@v4
