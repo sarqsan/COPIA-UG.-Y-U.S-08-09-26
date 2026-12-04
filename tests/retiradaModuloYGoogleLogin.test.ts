@@ -483,6 +483,6 @@ async function run() {
 }
 
 run().catch((err) => {
-  console.error('Error fatal en retiradaMatriculasYGoogleLogin.test.ts:', err);
+  console.error('Error fatal en retiradaModuloYGoogleLogin.test.ts:', err);
   process.exit(1);
 });
