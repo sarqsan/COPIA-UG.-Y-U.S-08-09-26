@@ -830,6 +830,7 @@ export const confirmarCuadrante = async (
     if (!Array.isArray(servicios) || !Array.isArray(compensaciones) || servicios.length + compensaciones.length > 400) {
       return { success: false, message: 'El cuadrante supera el límite seguro de publicación atómica. No se ha publicado.' };
     }
+    if (servicios.length === 0) return { success: false, message: 'El cuadrante no contiene servicios. No se ha publicado.' };
     const idsValidos = (ids: any[]) => ids.every(id => typeof id === 'string' && id.length > 0 && !id.includes('/')) && new Set(ids).size === ids.length;
     if (!idsValidos(servicios.map((s: any) => s?.id)) || !idsValidos(compensaciones.map((c: any) => c?.registroId))) {
       return { success: false, message: 'Hay identificadores de servicios o compensaciones inválidos o duplicados. No se ha publicado.' };

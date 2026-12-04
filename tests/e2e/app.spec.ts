@@ -782,6 +782,23 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     const after = (await (await request.get(serviceUrl, { headers })).json()).fields;
     expect(after.diurno.mapValue.fields.titulares.arrayValue.values[0].mapValue.fields.personaIdReal.stringValue).toBe('e2e-p-us2');
     expect(after.observaciones.stringValue).toBe('ZZ E2E dato histórico conservado');
+
+    // Otra pestaña modifica el puesto mientras el formulario está abierto.
+    await page.getByTitle('Editar asignación manual de este día').click();
+    await expect(modal).toBeVisible();
+    await modal.locator('select').first().selectOption('e2e-p-us1');
+    await modal.getByPlaceholder(/Cobertura por necesidad del servicio/).fill('Segundo ajuste sintético');
+    after.diurno.mapValue.fields.titulares.arrayValue.values[0].mapValue.fields.personaIdReal = str('e2e-p-us1');
+    after.observaciones = str('ZZ E2E modificación concurrente');
+    expect((await request.patch(serviceUrl, { headers, data: { fields: after } })).status()).toBe(200);
+    const dialogPromise = page.waitForEvent('dialog');
+    await modal.getByRole('button', { name: 'Guardar Ajuste' }).click();
+    const dialog = await dialogPromise;
+    expect(dialog.message()).toMatch(/ha cambiado.*Recarga/i);
+    await dialog.accept();
+    await expect(modal).toBeVisible();
+    const conflictAfter = (await (await request.get(serviceUrl, { headers })).json()).fields;
+    expect(conflictAfter).toEqual(after);
   });
 
   test('Excel U.G. publica tras revisión sin modificar personas ni cuentas durante mantenimiento', async ({ page, request }) => {
