@@ -689,6 +689,9 @@ export const obtenerPersonalEnServicioOImaginaria = async (
 
   try {
     const cuadrantesGuardia = await getCuadrantes({ tipoServicio: 'GUARDIA' });
+    if (MAINTENANCE_MODE && getCuadrantesLoadState().status !== 'success') {
+      throw new Error('No se pueden verificar los cuadrantes para comprobar las incompatibilidades.');
+    }
     if (cuadrantesGuardia.length > 0) {
       // Ordenar por prioridad: cuadranteId explícito -> CONFIRMADO -> más reciente (modificación / creación)
       const ordenados = [...cuadrantesGuardia].sort((a, b) => {
@@ -718,6 +721,9 @@ export const obtenerPersonalEnServicioOImaginaria = async (
       const serviciosPorCuadrante = new Map<string, ServicioDia[]>();
       for (const cid of candidatosIds) {
         const srvs = await getServiciosByCuadranteId(cid);
+        if (MAINTENANCE_MODE && getServiciosLoadState(cid).status !== 'success') {
+          throw new Error('No se pueden verificar los servicios para comprobar las incompatibilidades.');
+        }
         if (Array.isArray(srvs) && srvs.length > 0) {
           serviciosPorCuadrante.set(cid, srvs);
         }
@@ -744,11 +750,13 @@ export const obtenerPersonalEnServicioOImaginaria = async (
       }
     }
   } catch (err) {
+    if (MAINTENANCE_MODE) throw err;
     console.warn('Búsqueda de servicios/imaginarias en Firestore diferida:', err);
   }
 
-  // Fallback para tests unitarios o caché local sin metadatos de cuadrante
-  if (!resolvedFromCuadrantes) {
+  // No usar memoria no confirmada al preparar operaciones administrativas.
+  // Fallback para tests unitarios o caché local sin metadatos de cuadrante.
+  if (!resolvedFromCuadrantes && !MAINTENANCE_MODE) {
     if (options?.cuadranteId && memoryServiciosCache.has(options.cuadranteId)) {
       const list = memoryServiciosCache.get(options.cuadranteId) || [];
       procesarServicios(

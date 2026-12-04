@@ -551,6 +551,29 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     await context.setOffline(false);
   });
 
+  test('ADMIN programa una patrulla desde la interfaz y queda guardada en servidor', async ({ page, request }) => {
+    await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
+    await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
+    await page.getByRole('button', { name: /Patrullas U.G./i }).click();
+    await expect(page.getByText('ZZ E2E Patrulla actual').first()).toBeVisible({ timeout: 30000 });
+    await page.getByRole('button', { name: 'Programar Patrulla', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Programar Patrulla U.G.' })).toBeVisible();
+    await page.getByPlaceholder('Ej: Zona asignada o motivo específico').fill('ZZ E2E creada desde interfaz');
+    const confirm = page.getByRole('button', { name: 'Confirmar Patrulla' });
+    await expect(confirm).toBeEnabled({ timeout: 30000 });
+    await confirm.click();
+    await expect(page.getByRole('heading', { name: 'Programar Patrulla U.G.' })).toHaveCount(0, { timeout: 30000 });
+    const query = await request.post(`${EMULATOR_REST}:runQuery`, {
+      headers: { Authorization: `Bearer ${TOKENS['e2eadmin'].idToken}`, 'Content-Type': 'application/json' },
+      data: { structuredQuery: { from: [{ collectionId: 'patrullas' }], where: {
+        fieldFilter: { field: { fieldPath: 'observaciones' }, op: 'EQUAL', value: { stringValue: 'ZZ E2E creada desde interfaz' } },
+      } } },
+    });
+    expect(query.status()).toBe(200);
+    const result = await query.json();
+    expect(result.filter((row) => row.document?.fields?.observaciones?.stringValue === 'ZZ E2E creada desde interfaz')).toHaveLength(1);
+  });
+
   test('ADMIN modifica cuadrantes y patrullas; usuario y anónimo no acceden', async ({ request }) => {
     const admin = TOKENS['e2eadmin'].idToken;
     const user = TOKENS['e2euguno'].idToken;
