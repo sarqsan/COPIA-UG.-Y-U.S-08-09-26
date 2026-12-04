@@ -211,7 +211,7 @@ export const PatrullaDetalleModal: React.FC<PatrullaDetalleModalProps> = ({
               </p>
               {patrulla.motivoSustitucion && (
                 <p className="text-amber-800/90 dark:text-amber-300/90 italic">
-                  Motivo: "{patrulla.motivoSustitucion}"
+                  Motivo libre oculto por privacidad.
                 </p>
               )}
               {patrulla.modificadoPorNombre && (

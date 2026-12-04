@@ -109,7 +109,7 @@ export const PatrullasStatsPanel: React.FC<PatrullasStatsPanelProps> = ({
   const personasFiltradas = stats.porPersona.filter((p) => {
     if (!busqueda.trim()) return true;
     const q = busqueda.toLowerCase();
-    return p.personaNombre.toLowerCase().includes(q) || p.empleo.toLowerCase().includes(q);
+    return maskPersonalLabel(p.personaNombre).toLowerCase().includes(q) || p.empleo.toLowerCase().includes(q);
   });
 
   return (
@@ -459,7 +459,7 @@ export const PatrullasStatsPanel: React.FC<PatrullasStatsPanelProps> = ({
                     if (busqueda.trim()) {
                       const b = busqueda.toLowerCase();
                       const matchNum = p.numeroSecuencial.toString().includes(b);
-                      const matchPersona = p.personaNombre.toLowerCase().includes(b);
+                      const matchPersona = maskPersonalLabel(p.personaNombre).toLowerCase().includes(b);
                       const matchFecha = p.fecha.includes(b);
                       if (!matchNum && !matchPersona && !matchFecha) return false;
                     }
@@ -519,7 +519,7 @@ export const PatrullasStatsPanel: React.FC<PatrullasStatsPanelProps> = ({
                             Sustituye a {maskPersonalLabel(patrulla.personaOriginalNombre)}
                           </span>
                         ) : patrulla.observaciones ? (
-                          <span>{patrulla.observaciones}</span>
+                          <span>Observaciones ocultas por privacidad</span>
                         ) : (
                           <span className="text-slate-300 dark:text-slate-600 italic">-</span>
                         )}
