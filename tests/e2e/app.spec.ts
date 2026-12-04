@@ -520,7 +520,7 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     await expect(page.getByText('Modo mantenimiento activo')).toBeVisible();
     await page.getByRole('button', { name: /Cuentas de Acceso/i }).click();
     await page.locator('#btn-switch-guardia').click();
-    await expect(page.getByText('ZZ E2E Guardia Uno').first()).toBeVisible();
+    await expect(page.getByText('ZZ E2E Guardia Uno').locator('visible=true').first()).toBeVisible();
     await page.getByRole('button', { name: /Cuadrante Maestro/i }).click();
     await expect(page.getByRole('heading', { name: 'ZZ E2E Cuadrante actualizado' })).toBeVisible({ timeout: 30000 });
     await expect(page.getByRole('heading', { name: 'ZZ E2E Cuadrante solo en caché' })).toHaveCount(0);
@@ -564,7 +564,7 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     await select.selectOption('e2e-p-sus');
     await page.getByPlaceholder(/Permuta manual autorizada/).fill('Cambio sintético para verificar persistencia');
     await page.getByRole('button', { name: 'Aplicar Modificación' }).click();
-    await expect(page.getByRole('button', { name: 'Aplicar Modificación' })).toHaveCount(0, { timeout: 30000 });
+    await expect(page.getByRole('heading', { name: 'Modificación Manual de Asignación' })).toHaveCount(0, { timeout: 30000 });
     const res = await request.get(`${EMULATOR_REST}/cuadrantes/e2e-maint-cuadrante/servicios/e2e-servicio`, {
       headers: { Authorization: `Bearer ${TOKENS['e2eadmin'].idToken}` },
     });

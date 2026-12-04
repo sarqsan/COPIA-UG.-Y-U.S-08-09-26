@@ -1044,12 +1044,16 @@ export const modificarServicioManual = async (params: {
 
   // 2. Obtener los servicios del cuadrante
   const servicios = await getServiciosByCuadranteId(cuadranteId);
+  if (MAINTENANCE_MODE && getServiciosLoadState(cuadranteId).status !== 'success') {
+    return { success: false, message: 'No se han podido verificar los servicios en el servidor.' };
+  }
   const srvIndex = servicios.findIndex((s) => s.id === servicioId);
   if (srvIndex === -1) {
     return { success: false, message: `No se encontró el servicio con ID "${servicioId}".` };
   }
 
-  const srvActual = { ...servicios[srvIndex] };
+  // No mutar objetos anidados compartidos con la memoria hasta confirmar escritura.
+  const srvActual = structuredClone(servicios[srvIndex]);
   const hoyStr = new Date().toISOString().split('T')[0];
   const esServicioPasado = srvActual.fecha < hoyStr;
 
