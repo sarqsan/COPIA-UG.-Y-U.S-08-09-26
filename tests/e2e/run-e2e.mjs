@@ -172,6 +172,7 @@ if (exitCode === 0) {
     console.log('[e2e] Artefactos conservados en:', artifactDir);
   }
 } else {
+  console.error('[e2e] SERVER-LOG:', serverLog.split('\n').slice(-45).join(' ~ ').slice(-9000));
   console.log('[e2e] FALLÓ Playwright. Artefactos conservados para depurar en:', artifactDir);
 }
 process.exit(exitCode);

@@ -151,6 +151,8 @@ jobs:
           if [ "$EC" -ne 0 ]; then
             DIAG=$(grep -E '✘|failed|Error:|Expected:|Received:|Call log:|waiting for|\[e2e\] (TEXTO|volcado|FALL)|\[browser-console\]' /tmp/e2e-maintenance.log | tail -n 40 | tr '\n' '~' | head -c 7500 | sed 's/%/%25/g')
             echo "::error title=E2E Mantenimiento Failure::$DIAG"
+            SERVER_DIAG=$(grep '\[e2e\] SERVER-LOG:' /tmp/e2e-maintenance.log | tail -1 | head -c 9000 | sed 's/%/%25/g')
+            echo "::error title=E2E Mantenimiento Server::$SERVER_DIAG"
             exit "$EC"
           fi
           SUMMARY=$(grep -E 'passed|✓' /tmp/e2e-maintenance.log | tail -n 12 | tr '\n' ' | ')
