@@ -213,11 +213,16 @@ async function expectMockNamesAbsent(page) {
 
 test.describe('E2E sintético (emulador) — incidencia acceso U.G./U.S.', () => {
   test.skip(MAINTENANCE_E2E, 'Esta suite comprueba el modo normal.');
-  test('ADMIN inicia sesión, ve cuentas sintéticas de U.G. y U.S. (aisladas por pestaña) y nunca ficticias', async ({ page }) => {
+  test('ADMIN inicia sesión, ve cuentas sintéticas de U.G. y U.S. (aisladas por pestaña) y nunca ficticias', async ({ page, request }) => {
     await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
 
     await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
     await expect(page.getByPlaceholder('Introduce tu usuario')).toHaveCount(0);
+    const accountStatus = await request.get('/api/admin/cuentas/estado-auth', {
+      headers: { Authorization: `Bearer ${TOKENS['e2eadmin'].idToken}` },
+    });
+    expect(accountStatus.status()).toBe(200);
+    expect((await accountStatus.json()).success).toBe(true);
 
     await page.getByRole('button', { name: /Cuentas de Acceso/i }).click();
 
@@ -418,7 +423,7 @@ test.describe('E2E sintético (emulador) — incidencia acceso U.G./U.S.', () =>
   });
 
   test('/api/auth/login responde 403 ACCOUNT_SUSPENDED para la cuenta suspendida (contrato de API)', async ({ request }) => {
-    const res = await request.post('http://127.0.0.1:3100/api/auth/login', {
+    const res = await request.post('/api/auth/login', {
       headers: {
         Authorization: `Bearer ${TOKENS['e2esus1'].idToken}`,
         'Content-Type': 'application/json',
@@ -430,7 +435,7 @@ test.describe('E2E sintético (emulador) — incidencia acceso U.G./U.S.', () =>
     expect(body.code).toBe('ACCOUNT_SUSPENDED');
     expect(String(body.error || '')).toContain('suspendido');
 
-    const okRes = await request.post('http://127.0.0.1:3100/api/auth/login', {
+    const okRes = await request.post('/api/auth/login', {
       headers: {
         Authorization: `Bearer ${TOKENS['e2eadmin'].idToken}`,
         'Content-Type': 'application/json',

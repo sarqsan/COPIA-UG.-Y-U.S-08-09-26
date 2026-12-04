@@ -2128,6 +2128,16 @@ export async function createFirebaseAdminServerStore(
 
   const normalize = (v?: string) => (v || '').trim().toLowerCase();
 
+  const normalizeAdminAuthLink = (docId: string, d: Record<string, any>): AuthLinkRecord => ({
+    firebaseUid: typeof d.firebaseUid === 'string' ? d.firebaseUid : docId,
+    cuentaUid: typeof d.cuentaUid === 'string' ? d.cuentaUid : '',
+    personaId: typeof d.personaId === 'string' ? d.personaId : null,
+    authMethod: typeof d.authMethod === 'string' ? d.authMethod as AuthLinkMethod : undefined,
+    technicalEmail: typeof d.technicalEmail === 'string' ? d.technicalEmail : null,
+    vinculadoPorAdminUid: typeof d.vinculadoPorAdminUid === 'string' ? d.vinculadoPorAdminUid : null,
+    fechaVinculacion: typeof d.fechaVinculacion === 'string' ? d.fechaVinculacion : null,
+  });
+
   // Helper compartido para reconstruir y validar OBLIGATORIAMENTE un respaldo inline o fragmentado.
   // Nunca omite la comprobación SHA-256 cuando falta checksumSha256 o chunkSha256.
   const readBackupPayloadWithIntegrity = async (
@@ -2299,6 +2309,25 @@ export async function createFirebaseAdminServerStore(
         if (!snap.exists) return null;
         const data = snap.data() as StoredAccountRecord;
         return { ...data, id: data.id || snap.id, uid: data.uid || snap.id };
+      },
+
+      async getAuthLinkByFirebaseUid(firebaseUid: string) {
+        const snap = await adminDb.collection('auth_links').doc(firebaseUid).get();
+        if (!snap.exists) return null;
+        return normalizeAdminAuthLink(snap.id, snap.data() || {});
+      },
+
+      async listAuthLinksAdmin() {
+        const snap = await adminDb.collection('auth_links').get();
+        return snap.docs.map((d) => normalizeAdminAuthLink(d.id, d.data()));
+      },
+
+      async listAccountsAdmin() {
+        const snap = await adminDb.collection('cuentas').get();
+        return snap.docs.map((d) => {
+          const data = d.data() as StoredAccountRecord;
+          return { ...data, id: data.id || d.id, uid: data.uid || d.id };
+        });
       },
 
       async listAccountsByPersonaId(personaId: string) {

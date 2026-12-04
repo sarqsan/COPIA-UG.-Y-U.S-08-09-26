@@ -196,12 +196,16 @@ async function runSuite(): Promise<void> {
     const linkRef = rawDb.doc('auth_links/firebase-vinculado-sintetico');
     const directData = { uid: 'cuenta-firebase-sintetica', rol: 'ADMIN', activo: true, personaId: 'persona-directa' };
     const linkedData = { rol: 'USUARIO', activo: true, personaId: 'persona-historica', campoHistorico: 'conservar' };
-    const linkData = { firebaseUid: 'firebase-vinculado-sintetico', cuentaUid: 'cuenta-historica-sintetica' };
+    const linkData = { firebaseUid: 'firebase-vinculado-sintetico', cuentaUid: 'cuenta-historica-sintetica', personaId: 'persona-historica' };
     await Promise.all([directRef.set(directData), linkedRef.set(linkedData), linkRef.set(linkData)]);
     assert.equal((await storeA.resolveAuthenticatedAccountByFirebaseUid!('cuenta-firebase-sintetica'))?.uid, 'cuenta-firebase-sintetica');
     const linkedAccount = await storeA.resolveAuthenticatedAccountByFirebaseUid!('firebase-vinculado-sintetico');
     assert.equal(linkedAccount?.uid, 'cuenta-historica-sintetica');
     assert.equal(linkedAccount?.personaId, 'persona-historica');
+    assert.equal((await storeA.getAuthLinkByFirebaseUid!('firebase-vinculado-sintetico'))?.cuentaUid, 'cuenta-historica-sintetica');
+    assert.equal((await storeA.listAuthLinksByCuentaUid!('cuenta-historica-sintetica')).length, 1);
+    assert.equal((await storeA.listAuthLinksByPersonaId!('persona-historica')).length, 1);
+    assert.ok((await storeA.listAccountsAdmin!()).some((c) => c.uid === 'cuenta-historica-sintetica'));
     assert.equal(await storeA.resolveAuthenticatedAccountByFirebaseUid!('firebase-desconocido'), null);
     assert.deepEqual((await directRef.get()).data(), directData);
     assert.deepEqual((await linkedRef.get()).data(), linkedData);
