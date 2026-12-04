@@ -1541,8 +1541,8 @@ async function runSuite() {
     // M-03, M-05 y 3.F: Constatación de Aviso v4 intacto y protección estricta en ausenciasUSService
     // -----------------------------------------------------------------------
     await test('M-03 + M-05 + 3.F: Aviso de Privacidad v4 intacto; reconstruirAusenciasUSDesdeCuadrantes restringe auditLogs y setDoc a ADMIN explícito', () => {
-      assert.equal(PROTECCION_DATOS_AVISO_VERSION, '2026-12-02-v5');
-      assert.equal(PROTECCION_DATOS_TEXTO_ID, 'aviso-proteccion-datos-ug-us-2026-12-02-v5');
+      assert.equal(PROTECCION_DATOS_AVISO_VERSION, '2026-11-27-v4');
+      assert.equal(PROTECCION_DATOS_TEXTO_ID, 'aviso-proteccion-datos-ug-us-2026-11-27-v4');
       assert.match(avisoHashSha256, /^[a-f0-9]{64}$/);
 
       const ausSrc = fs.readFileSync(path.join(repoRoot, 'src/services/ausenciasUSService.ts'), 'utf8');

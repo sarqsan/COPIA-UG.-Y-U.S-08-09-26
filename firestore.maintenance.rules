@@ -1,7 +1,7 @@
 // ============================================================================
 // FIRESTORE RULES — MODO MANTENIMIENTO, ADMIN OPERATIVO
 // ARCHIVO GENERADO POR scripts/generateMaintenanceRules.mjs
-// Origen: firestore.rules (SHA-256: c8cb441b47b84ce5b5532ee6e3b369de68f7df7ffd00ea0fb78635ad4bdc346c)
+// Origen: firestore.rules (SHA-256: 55482fe4bce52416f041490dd2a1dcdd29dc65fc85685f59b67bdc9a5b29ba24)
 // Las reglas ordinarias siguen aplicándose a ADMIN; las consultas y escrituras
 // operativas de usuarios no ADMIN quedan denegadas. Excepciones de sesión:
 // cuenta, vínculo y constancia propios; ciclo de sesión, revocaciones y auditoría.
@@ -19,7 +19,7 @@ rules_version = '2';
 //     constancia del Aviso de Protección de Datos v4 (el gate cliente/middleware se retiró el 2026-12-01
 //     y dejó estas reglas exigiendo algo que ya no era registrable ⇒ aplicación vacía). Se conservan
 //     cuenta activa, suspensión individual, aislamiento U.G./U.S., mínimo privilegio e inmutabilidad.
-//     La colección /aceptaciones_proteccion_datos valida la versión vigente solo para su propio uso.
+//     La colección /aceptaciones_proteccion_datos conserva su esquema v4 solo para su propio uso.
 //  4. Aislamiento estricto por unidad operativa (U.G. vs U.S.) y principio de mínimo privilegio.
 //  5. Alineación exacta con el esquema real de los servicios (respaldos, chat, patrullas, incidencias, FCM, notificaciones).
 //  6. Inmutabilidad estricta en documentos firmados (v1 y v2), constancias de protección de datos, propuestas/decisiones de alias y auditorías.
@@ -34,7 +34,7 @@ service cloud.firestore {
     // FUNCIONES AUXILIARES DE CONTROL DE ACCESO, RBAC Y PROTECCIÓN DE DATOS
     // ------------------------------------------------------------------------
     function currentDataProtectionVersion() {
-      return '2026-12-02-v5';
+      return '2026-11-27-v4';
     }
 
     function isSignedIn() {
@@ -80,7 +80,7 @@ service cloud.firestore {
     }
 
     function currentDataProtectionTextHash() {
-      return 'd8dbaefe344b2c6004f7492003c0ce45c2de1e2650bc1cd9f4157a7f13053545';
+      return 'd8e02236cd0a4c1fc1ddfb7f8ffaccc412976bd618a40a093c5143f8c4859ab6';
     }
 
     // Suspensión de acceso individual: parte INDEPENDIENTE del estado de la cuenta.
@@ -721,22 +721,14 @@ service cloud.firestore {
           request.resource.data.requiereCambioCredenciales == false);
     }
 
-    // Una versión anterior solo puede dejar de ser el puntero raíz si ya hay
-    // una copia idéntica e inmutable en el historial canónico.
-    function previousAcceptancePreserved(uid) {
-      let oldVersion = resource.data.get('version', '');
-      let oldPath = /databases/$(database)/documents/aceptaciones_proteccion_datos/$(uid)/historial/$(oldVersion);
-      return oldVersion is string && oldVersion.size() > 0 &&
-        exists(oldPath) && get(oldPath).data == resource.data;
-    }
-
-    // Validación estricta de constancia de aceptación del aviso vigente.
+    // Validación estricta de constancia de aceptación del Aviso v4 (Zero-IAM, alineada con server.ts)
+    // Llamada siempre junto a isSelfAccount(uid): solo 2 llamadas (exists + get cuentas/uid) -> 4 total.
     function hasValidDataProtectionAcceptancePayload(uid) {
       let d = request.resource.data;
       return isCuentaActiveByUid(uid) &&
         'uid' in d && d.uid == uid &&
         'version' in d && d.version == currentDataProtectionVersion() &&
-        'textoId' in d && d.textoId == 'aviso-proteccion-datos-ug-us-2026-12-02-v5' &&
+        'textoId' in d && d.textoId == 'aviso-proteccion-datos-ug-us-2026-11-27-v4' &&
         'textoSha256' in d && d.textoSha256 == currentDataProtectionTextHash() &&
         'estado' in d && d.estado == 'ACEPTADO' &&
         'fechaHoraAceptacion' in d && d.fechaHoraAceptacion is string;
@@ -849,7 +841,7 @@ service cloud.firestore {
       allow create: if isAdmin() && (isSignedIn() && isSelfAccount(uid) && hasValidDataProtectionAcceptancePayload(uid));
       allow update: if isAdmin() && (isSignedIn() && isSelfAccount(uid) &&
         resource.data.get('version', '') != currentDataProtectionVersion() &&
-        previousAcceptancePreserved(uid) && hasValidDataProtectionAcceptancePayload(uid));
+        hasValidDataProtectionAcceptancePayload(uid));
       allow delete: if false;
 
       match /historial/{versionId} {

@@ -613,7 +613,7 @@ async function runSuite() {
       });
 
       // Aceptaciones previas de Aviso v4 para admin-us-1, admin-us-2, user-us-2, user-ug-1
-      const v4Hash = 'd8dbaefe344b2c6004f7492003c0ce45c2de1e2650bc1cd9f4157a7f13053545';
+      const v4Hash = 'd8e02236cd0a4c1fc1ddfb7f8ffaccc412976bd618a40a093c5143f8c4859ab6';
       for (const [uid] of [
         ['admin-us-1'],
         ['admin-us-2'],
@@ -933,7 +933,7 @@ async function runSuite() {
           assert.equal(rAccept.status, 201);
           assert.equal(
             mockFs.docs.get('aceptaciones_proteccion_datos/user-legacy-us-001')?.textoSha256,
-            'd8dbaefe344b2c6004f7492003c0ce45c2de1e2650bc1cd9f4157a7f13053545',
+            'd8e02236cd0a4c1fc1ddfb7f8ffaccc412976bd618a40a093c5143f8c4859ab6',
             'El textoSha256 guardado debe coincidir exactamente con el hash fijado en firestore.rules'
           );
 

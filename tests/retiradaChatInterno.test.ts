@@ -448,13 +448,13 @@ async function run() {
   // 7. Cierre definitivo de firestore.rules (chat cerrado, /personas minimizado, matrículas solo ADMIN, v4), aviso v4 coherente, MatriculasModuleView exclusivo ADMIN, inventario histórico y WhatsApp
   await test('7. Reglas deniegan chat y colección retirada, aviso v4 coherente e inventario histórico intacto', () => {
     const rulesText = fs.readFileSync(path.join(REPO_ROOT, 'firestore.rules'), 'utf8');
-    assert.ok(rulesText.includes("return '2026-12-02-v5';"), 'Versión del aviso alineada localmente a v4');
+    assert.ok(rulesText.includes("return '2026-11-27-v4';"), 'Versión del aviso alineada localmente a v4');
     assert.ok(rulesText.includes('match /mensajes_chat/{msgId}'), 'Bloque mensajes_chat presente');
     assert.ok(rulesText.includes('match /{subdocument=**}'), 'Cierre explícito de subcolecciones de mensajes_chat');
     assert.ok(!rulesText.includes('match /matriculas_autorizadas/'), 'Colección retirada denegada por defecto');
 
     const avisoText = fs.readFileSync(path.join(REPO_ROOT, 'src/constants/proteccionDatosAviso.ts'), 'utf8');
-    assert.ok(avisoText.includes("PROTECCION_DATOS_AVISO_VERSION = '2026-12-02-v5'"), 'Versión del aviso v4 coherente con firestore.rules');
+    assert.ok(avisoText.includes("PROTECCION_DATOS_AVISO_VERSION = '2026-11-27-v4'"), 'Versión del aviso v4 coherente con firestore.rules');
     assert.ok(avisoText.includes('chat interno ha sido retirado'), 'Aviso v4 refleja la retirada del chat interno');
 
     // Colección histórica mensajes_chat sigue inventariada (no borrada) y caché heredada se purga al salir
@@ -547,8 +547,8 @@ async function run() {
   await test('10. Versión v4 activa sin promover borradores nuevos (y borradores locales válidos si están presentes)', () => {
     assert.equal(
       PROTECCION_DATOS_AVISO_VERSION,
-      '2026-12-02-v5',
-      'La versión activa del aviso en código debe seguir siendo 2026-12-02-v5'
+      '2026-11-27-v4',
+      'La versión activa del aviso en código debe seguir siendo 2026-11-27-v4'
     );
     const localDocsDir = path.join(REPO_ROOT, 'informes_auditoria');
     if (fs.existsSync(localDocsDir)) {

@@ -169,7 +169,7 @@ test('FR-07 NC-04: notificaciones restringe esParaTodos a ADMIN, aísla por unid
 
 test('FR-08 Bloque 4 (reversión, 2026-12-02): isActiveUser() SIN exigencia de Aviso v4 + /aceptaciones_proteccion_datos/{uid} intacta', () => {
   assert.ok(rules.includes('function currentDataProtectionVersion()'));
-  assert.ok(rules.includes("return '2026-12-02-v5';"), 'La versión v4 sigue fijada para validar la propia colección de constancias');
+  assert.ok(rules.includes("return '2026-11-27-v4';"), 'La versión v4 sigue fijada para validar la propia colección de constancias');
   assert.ok(rules.includes('function isActiveUser()'));
   // Reversión temporal: el gate de constancia v4 queda RETIRADO de las operaciones operativas.
   assert.ok(!rules.includes('isDpAcceptedForUid'), 'isDpAcceptedForUid() no debe existir tras la reversión (rompería el acceso)');
@@ -352,7 +352,7 @@ test('FR-15 3.A + 3.B + 3.G: guardas de existencia CEL, campo canónico fechaLei
 test('FR-16 Zero-IAM: auth_links, proyecciones mínimas, rate_limits monotónicos, revocación append-only y push_buzones cifrados', () => {
   assert.ok(rules.includes('function resolvedAccountUid()'));
   assert.ok(
-    rules.includes('d8dbaefe344b2c6004f7492003c0ce45c2de1e2650bc1cd9f4157a7f13053545'),
+    rules.includes('d8e02236cd0a4c1fc1ddfb7f8ffaccc412976bd618a40a093c5143f8c4859ab6'),
     'firestore.rules debe fijar el SHA-256 exacto del texto legal vigente v4 (computeSha256Utf8(getProteccionDatosTextoCompleto()))'
   );
 

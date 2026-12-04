@@ -526,23 +526,19 @@ async function main() {
       );
       assert.equal(d.status, 201, `Alias v3 falló: ${d.status} ${d.text}`);
 
-      const payload = { version: PROTECCION_DATOS_AVISO_VERSION, textoId: PROTECCION_DATOS_TEXTO_ID, aceptado: true };
-      const oldRoot = await restForEmulator.getDocument('aceptaciones_proteccion_datos/admin-legacy-v3', adminV3Token);
-      const noHistory = await httpJson(baseUrl, 'POST', '/api/proteccion-datos/aceptar',
-        { Authorization: `Bearer ${adminV3Token}` }, payload);
-      assert.equal(noHistory.status, 409, noHistory.text);
-      assert.equal(noHistory.json?.code, 'DP_PREVIOUS_RECORD_NOT_PRESERVED');
-      assert.deepEqual((await restForEmulator.getDocument('aceptaciones_proteccion_datos/admin-legacy-v3', adminV3Token)).data, oldRoot.data);
-      // Sólo la semilla privilegiada del emulador crea la copia histórica ausente.
-      await testEnv.withSecurityRulesDisabled(async (ctx) => {
-        await ctx.firestore().doc('aceptaciones_proteccion_datos/admin-legacy-v3/historial/2026-04-06-v3').set(oldRoot.data);
-      });
-      const a = await httpJson(baseUrl, 'POST', '/api/proteccion-datos/aceptar',
-        { Authorization: `Bearer ${adminV3Token}` }, payload);
-      assert.equal(a.status, 201, `Aceptar la versión vigente falló: ${a.status} ${a.text}`);
+      const a = await httpJson(
+        baseUrl,
+        'POST',
+        '/api/proteccion-datos/aceptar',
+        { Authorization: `Bearer ${adminV3Token}` },
+        {
+          version: PROTECCION_DATOS_AVISO_VERSION,
+          textoId: PROTECCION_DATOS_TEXTO_ID,
+          aceptado: true,
+        }
+      );
+      assert.equal(a.status, 201, `Aceptar v4 desde v3 falló: ${a.status} ${a.text}`);
       assert.equal(a.json?.proteccionDatos?.aceptadoVigente, true);
-      const preserved = await restForEmulator.getDocument('aceptaciones_proteccion_datos/admin-legacy-v3/historial/2026-04-06-v3', adminV3Token);
-      assert.deepEqual(preserved.data, oldRoot.data);
     });
 
     // 5. Usuario ordinario U.G. heredado vía auth_links

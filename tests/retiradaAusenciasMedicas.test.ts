@@ -400,11 +400,11 @@ async function run() {
       path.join(REPO_ROOT, 'src/constants/proteccionDatosAviso.ts'),
       'utf8'
     );
-    assert.ok(avisoSrc.includes("PROTECCION_DATOS_AVISO_VERSION = '2026-12-02-v5'"));
+    assert.ok(avisoSrc.includes("PROTECCION_DATOS_AVISO_VERSION = '2026-11-27-v4'"));
     assert.ok(avisoSrc.includes('AUSENCIA SOBREVENIDA'));
 
     const rulesSrc = fs.readFileSync(path.join(REPO_ROOT, 'firestore.rules'), 'utf8');
-    assert.ok(rulesSrc.includes("return '2026-12-02-v5';"));
+    assert.ok(rulesSrc.includes("return '2026-11-27-v4';"));
 
     const usTypes = fs.readFileSync(path.join(REPO_ROOT, 'src/types/usTypes.ts'), 'utf8');
     assert.ok(usTypes.includes("export type TipoAusenciaUS = 'VACACIONES' | 'PERMISO' | 'ASUNTOS_PROPIOS';"));
