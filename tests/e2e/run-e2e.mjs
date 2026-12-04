@@ -20,7 +20,7 @@ import { generateTestKeyPair, buildTokenSet } from './tokenFactory.mjs';
 import { seedSyntheticData } from './seed.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const PORT = 3100;
+const PORT = process.env.E2E_ADMIN_SDK === 'true' ? 3101 : 3100;
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 
 const fail = (msg, code = 1) => {
@@ -95,14 +95,23 @@ const server = spawn('npx', ['tsx', 'tests/e2e/e2eServer.ts'], {
   cwd: ROOT,
   env: { ...process.env, ...serverEnv },
   stdio: ['ignore', 'pipe', 'pipe'],
+  detached: process.platform !== 'win32',
 });
 let serverLog = '';
 server.stdout.on('data', (d) => (serverLog += d.toString()));
 server.stderr.on('data', (d) => (serverLog += d.toString()));
 
+const stopServer = () => {
+  if (!server.pid) return;
+  try {
+    if (process.platform === 'win32') server.kill('SIGTERM');
+    else process.kill(-server.pid, 'SIGTERM');
+  } catch { /* El proceso ya terminó. */ }
+};
+
 const shutdown = (code) => {
   try {
-    server.kill('SIGTERM');
+    stopServer();
   } catch {
     // ya estaba muerto
   }
@@ -157,9 +166,8 @@ const exitCode = await run('npx', ['playwright', 'test', '--config', 'playwright
 });
 
 try {
-  server.kill('SIGTERM');
+  stopServer();
   await new Promise((r) => setTimeout(r, 1500));
-  if (!server.killed) server.kill('SIGKILL');
 } catch {
   // ignorado
 }

@@ -59,7 +59,7 @@ createServerApp({
   disableRateLimit: true,
   enableFrontendMiddleware: false,
   // El origen del propio servidor de pruebas (peticiones <script/link crossorigin>):
-  allowedOrigins: ['http://127.0.0.1:3100'],
+  allowedOrigins: [`http://127.0.0.1:${PORT}`],
 })
   .then((created) => {
     const app = created.app;
