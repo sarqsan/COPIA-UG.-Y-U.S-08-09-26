@@ -15,6 +15,7 @@ import path from 'path';
 import express from 'express';
 import { createServerApp } from '../../server';
 import { createZeroIamServerStore } from '../../server/zeroIamServerStore';
+import { createFirebaseAdminServerStore } from '../../server/firebaseAdminStore';
 import { E2E_PROJECT_ID, E2E_FIRESTORE_DATABASE, E2E_KEY_ID } from './accounts.mjs';
 
 const PORT = Number(process.env.PORT || 3100);
@@ -33,12 +34,17 @@ if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(emulatorHost)) {
 }
 
 const idTokenVerifyOptions = { publicKeysOverride };
-const store = createZeroIamServerStore({
-  projectId: E2E_PROJECT_ID,
-  databaseId: E2E_FIRESTORE_DATABASE,
-  emulatorHost,
-  idTokenVerifyOptions,
-});
+// Ensayo alternativo: Firebase Admin SDK contra el emulador, sin Zero-IAM.
+const useAdminSdk = process.env.E2E_ADMIN_SDK === 'true';
+const store = useAdminSdk
+  ? await createFirebaseAdminServerStore({
+      appName: 'e2e-admin-sdk', projectId: E2E_PROJECT_ID,
+      databaseId: E2E_FIRESTORE_DATABASE, useEmulator: true,
+    })
+  : createZeroIamServerStore({
+      projectId: E2E_PROJECT_ID, databaseId: E2E_FIRESTORE_DATABASE,
+      emulatorHost, idTokenVerifyOptions,
+    });
 
 const distDir = path.resolve(process.cwd(), 'dist');
 if (!fs.existsSync(path.join(distDir, 'index.html'))) {
@@ -48,6 +54,7 @@ if (!fs.existsSync(path.join(distDir, 'index.html'))) {
 
 createServerApp({
   store,
+  firebaseClientAuth: useAdminSdk,
   zeroIamVerifyOptions: idTokenVerifyOptions,
   disableRateLimit: true,
   enableFrontendMiddleware: false,

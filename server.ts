@@ -93,7 +93,7 @@ import {
 import {
   runWithZeroIamAuthContext,
   type ZeroIamRequestAuthContext,
-} from './server/zeroIamServerStore.js';
+} from './server/firebaseRequestContext.js';
 import {
   AdminPasswordResetError,
   createAdminPasswordResetServiceFromEnv,
@@ -214,6 +214,8 @@ const IS_PRODUCTION = isStrictProductionEnv() || HAS_BUILT_FRONTEND;
 
 export interface CreateServerAppOptions {
   store?: ServerDataStore;
+  /** Ensayo de acceso Firebase con almacén Admin SDK; no modifica cuentas. */
+  firebaseClientAuth?: boolean;
   disableRateLimit?: boolean;
   documentoVerifyMaxRequests?: number;
   allowedOrigins?: string[];
@@ -517,6 +519,9 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     })
   );
   const isZeroIamMode = Boolean(store.isZeroIamMode);
+  const firebaseClientAuth = isZeroIamMode || Boolean(
+    store.isFirebaseAdminReady && (options.firebaseClientAuth || process.env.FIREBASE_AUTH_MODE === 'admin-sdk')
+  );
   const allowedOrigins = (options.allowedOrigins ?? getAllowedCorsOrigins()).map((o) =>
     normalizeOriginUrl(o)
   );
@@ -525,7 +530,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     store.persistSecurityAudit(entry);
 
   const requireAuth = createRequireAuthMiddleware({
-    zeroIamMode: isZeroIamMode,
+    zeroIamMode: firebaseClientAuth,
     zeroIamVerifyOptions: options.zeroIamVerifyOptions,
     allowVerifiedFirebaseUid: (uid) => !isServerMaintenanceModeEnabled() || uid === configuredMaintenanceOwnerUid(),
     resolveZeroIamAccount: store.resolveAuthenticatedAccountByFirebaseUid
@@ -779,7 +784,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     createMaintenanceMiddleware({
       requireAuth,
       requireAdmin,
-      isZeroIamMode,
+      isZeroIamMode: firebaseClientAuth,
     })
   );
 
@@ -971,7 +976,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       //                El servidor verifica RS256, comprueba revocación y resuelve
       //                la cuenta vía /cuentas o /auth_links bajo firestore.rules.
       // =====================================================================
-      if (isZeroIamMode) {
+      if (firebaseClientAuth) {
         const authHeader = String(req.headers.authorization || '').trim();
         const headerToken = authHeader.toLowerCase().startsWith('bearer ')
           ? authHeader.slice(7).trim()

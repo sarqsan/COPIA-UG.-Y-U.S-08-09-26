@@ -161,6 +161,13 @@ jobs:
           E2E_MAINTENANCE: 'true'
           MAINTENANCE_MODE: 'true'
 
+      - name: Ensayo de mantenimiento con Firebase Admin SDK (sin almacén Zero-IAM)
+        run: npm run test:e2e:maintenance
+        env:
+          E2E_ADMIN_SDK: 'true'
+          E2E_MAINTENANCE: 'true'
+          MAINTENANCE_MODE: 'true'
+
       - name: Subir evidencias Playwright (solo en fallo)
         if: failure()
         uses: actions/upload-artifact@v4

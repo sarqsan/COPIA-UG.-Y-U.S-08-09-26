@@ -16,7 +16,7 @@ import { requiresInitialCredentialChange } from '../src/utils/initialCredentialP
 import {
   runWithZeroIamAuthContext,
   type ZeroIamRequestAuthContext,
-} from './zeroIamServerStore.js';
+} from './firebaseRequestContext.js';
 import {
   FirebaseIdTokenVerificationError,
   getConfiguredFirebaseProjectId,

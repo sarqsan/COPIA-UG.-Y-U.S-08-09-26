@@ -1,5 +1,4 @@
 import crypto from 'crypto';
-import { AsyncLocalStorage } from 'async_hooks';
 import type { Persona } from '../src/types/index.js';
 import type {
   AliasDecisionRecord,
@@ -70,40 +69,13 @@ import {
   type ProjectedIdentityState,
 } from '../src/constants/dataIntegrity.js';
 
-/**
- * Contexto autenticado aislado por petición HTTP para arquitectura Zero-IAM.
- * Cada operación de Firestore REST utiliza EXCLUSIVAMENTE el Firebase ID Token
- * verificado de la petición en curso, sometido estrictamente a `firestore.rules`.
- */
-export interface ZeroIamRequestAuthContext {
-  firebaseIdToken: string;
-  firebaseUid: string;
-  cuentaUid?: string;
-  rol?: 'ADMIN' | 'USUARIO';
-  personaId?: string | null;
-  tipoServicio?: 'GUARDIA' | 'US';
-}
-
-const zeroIamContextStorage = new AsyncLocalStorage<ZeroIamRequestAuthContext>();
-
-export function runWithZeroIamAuthContext<T>(
-  ctx: ZeroIamRequestAuthContext,
-  fn: () => T
-): T {
-  return zeroIamContextStorage.run(ctx, fn);
-}
-
-export function getZeroIamAuthContext(): ZeroIamRequestAuthContext | undefined {
-  return zeroIamContextStorage.getStore();
-}
-
-export function updateZeroIamAuthContext(
-  patch: Partial<ZeroIamRequestAuthContext>
-): void {
-  const current = zeroIamContextStorage.getStore();
-  if (!current) return;
-  Object.assign(current, patch);
-}
+// Compatibilidad temporal para los consumidores de la implementación anterior.
+import {
+  runWithZeroIamAuthContext, getZeroIamAuthContext, updateZeroIamAuthContext,
+  type ZeroIamRequestAuthContext,
+} from './firebaseRequestContext.js';
+export { runWithZeroIamAuthContext, getZeroIamAuthContext, updateZeroIamAuthContext } from './firebaseRequestContext.js';
+export type { ZeroIamRequestAuthContext } from './firebaseRequestContext.js';
 
 export class ZeroIamRulesTransitionPendingError extends Error {
   readonly code = 'RULES_TRANSITION_PENDING';

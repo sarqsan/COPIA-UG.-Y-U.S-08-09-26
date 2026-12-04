@@ -2279,6 +2279,28 @@ export async function createFirebaseAdminServerStore(
         return { ...data, id: snap.id, uid: data.uid || snap.id };
       },
 
+      // Resuelve la identidad ya verificada sin crear, migrar ni modificar cuentas.
+      async resolveAuthenticatedAccountByFirebaseUid(firebaseUid: string) {
+        if (!firebaseUid || firebaseUid.includes('/')) return null;
+        const direct = await adminDb.collection('cuentas').doc(firebaseUid).get();
+        let snap = direct;
+        if (!direct.exists) {
+          const link = await adminDb.collection('auth_links').doc(firebaseUid).get();
+          if (!link.exists) return null;
+          const data = link.data() || {};
+          const uid = data.cuentaUid;
+          if (data.activo === false || typeof uid !== 'string' || !uid || uid !== uid.trim() || uid.includes('/')) {
+            const err = new Error('La vinculación de acceso no es válida; no se ha modificado ninguna cuenta.') as Error & { code: string };
+            err.code = 'AUTH_LINK_INVALID';
+            throw err;
+          }
+          snap = await adminDb.collection('cuentas').doc(uid).get();
+        }
+        if (!snap.exists) return null;
+        const data = snap.data() as StoredAccountRecord;
+        return { ...data, id: data.id || snap.id, uid: data.uid || snap.id };
+      },
+
       async listAccountsByPersonaId(personaId: string) {
         const snap = await adminDb
           .collection('cuentas')
@@ -3476,7 +3498,12 @@ export async function createFirebaseAdminServerStore(
 export async function createDefaultServerStore(): Promise<ServerDataStore> {
   const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
   const hasAdc = Boolean(process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim());
-  const forceZeroIam = (process.env.FIREBASE_AUTH_MODE || '').trim().toLowerCase() === 'zero-iam';
+  const authMode = (process.env.FIREBASE_AUTH_MODE || '').trim().toLowerCase();
+  const forceZeroIam = authMode === 'zero-iam';
+
+  // El modo de sustitución nunca recurre silenciosamente al almacén anterior
+  // ni a memoria: si falta configuración, se informa el fallo de arranque.
+  if (authMode === 'admin-sdk') return createFirebaseAdminServerStore();
 
   if (forceZeroIam || (!serviceAccountJson && !hasAdc)) {
     if (forceZeroIam || isStrictProductionEnv()) {
