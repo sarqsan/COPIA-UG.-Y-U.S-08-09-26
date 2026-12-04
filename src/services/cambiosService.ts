@@ -20,6 +20,7 @@ import { db } from '../firebase/config';
 import { MAINTENANCE_MODE } from '../constants/maintenance';
 import { sanitizeForFirestore } from '../utils/firestoreSanitizer';
 import { personaAsignadaEnSlot } from '../utils/serviciosContraoferta';
+import { validarPuestosCambio } from '../utils/validarPuestosCambio';
 import {
   SolicitudCambio,
   ServicioDia,
@@ -2757,10 +2758,15 @@ export const resolverSolicitudAdmin = async (params: {
 
   // Deduplicar servicios por id/fecha
   const mapSrvsRes = new Map<string, ServicioDia>();
-  servicios.forEach((s) => mapSrvsRes.set(s.id || s.fecha, s));
+  servicios.forEach((s) => mapSrvsRes.set(`${s.cuadranteId || ''}/${s.id || s.fecha}`, s));
   servicios = Array.from(mapSrvsRes.values());
 
   const esPermuta = Boolean(sol.servicioDevolucionFecha) || sol.modalidad === 'PERMUTA';
+
+  // Esta comprobación evita el fallback a un puesto ajeno antes de generar el
+  // documento. No sustituye una revalidación transaccional contra servidor.
+  const puestos = validarPuestosCambio(sol, servicios);
+  if (!puestos.valido) return { success: false, message: puestos.motivo || 'No se pudieron verificar los puestos acordados.' };
 
   if (servicios && servicios.length > 0) {
     if (esPermuta && sol.servicioDevolucionFecha) {

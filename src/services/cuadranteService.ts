@@ -13,6 +13,7 @@ import {
 } from 'firebase/firestore';
 import { db, FIREBASE_RUNTIME_ENV } from '../firebase/config';
 import { aplicarEdicionUSConfirmada } from '../utils/edicionServicioUS';
+import { validarPuestosCambio } from '../utils/validarPuestosCambio';
 import { firmaMapaAusenciasUS, mapaAusenciasUSDesdeSolicitudes, validarAusenciasUSParaGeneracion, type MapaAusenciasUS } from '../utils/ausenciasUSGeneracion';
 import { MAINTENANCE_MODE } from '../constants/maintenance';
 import {
@@ -1963,6 +1964,10 @@ export const aplicarCambioServiciosAutorizado = async (params: {
   }
 
   const copiaServicios: ServicioDia[] = servicios ? JSON.parse(JSON.stringify(servicios)) : [];
+  // No sustituir una plaza por índice o por titular histórico cuando ya está
+  // ocupada por otra persona. Este control no reemplaza una transacción.
+  const puestos = validarPuestosCambio(solicitud, copiaServicios);
+  if (!puestos.valido) return { success: false, message: puestos.motivo || 'No se pudieron verificar los puestos acordados.' };
 
   // 1. Aplicar cambio en el servicio principal
   let srvIndex = copiaServicios.findIndex((s) => s.id === solicitud.servicioId || s.fecha === solicitud.fechaServicio);
@@ -2002,19 +2007,19 @@ export const aplicarCambioServiciosAutorizado = async (params: {
     const dTit = srvActual.diurno?.titulares || [];
     const nTit = srvActual.nocturno?.titulares || [];
 
-    if (dTit[0] && (dTit[0].personaIdReal === solicitud.solicitantePersonaId || dTit[0].personaIdOriginal === solicitud.solicitantePersonaId)) {
+    if (dTit[0] && (dTit[0].personaIdReal === solicitud.solicitantePersonaId)) {
       dTit[0] = { ...dTit[0], personaIdReal: solicitud.destinatarioPersonaId, motivoCambio: motivoPrincipal, tipoOrigen: 'MODIFICADO_MANUAL' };
       slotPrincipalAsignado = true;
-    } else if (dTit[1] && (dTit[1].personaIdReal === solicitud.solicitantePersonaId || dTit[1].personaIdOriginal === solicitud.solicitantePersonaId)) {
+    } else if (dTit[1] && (dTit[1].personaIdReal === solicitud.solicitantePersonaId)) {
       dTit[1] = { ...dTit[1], personaIdReal: solicitud.destinatarioPersonaId, motivoCambio: motivoPrincipal, tipoOrigen: 'MODIFICADO_MANUAL' };
       slotPrincipalAsignado = true;
-    } else if (nTit[0] && (nTit[0].personaIdReal === solicitud.solicitantePersonaId || nTit[0].personaIdOriginal === solicitud.solicitantePersonaId)) {
+    } else if (nTit[0] && (nTit[0].personaIdReal === solicitud.solicitantePersonaId)) {
       nTit[0] = { ...nTit[0], personaIdReal: solicitud.destinatarioPersonaId, motivoCambio: motivoPrincipal, tipoOrigen: 'MODIFICADO_MANUAL' };
       slotPrincipalAsignado = true;
-    } else if (nTit[1] && (nTit[1].personaIdReal === solicitud.solicitantePersonaId || nTit[1].personaIdOriginal === solicitud.solicitantePersonaId)) {
+    } else if (nTit[1] && (nTit[1].personaIdReal === solicitud.solicitantePersonaId)) {
       nTit[1] = { ...nTit[1], personaIdReal: solicitud.destinatarioPersonaId, motivoCambio: motivoPrincipal, tipoOrigen: 'MODIFICADO_MANUAL' };
       slotPrincipalAsignado = true;
-    } else if (srvActual.imaginaria && (srvActual.imaginaria.personaIdReal === solicitud.solicitantePersonaId || srvActual.imaginaria.personaIdOriginal === solicitud.solicitantePersonaId)) {
+    } else if (srvActual.imaginaria && (srvActual.imaginaria.personaIdReal === solicitud.solicitantePersonaId)) {
       srvActual.imaginaria = { ...srvActual.imaginaria, personaIdReal: solicitud.destinatarioPersonaId };
       slotPrincipalAsignado = true;
     }
@@ -2034,7 +2039,7 @@ export const aplicarCambioServiciosAutorizado = async (params: {
     }
   } else {
     // Manejo de cuadrante 24h tradicional
-    if (srvActual.titulares?.rol1?.[0] && (srvActual.titulares.rol1[0].personaIdReal === solicitud.solicitantePersonaId || srvActual.titulares.rol1[0].personaIdOriginal === solicitud.solicitantePersonaId)) {
+    if (srvActual.titulares?.rol1?.[0] && (srvActual.titulares.rol1[0].personaIdReal === solicitud.solicitantePersonaId)) {
       srvActual.titulares.rol1[0] = {
         ...srvActual.titulares.rol1[0],
         personaIdReal: solicitud.destinatarioPersonaId,
@@ -2042,7 +2047,7 @@ export const aplicarCambioServiciosAutorizado = async (params: {
         motivoCambio: motivoPrincipal,
       };
       slotPrincipalAsignado = true;
-    } else if (srvActual.titulares?.rol1?.[1] && (srvActual.titulares.rol1[1].personaIdReal === solicitud.solicitantePersonaId || srvActual.titulares.rol1[1].personaIdOriginal === solicitud.solicitantePersonaId)) {
+    } else if (srvActual.titulares?.rol1?.[1] && (srvActual.titulares.rol1[1].personaIdReal === solicitud.solicitantePersonaId)) {
       srvActual.titulares.rol1[1] = {
         ...srvActual.titulares.rol1[1],
         personaIdReal: solicitud.destinatarioPersonaId,
@@ -2050,7 +2055,7 @@ export const aplicarCambioServiciosAutorizado = async (params: {
         motivoCambio: motivoPrincipal,
       };
       slotPrincipalAsignado = true;
-    } else if (srvActual.titulares?.rol2?.[0] && (srvActual.titulares.rol2[0].personaIdReal === solicitud.solicitantePersonaId || srvActual.titulares.rol2[0].personaIdOriginal === solicitud.solicitantePersonaId)) {
+    } else if (srvActual.titulares?.rol2?.[0] && (srvActual.titulares.rol2[0].personaIdReal === solicitud.solicitantePersonaId)) {
       srvActual.titulares.rol2[0] = {
         ...srvActual.titulares.rol2[0],
         personaIdReal: solicitud.destinatarioPersonaId,
@@ -2058,7 +2063,7 @@ export const aplicarCambioServiciosAutorizado = async (params: {
         motivoCambio: motivoPrincipal,
       };
       slotPrincipalAsignado = true;
-    } else if (srvActual.titulares?.rol2?.[1] && (srvActual.titulares.rol2[1].personaIdReal === solicitud.solicitantePersonaId || srvActual.titulares.rol2[1].personaIdOriginal === solicitud.solicitantePersonaId)) {
+    } else if (srvActual.titulares?.rol2?.[1] && (srvActual.titulares.rol2[1].personaIdReal === solicitud.solicitantePersonaId)) {
       srvActual.titulares.rol2[1] = {
         ...srvActual.titulares.rol2[1],
         personaIdReal: solicitud.destinatarioPersonaId,
@@ -2066,13 +2071,13 @@ export const aplicarCambioServiciosAutorizado = async (params: {
         motivoCambio: motivoPrincipal,
       };
       slotPrincipalAsignado = true;
-    } else if (srvActual.imaginarias?.rol1 && (srvActual.imaginarias.rol1.personaIdReal === solicitud.solicitantePersonaId || srvActual.imaginarias.rol1.personaIdOriginal === solicitud.solicitantePersonaId)) {
+    } else if (srvActual.imaginarias?.rol1 && (srvActual.imaginarias.rol1.personaIdReal === solicitud.solicitantePersonaId)) {
       srvActual.imaginarias.rol1 = {
         ...srvActual.imaginarias.rol1,
         personaIdReal: solicitud.destinatarioPersonaId,
       };
       slotPrincipalAsignado = true;
-    } else if (srvActual.imaginarias?.rol2 && (srvActual.imaginarias.rol2.personaIdReal === solicitud.solicitantePersonaId || srvActual.imaginarias.rol2.personaIdOriginal === solicitud.solicitantePersonaId)) {
+    } else if (srvActual.imaginarias?.rol2 && (srvActual.imaginarias.rol2.personaIdReal === solicitud.solicitantePersonaId)) {
       srvActual.imaginarias.rol2 = {
         ...srvActual.imaginarias.rol2,
         personaIdReal: solicitud.destinatarioPersonaId,
@@ -2218,19 +2223,19 @@ export const aplicarCambioServiciosAutorizado = async (params: {
         const dDevTit = srvDevActual.diurno?.titulares || [];
         const nDevTit = srvDevActual.nocturno?.titulares || [];
 
-        if (dDevTit[0] && (dDevTit[0].personaIdReal === solicitud.destinatarioPersonaId || dDevTit[0].personaIdOriginal === solicitud.destinatarioPersonaId)) {
+        if (dDevTit[0] && (dDevTit[0].personaIdReal === solicitud.destinatarioPersonaId)) {
           dDevTit[0] = { ...dDevTit[0], personaIdReal: solicitud.solicitantePersonaId, motivoCambio: motivoDevolucion, tipoOrigen: 'MODIFICADO_MANUAL' };
           slotDevAsignado = true;
-        } else if (dDevTit[1] && (dDevTit[1].personaIdReal === solicitud.destinatarioPersonaId || dDevTit[1].personaIdOriginal === solicitud.destinatarioPersonaId)) {
+        } else if (dDevTit[1] && (dDevTit[1].personaIdReal === solicitud.destinatarioPersonaId)) {
           dDevTit[1] = { ...dDevTit[1], personaIdReal: solicitud.solicitantePersonaId, motivoCambio: motivoDevolucion, tipoOrigen: 'MODIFICADO_MANUAL' };
           slotDevAsignado = true;
-        } else if (nDevTit[0] && (nDevTit[0].personaIdReal === solicitud.destinatarioPersonaId || nDevTit[0].personaIdOriginal === solicitud.destinatarioPersonaId)) {
+        } else if (nDevTit[0] && (nDevTit[0].personaIdReal === solicitud.destinatarioPersonaId)) {
           nDevTit[0] = { ...nDevTit[0], personaIdReal: solicitud.solicitantePersonaId, motivoCambio: motivoDevolucion, tipoOrigen: 'MODIFICADO_MANUAL' };
           slotDevAsignado = true;
-        } else if (nDevTit[1] && (nDevTit[1].personaIdReal === solicitud.destinatarioPersonaId || nDevTit[1].personaIdOriginal === solicitud.destinatarioPersonaId)) {
+        } else if (nDevTit[1] && (nDevTit[1].personaIdReal === solicitud.destinatarioPersonaId)) {
           nDevTit[1] = { ...nDevTit[1], personaIdReal: solicitud.solicitantePersonaId, motivoCambio: motivoDevolucion, tipoOrigen: 'MODIFICADO_MANUAL' };
           slotDevAsignado = true;
-        } else if (srvDevActual.imaginaria && (srvDevActual.imaginaria.personaIdReal === solicitud.destinatarioPersonaId || srvDevActual.imaginaria.personaIdOriginal === solicitud.destinatarioPersonaId)) {
+        } else if (srvDevActual.imaginaria && (srvDevActual.imaginaria.personaIdReal === solicitud.destinatarioPersonaId)) {
           srvDevActual.imaginaria = { ...srvDevActual.imaginaria, personaIdReal: solicitud.solicitantePersonaId };
           slotDevAsignado = true;
         }
@@ -2242,7 +2247,7 @@ export const aplicarCambioServiciosAutorizado = async (params: {
           }
         }
       } else {
-        if (srvDevActual.titulares?.rol1?.[0] && (srvDevActual.titulares.rol1[0].personaIdReal === solicitud.destinatarioPersonaId || srvDevActual.titulares.rol1[0].personaIdOriginal === solicitud.destinatarioPersonaId)) {
+        if (srvDevActual.titulares?.rol1?.[0] && (srvDevActual.titulares.rol1[0].personaIdReal === solicitud.destinatarioPersonaId)) {
           srvDevActual.titulares.rol1[0] = {
             ...srvDevActual.titulares.rol1[0],
             personaIdReal: solicitud.solicitantePersonaId,
@@ -2250,7 +2255,7 @@ export const aplicarCambioServiciosAutorizado = async (params: {
             motivoCambio: motivoDevolucion,
           };
           slotDevAsignado = true;
-        } else if (srvDevActual.titulares?.rol1?.[1] && (srvDevActual.titulares.rol1[1].personaIdReal === solicitud.destinatarioPersonaId || srvDevActual.titulares.rol1[1].personaIdOriginal === solicitud.destinatarioPersonaId)) {
+        } else if (srvDevActual.titulares?.rol1?.[1] && (srvDevActual.titulares.rol1[1].personaIdReal === solicitud.destinatarioPersonaId)) {
           srvDevActual.titulares.rol1[1] = {
             ...srvDevActual.titulares.rol1[1],
             personaIdReal: solicitud.solicitantePersonaId,
@@ -2258,7 +2263,7 @@ export const aplicarCambioServiciosAutorizado = async (params: {
             motivoCambio: motivoDevolucion,
           };
           slotDevAsignado = true;
-        } else if (srvDevActual.titulares?.rol2?.[0] && (srvDevActual.titulares.rol2[0].personaIdReal === solicitud.destinatarioPersonaId || srvDevActual.titulares.rol2[0].personaIdOriginal === solicitud.destinatarioPersonaId)) {
+        } else if (srvDevActual.titulares?.rol2?.[0] && (srvDevActual.titulares.rol2[0].personaIdReal === solicitud.destinatarioPersonaId)) {
           srvDevActual.titulares.rol2[0] = {
             ...srvDevActual.titulares.rol2[0],
             personaIdReal: solicitud.solicitantePersonaId,
@@ -2266,7 +2271,7 @@ export const aplicarCambioServiciosAutorizado = async (params: {
             motivoCambio: motivoDevolucion,
           };
           slotDevAsignado = true;
-        } else if (srvDevActual.titulares?.rol2?.[1] && (srvDevActual.titulares.rol2[1].personaIdReal === solicitud.destinatarioPersonaId || srvDevActual.titulares.rol2[1].personaIdOriginal === solicitud.destinatarioPersonaId)) {
+        } else if (srvDevActual.titulares?.rol2?.[1] && (srvDevActual.titulares.rol2[1].personaIdReal === solicitud.destinatarioPersonaId)) {
           srvDevActual.titulares.rol2[1] = {
             ...srvDevActual.titulares.rol2[1],
             personaIdReal: solicitud.solicitantePersonaId,
@@ -2274,13 +2279,13 @@ export const aplicarCambioServiciosAutorizado = async (params: {
             motivoCambio: motivoDevolucion,
           };
           slotDevAsignado = true;
-        } else if (srvDevActual.imaginarias?.rol1 && (srvDevActual.imaginarias.rol1.personaIdReal === solicitud.destinatarioPersonaId || srvDevActual.imaginarias.rol1.personaIdOriginal === solicitud.destinatarioPersonaId)) {
+        } else if (srvDevActual.imaginarias?.rol1 && (srvDevActual.imaginarias.rol1.personaIdReal === solicitud.destinatarioPersonaId)) {
           srvDevActual.imaginarias.rol1 = {
             ...srvDevActual.imaginarias.rol1,
             personaIdReal: solicitud.solicitantePersonaId,
           };
           slotDevAsignado = true;
-        } else if (srvDevActual.imaginarias?.rol2 && (srvDevActual.imaginarias.rol2.personaIdReal === solicitud.destinatarioPersonaId || srvDevActual.imaginarias.rol2.personaIdOriginal === solicitud.destinatarioPersonaId)) {
+        } else if (srvDevActual.imaginarias?.rol2 && (srvDevActual.imaginarias.rol2.personaIdReal === solicitud.destinatarioPersonaId)) {
           srvDevActual.imaginarias.rol2 = {
             ...srvDevActual.imaginarias.rol2,
             personaIdReal: solicitud.solicitantePersonaId,

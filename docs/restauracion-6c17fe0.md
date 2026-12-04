@@ -210,3 +210,12 @@ En aprobación administrativa se ha añadido un control para que no se apruebe
 un estado anterior al acuerdo, pero todavía puede basarse en una caché antigua;
 no evita carreras ni convierte la aprobación en atómica. Sigue vigente la
 advertencia de comprobar documento, cuadrante y solicitud por separado.
+
+Como protección parcial adicional, antes de generar el documento se comprueba
+que los puestos solicitados coincidan con las asignaciones **reales** y que la
+fecha no sea ambigua; la aplicación material también hace esa comprobación y
+ya no identifica como titular actual a quien solo figura como titular original.
+Si falta el puesto de devolución o hay varios candidatos se detiene y se pide
+revisión. Esta comprobación utiliza los servicios cargados, que pueden quedar
+obsoletos: no elimina la carrera con otras ediciones ni corrige los éxitos
+falsos del resto de la aprobación.
