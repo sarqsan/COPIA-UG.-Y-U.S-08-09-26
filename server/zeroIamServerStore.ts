@@ -1067,6 +1067,18 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
         existing.data?.version !== record.version ||
         existing.data?.estado !== 'ACEPTADO'
       ) {
+        const oldVersion = existing.data?.version;
+        if (typeof oldVersion !== 'string' || !oldVersion || oldVersion.includes('/')) {
+          throw Object.assign(new Error('Constancia anterior sin versión válida.'), { code: 'DP_PREVIOUS_RECORD_NOT_PRESERVED' });
+        }
+        const oldHistory = await wrapStep('read_previous_history', () =>
+          rest.getDocument(`${rootPath}/historial/${oldVersion}`, ctx.firebaseIdToken)
+        );
+        if (!oldHistory.exists || canonicalJsonStringify(oldHistory.data) !== canonicalJsonStringify(existing.data)) {
+          throw Object.assign(new Error('Constancia histórica sin copia canónica idéntica.'), { code: 'DP_PREVIOUS_RECORD_NOT_PRESERVED' });
+        }
+        // Las reglas comprueban de nuevo la igualdad contra el recurso actual en
+        // el commit; una modificación concurrente no puede borrar el original.
         await wrapStep('update_root', () =>
           rest.setDocument(rootPath, record, ctx.firebaseIdToken)
         );

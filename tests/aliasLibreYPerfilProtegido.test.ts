@@ -253,7 +253,7 @@ async function run() {
     // PRUEBA 1 y 7: Consentimiento actualizado v2 + bloqueo de acceso
     // ------------------------------------------------------------------
     await test('AL-01 Aviso de privacidad v4 explica elección voluntaria de alias, prohibiciones y revisión ADMIN y bloquea versiones previas (HTTP 451)', async () => {
-      assert.equal(PROTECCION_DATOS_AVISO_VERSION, '2026-11-27-v4');
+      assert.equal(PROTECCION_DATOS_AVISO_VERSION, '2026-12-02-v5');
       const texto = getProteccionDatosTextoCompleto();
       assert.ok(texto.includes('NO tiene que coincidir con tu nombre ni con tu primer apellido'));
       assert.ok(texto.includes('revisados y aprobados por un administrador'));
@@ -641,7 +641,7 @@ async function run() {
       const rules = fs.readFileSync(path.join(REPO_ROOT, 'firestore.rules'), 'utf8');
       assert.ok(rules.includes("changed.hasOnly(['ultimoAcceso'])"));
       assert.ok(rules.includes('match /decisiones_alias/{uid}'));
-      assert.ok(rules.includes("return '2026-11-27-v4';"));
+      assert.ok(rules.includes("return '2026-12-02-v5';"));
     });
 
     await test('AL-09 Validación pura de alias libre acepta cualquier denominación válida sin relación con identidad real', () => {

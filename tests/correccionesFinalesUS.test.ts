@@ -16,7 +16,7 @@
  *         identifican a los participantes mediante alias aprobado o nombre enmascarado (3 letras + '*'), preservando el flujo de
  *         propuesta/revisión/aprobación de alias y la lógica operativa.
  *  CF-07. Incidencia C (Alineación local v4): firestore.rules coincide con PROTECCION_DATOS_AVISO_VERSION
- *         ('2026-11-27-v4') sin promover borradores no aprobados como vigentes.
+ *         ('2026-12-02-v5') sin promover borradores no aprobados como vigentes.
  */
 
 import assert from 'node:assert/strict';
@@ -474,9 +474,9 @@ async function run() {
     });
 
     await test('CF-07 Alineación local de versión del Aviso de Privacidad (v4) entre código y firestore.rules sin promover borradores', () => {
-      assert.equal(PROTECCION_DATOS_AVISO_VERSION, '2026-11-27-v4');
+      assert.equal(PROTECCION_DATOS_AVISO_VERSION, '2026-12-02-v5');
       const rules = fs.readFileSync(path.join(REPO_ROOT, 'firestore.rules'), 'utf8');
-      assert.ok(rules.includes("return '2026-11-27-v4';"));
+      assert.ok(rules.includes("return '2026-12-02-v5';"));
       assert.ok(!rules.includes("return '2026-11-27-v3';"));
       assert.ok(!rules.includes('2026-11-27-v5'));
 

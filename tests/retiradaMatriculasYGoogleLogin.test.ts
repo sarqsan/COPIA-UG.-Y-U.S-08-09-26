@@ -42,11 +42,11 @@ const REPO_ROOT = process.cwd();
 // Actualización posterior: RG-05 ahora verifica denegación por defecto, sin borrar datos. Huella verificada por
 // FR-08/FR-19 (tests/firestoreRulesVerification.test.ts) y por la suite de emulador.
 const EXPECTED_FIRESTORE_RULES_SHA256 =
-  '55482fe4bce52416f041490dd2a1dcdd29dc65fc85685f59b67bdc9a5b29ba24';
+  'c8cb441b47b84ce5b5532ee6e3b369de68f7df7ffd00ea0fb78635ad4bdc346c';
 const EXPECTED_AVISO_FILE_SHA256 =
-  '09868a8a1dd5f5d7274f422b2a5862e578119d8c504a7d769ba90ffd432dd666';
+  '4ed5ff484215b922061684ac33d7f9b5e3758f25ee666bf0c26ae5fb20118643';
 const EXPECTED_AVISO_TEXT_SHA256 =
-  'd8e02236cd0a4c1fc1ddfb7f8ffaccc412976bd618a40a093c5143f8c4859ab6';
+  'd8dbaefe344b2c6004f7492003c0ce45c2de1e2650bc1cd9f4157a7f13053545';
 
 function sha256File(relPath: string): string {
   const buf = fs.readFileSync(path.join(REPO_ROOT, relPath));
@@ -376,7 +376,7 @@ async function run() {
       // Verificar también que el aviso v4 en servidor responde con el hash canónico intacto
       const rAviso = await httpReq(baseUrl, 'GET', '/api/proteccion-datos/aviso');
       assert.equal(rAviso.status, 200);
-      assert.equal(rAviso.body.version, '2026-11-27-v4');
+      assert.equal(rAviso.body.version, '2026-12-02-v5');
       assert.equal(rAviso.body.textoSha256, EXPECTED_AVISO_TEXT_SHA256);
     });
   } finally {

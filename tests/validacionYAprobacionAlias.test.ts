@@ -784,7 +784,7 @@ async function run() {
     // T13: Aviso v4 (elección voluntaria del alias + 5 puntos) + panel ADMIN + cero filtración cliente
     // -----------------------------------------------------------------------
     await test('T13 Aviso v4 cubre los puntos obligatorios de alias, panel ADMIN integrado y el cliente no contiene la lista restringida', () => {
-      assert.equal(PROTECCION_DATOS_AVISO_VERSION, '2026-11-27-v4');
+      assert.equal(PROTECCION_DATOS_AVISO_VERSION, '2026-12-02-v5');
       const texto = getProteccionDatosTextoCompleto();
       assert.ok(texto.includes('El alias es elegido libremente por el usuario'));
       assert.ok(texto.includes('NO tiene que coincidir con tu nombre ni con tu primer apellido'));

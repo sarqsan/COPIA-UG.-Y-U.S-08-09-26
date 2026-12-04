@@ -214,7 +214,7 @@ async function main() {
     await assertFails(
       userDb.doc('aceptaciones_proteccion_datos/maint-ug').set({
         uid: 'maint-ug',
-        version: '2026-11-27-v4',
+        version: '2026-12-02-v5',
         estado: 'ACEPTADO',
         fechaHoraAceptacion: '2026-12-03T00:00:00.000Z',
       })

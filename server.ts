@@ -50,6 +50,7 @@ import {
 import {
   AuthLinkConflictError,
   BackupIntegrityError,
+  canonicalJsonStringify,
   createDefaultServerStore,
   DistributedRateLimitUnavailableError,
   EmergencyBackupError,
@@ -2186,6 +2187,21 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           return res.status(403).json({ success: false, error: 'Cuenta inactiva o no localizada.' });
         }
 
+        // Nunca sobrescribir la única constancia anterior: antes debe existir
+        // una copia íntegra e inmutable en el historial. Si no puede verificarse,
+        // se detiene esta operación sin alterar la cuenta ni la constancia.
+        const previous = await store.getDataProtectionAcceptance(account.uid);
+        if (previous && previous.version !== PROTECCION_DATOS_AVISO_VERSION) {
+          const history = await store.listDataProtectionHistory(account.uid);
+          if (!history.some((entry) => canonicalJsonStringify(entry) === canonicalJsonStringify(previous))) {
+            return res.status(409).json({
+              success: false,
+              code: 'DP_PREVIOUS_RECORD_NOT_PRESERVED',
+              error: 'La constancia anterior no tiene una copia idéntica verificable en el historial. No se ha modificado ningún dato; requiere revisión administrativa.',
+            });
+          }
+        }
+
         const textoCompleto = getProteccionDatosTextoCompleto();
         const record: DataProtectionAcceptanceRecord = {
           uid: account.uid,
@@ -2244,6 +2260,13 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           firebaseCustomToken,
         });
       } catch (err: any) {
+        if (err?.code === 'DP_PREVIOUS_RECORD_NOT_PRESERVED') {
+          return res.status(409).json({
+            success: false,
+            code: 'DP_PREVIOUS_RECORD_NOT_PRESERVED',
+            error: 'La constancia anterior no tiene una copia idéntica verificable en el historial. No se ha modificado ningún dato; requiere revisión administrativa.',
+          });
+        }
         const dpStage =
           typeof err?.dpStage === 'string' && /^[a-z0-9_]{2,40}$/i.test(err.dpStage)
             ? err.dpStage

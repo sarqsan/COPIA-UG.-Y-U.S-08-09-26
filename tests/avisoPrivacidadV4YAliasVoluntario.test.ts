@@ -218,8 +218,8 @@ async function run() {
     // V4-01: Comprobación 1 — Texto v4 íntegro, 13 apartados, datos reales y pendientes
     // -----------------------------------------------------------------------
     await test('V4-01 Texto v4 contiene los 13 apartados obligatorios, refleja los tratamientos reales y marca los pendientes sin inventar datos', () => {
-      assert.equal(PROTECCION_DATOS_AVISO_VERSION, '2026-11-27-v4');
-      assert.equal(PROTECCION_DATOS_TEXTO_ID, 'aviso-proteccion-datos-ug-us-2026-11-27-v4');
+      assert.equal(PROTECCION_DATOS_AVISO_VERSION, '2026-12-02-v5');
+      assert.equal(PROTECCION_DATOS_TEXTO_ID, 'aviso-proteccion-datos-ug-us-2026-12-02-v5');
       assert.equal(PROTECCION_DATOS_AVISO_ESTADO, 'PREPARADO_LOCAL_PENDIENTE_REVISION_JURIDICA');
       assert.equal(PROTECCION_DATOS_AVISO_SECCIONES.length, 13);
 
@@ -265,7 +265,6 @@ async function run() {
         'permutas',
         'compensaciones',
         'chat',
-        'matrículas',
         'auditoría',
         'IP',
         'User-Agent',
@@ -277,7 +276,7 @@ async function run() {
       }
 
       // Proveedores comprobados y regiones/transferencias pendientes sin falsas promesas
-      for (const proveedor of ['Firebase', 'Cloud Firestore', 'Vercel', 'Gemini API', 'Gmail API', 'jsDelivr', 'Tesseract.js', 'WhatsApp']) {
+      for (const proveedor of ['Firebase', 'Cloud Firestore', 'Vercel', 'Gmail API', 'WhatsApp']) {
         assert.ok(texto.includes(proveedor), `Falta mención al proveedor real "${proveedor}" en v4`);
       }
       assert.ok(texto.includes('No se afirma que los datos se almacenen exclusivamente en España ni en la Unión Europea'));
@@ -412,12 +411,13 @@ async function run() {
       });
       assert.equal(estadoAntes.status, 200);
       assert.equal(estadoAntes.body.aceptadoVigente, false);
-      assert.equal(estadoAntes.body.versionVigente, '2026-11-27-v4');
-      assert.equal(estadoAntes.body.aceptacionActual.version, '2026-11-27-v3');
+      assert.equal(estadoAntes.body.versionVigente, '2026-12-02-v5');
+      assert.equal(estadoAntes.body.aceptacionActual.version, '2026-11-27-v4');
       assert.deepEqual(
         estadoAntes.body.historialAceptaciones.map((h: any) => h.version),
-        ['2026-11-27-v1', '2026-11-27-v2', '2026-11-27-v3']
+        ['2026-11-27-v1', '2026-11-27-v2', '2026-11-27-v3', '2026-11-27-v4']
       );
+      const constanciasAnteriores = structuredClone(estadoAntes.body.historialAceptaciones);
 
       // Intentar confirmar versión obsoleta v3 -> HTTP 409
       const obsolete = await httpReq(baseUrl, 'POST', '/api/proteccion-datos/aceptar', {
@@ -429,7 +429,7 @@ async function run() {
         },
       });
       assert.equal(obsolete.status, 409);
-      assert.equal(obsolete.body.requiredVersion, '2026-11-27-v4');
+      assert.equal(obsolete.body.requiredVersion, '2026-12-02-v5');
 
       // Confirmar lectura de v4 -> HTTP 201 y el historial completo v1/v2/v3/v4 queda conservado
       const okV4 = await httpReq(baseUrl, 'POST', '/api/proteccion-datos/aceptar', {
@@ -442,11 +442,13 @@ async function run() {
       });
       assert.equal(okV4.status, 201);
       assert.equal(okV4.body.proteccionDatos.aceptadoVigente, true);
-      assert.equal(okV4.body.proteccionDatos.aceptacionActual.version, '2026-11-27-v4');
+      assert.equal(okV4.body.proteccionDatos.aceptacionActual.version, '2026-12-02-v5');
       assert.deepEqual(
         okV4.body.proteccionDatos.historialAceptaciones.map((h: any) => h.version),
-        ['2026-11-27-v1', '2026-11-27-v2', '2026-11-27-v3', '2026-11-27-v4']
+        ['2026-11-27-v1', '2026-11-27-v2', '2026-11-27-v3', '2026-11-27-v4', '2026-12-02-v5']
       );
+      assert.deepEqual(okV4.body.proteccionDatos.historialAceptaciones.slice(0, 4), constanciasAnteriores,
+        'Las constancias anteriores deben conservar todos sus campos, no solo la versión');
 
       // El administrador puede aprobar ahora la propuesta voluntaria "Carlos" sin romper constancias
       const propuestas = await httpReq(baseUrl, 'GET', '/api/admin/alias/propuestas?estado=PENDIENTE_REVISION', {
@@ -461,7 +463,7 @@ async function run() {
       assert.equal(aprob.status, 200);
       const cuentaFinal = await store.getAccountByUid('u-ug-v4');
       assert.equal(cuentaFinal?.alias, 'Carlos');
-      assert.equal(cuentaFinal?.proteccionDatosVersionAceptada, '2026-11-27-v4');
+      assert.equal(cuentaFinal?.proteccionDatosVersionAceptada, '2026-12-02-v5');
     });
 
     // -----------------------------------------------------------------------
@@ -470,8 +472,8 @@ async function run() {
     await test('V4-06 Aviso v4 accesible permanentemente sin sesión en API y desde LoginPage, UserPortalPage y Header', async () => {
       const publicNotice = await httpReq(baseUrl, 'GET', '/api/proteccion-datos/aviso');
       assert.equal(publicNotice.status, 200);
-      assert.equal(publicNotice.body.version, '2026-11-27-v4');
-      assert.equal(publicNotice.body.textoId, 'aviso-proteccion-datos-ug-us-2026-11-27-v4');
+      assert.equal(publicNotice.body.version, '2026-12-02-v5');
+      assert.equal(publicNotice.body.textoId, 'aviso-proteccion-datos-ug-us-2026-12-02-v5');
       assert.equal(publicNotice.body.estadoAviso, 'PREPARADO_LOCAL_PENDIENTE_REVISION_JURIDICA');
       assert.equal(publicNotice.body.secciones.length, 13);
       assert.equal(publicNotice.body.titulo, PROTECCION_DATOS_AVISO_TITULO);
@@ -500,7 +502,7 @@ async function run() {
     // -----------------------------------------------------------------------
     await test('V4-07 firestore.rules alineado localmente con v4 vigente (sin despliegue en producción)', () => {
       const rules = fs.readFileSync(path.join(REPO_ROOT, 'firestore.rules'), 'utf8');
-      assert.ok(rules.includes("return '2026-11-27-v4';"));
+      assert.ok(rules.includes("return '2026-12-02-v5';"));
       assert.ok(!rules.includes("return '2026-11-27-v3';"));
     });
   } finally {

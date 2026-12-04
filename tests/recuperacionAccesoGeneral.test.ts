@@ -1197,7 +1197,7 @@ async function run() {
         .digest('hex');
       assert.equal(
         rulesSha,
-        '55482fe4bce52416f041490dd2a1dcdd29dc65fc85685f59b67bdc9a5b29ba24',
+        'c8cb441b47b84ce5b5532ee6e3b369de68f7df7ffd00ea0fb78635ad4bdc346c',
         'firestore.rules NO debe haberse modificado'
       );
 
@@ -1207,7 +1207,7 @@ async function run() {
         .digest('hex');
       assert.equal(
         avisoSha,
-        '09868a8a1dd5f5d7274f422b2a5862e578119d8c504a7d769ba90ffd432dd666',
+        '4ed5ff484215b922061684ac33d7f9b5e3758f25ee666bf0c26ae5fb20118643',
         'proteccionDatosAviso.ts NO debe haberse modificado'
       );
 

@@ -2465,28 +2465,25 @@ export async function createFirebaseAdminServerStore(
       },
 
       async saveDataProtectionAcceptance(record: DataProtectionAcceptanceRecord) {
-        const batch = adminDb.batch();
         const docRef = adminDb.collection('aceptaciones_proteccion_datos').doc(record.uid);
-        const histRef = docRef.collection('historial').doc(`${record.version}_${Date.now()}`);
+        const histRef = docRef.collection('historial').doc(`${record.version}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`);
         const cuentaRef = adminDb.collection('cuentas').doc(record.uid);
-
-        batch.set(docRef, {
-          ...record,
-          serverTimestamp: firestoreMod.FieldValue.serverTimestamp(),
-        });
-        batch.create(histRef, {
-          ...record,
-          serverTimestamp: firestoreMod.FieldValue.serverTimestamp(),
-        });
-        batch.set(
-          cuentaRef,
-          {
+        await adminDb.runTransaction(async (tx) => {
+          const current = await tx.get(docRef);
+          if (current.exists && current.data()?.version !== record.version) {
+            const old = current.data()!;
+            const history = await tx.get(docRef.collection('historial').where('version', '==', old.version));
+            if (!history.docs.some((item) => canonicalJsonStringify(item.data()) === canonicalJsonStringify(old))) {
+              throw Object.assign(new Error('Constancia histórica sin copia idéntica verificable.'), { code: 'DP_PREVIOUS_RECORD_NOT_PRESERVED' });
+            }
+          }
+          tx.set(docRef, { ...record, serverTimestamp: firestoreMod.FieldValue.serverTimestamp() });
+          tx.create(histRef, { ...record, serverTimestamp: firestoreMod.FieldValue.serverTimestamp() });
+          tx.set(cuentaRef, {
             proteccionDatosVersionAceptada: record.version,
             proteccionDatosFechaAceptacion: record.fechaHoraAceptacion,
-          },
-          { merge: true }
-        );
-        await batch.commit();
+          }, { merge: true });
+        });
       },
 
       async listDataProtectionAcceptances() {

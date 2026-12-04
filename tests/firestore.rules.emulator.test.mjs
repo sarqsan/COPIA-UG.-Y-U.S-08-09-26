@@ -19,13 +19,14 @@
  */
 
 import fs from 'node:fs';
+import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(CURRENT_DIR, '..');
 const RULES_PATH = path.join(REPO_ROOT, 'firestore.rules');
-const CURRENT_DP_VERSION = '2026-11-27-v4';
+const CURRENT_DP_VERSION = '2026-12-02-v5';
 
 async function main() {
   let testing;
@@ -817,7 +818,7 @@ async function main() {
     // 13. ZERO-IAM: auth_links (cuentas heredadas), Aviso v4 con SHA-256, propuestas_alias, rate_limits monotónicos,
     //     sesiones_revocadas append-only, fragmentos de respaldo >1 MiB y proyecciones mínimas
     section('13. zero-iam-rules');
-    const V4_SHA256 = 'd8e02236cd0a4c1fc1ddfb7f8ffaccc412976bd618a40a093c5143f8c4859ab6';
+    const V4_SHA256 = 'd8dbaefe344b2c6004f7492003c0ce45c2de1e2650bc1cd9f4157a7f13053545';
 
     // 13.1 auth_links: solo ADMIN puede crear/listar; usuario vinculado resuelve su cuenta heredada y personaId
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
@@ -898,7 +899,7 @@ async function main() {
       legacyLinkedDb.doc('aceptaciones_proteccion_datos/legacy-us-99').set({
         uid: 'legacy-us-99',
         version: CURRENT_DP_VERSION,
-        textoId: 'aviso-proteccion-datos-ug-us-2026-11-27-v4',
+        textoId: 'aviso-proteccion-datos-ug-us-2026-12-02-v5',
         textoSha256: '0'.repeat(64),
         estado: 'ACEPTADO',
         fechaHoraAceptacion: '2026-11-28T10:00:00.000Z',
@@ -908,7 +909,7 @@ async function main() {
       legacyLinkedDb.doc('aceptaciones_proteccion_datos/legacy-us-99').set({
         uid: 'legacy-us-99',
         version: CURRENT_DP_VERSION,
-        textoId: 'aviso-proteccion-datos-ug-us-2026-11-27-v4',
+        textoId: 'aviso-proteccion-datos-ug-us-2026-12-02-v5',
         textoSha256: V4_SHA256,
         estado: 'ACEPTADO',
         fechaHoraAceptacion: '2026-11-28T10:00:00.000Z',
@@ -1183,17 +1184,21 @@ async function main() {
         fechaHora: '2026-11-28T12:00:00.000Z',
       })
     );
-    // 4) Actualización de puntero Aviso v3 -> v4 con SHA-256 exacto (y bloqueo posterior una vez en v4)
-    await assertSucceeds(
-      legacyUgDb.doc('aceptaciones_proteccion_datos/legacy-ug-88').set({
-        uid: 'legacy-ug-88',
-        version: CURRENT_DP_VERSION,
-        textoId: 'aviso-proteccion-datos-ug-us-2026-11-27-v4',
-        textoSha256: V4_SHA256,
-        estado: 'ACEPTADO',
-        fechaHoraAceptacion: '2026-11-28T12:01:00.000Z',
-      })
-    );
+    // El puntero no puede sobrescribir el único registro histórico.
+    const previousRef = legacyUgDb.doc('aceptaciones_proteccion_datos/legacy-ug-88');
+    const previous = (await previousRef.get()).data();
+    const nextAcceptance = {
+      uid: 'legacy-ug-88', version: CURRENT_DP_VERSION,
+      textoId: 'aviso-proteccion-datos-ug-us-2026-12-02-v5',
+      textoSha256: V4_SHA256, estado: 'ACEPTADO', fechaHoraAceptacion: '2026-11-28T12:01:00.000Z',
+    };
+    await assertFails(previousRef.set(nextAcceptance));
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await ctx.firestore().doc('aceptaciones_proteccion_datos/legacy-ug-88/historial/2026-09-01-v3').set(previous);
+    });
+    await assertSucceeds(previousRef.set(nextAcceptance));
+    const preserved = await legacyUgDb.doc('aceptaciones_proteccion_datos/legacy-ug-88/historial/2026-09-01-v3').get();
+    assert.deepEqual(preserved.data(), previous);
     await assertFails(
       legacyUgDb.doc('aceptaciones_proteccion_datos/legacy-ug-88').update({ estado: 'REVOCADO' })
     );
@@ -1394,7 +1399,7 @@ async function main() {
       adminLegacyBootDb.doc('aceptaciones_proteccion_datos/admin-legacy-boot').set({
         uid: 'admin-legacy-boot',
         version: CURRENT_DP_VERSION,
-        textoId: 'aviso-proteccion-datos-ug-us-2026-11-27-v4',
+        textoId: 'aviso-proteccion-datos-ug-us-2026-12-02-v5',
         textoSha256: V4_SHA256,
         estado: 'ACEPTADO',
         fechaHoraAceptacion: '2026-11-28T00:00:00.000Z',
@@ -1406,7 +1411,7 @@ async function main() {
         .set({
           uid: 'admin-legacy-boot',
           version: CURRENT_DP_VERSION,
-          textoId: 'aviso-proteccion-datos-ug-us-2026-11-27-v4',
+          textoId: 'aviso-proteccion-datos-ug-us-2026-12-02-v5',
           textoSha256: V4_SHA256,
           estado: 'ACEPTADO',
           fechaHoraAceptacion: '2026-11-28T00:00:00.000Z',

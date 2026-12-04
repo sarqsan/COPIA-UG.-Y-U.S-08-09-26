@@ -340,7 +340,7 @@ async function run() {
           });
           assert.equal(rAviso.status, 200);
           assert.ok(rAviso.contentType.includes('application/json'));
-          assert.equal(rAviso.json?.textoId, 'aviso-proteccion-datos-ug-us-2026-11-27-v4');
+          assert.equal(rAviso.json?.textoId, 'aviso-proteccion-datos-ug-us-2026-12-02-v5');
 
           // POST /api/admin/indices/sincronizar (3 segmentos, sin Bearer -> 401 JSON)
           const rSync = await httpRequestJson(baseUrl, 'POST', '/api/admin/indices/sincronizar', {
