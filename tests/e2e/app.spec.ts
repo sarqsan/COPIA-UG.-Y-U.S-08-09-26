@@ -873,4 +873,58 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     const afterImport = await Promise.all(['personas', 'cuentas', 'cuadrantes', 'solicitudes_cambio', 'ausencias_us'].map(snapshot));
     expect(afterImport).toEqual(beforeImport);
   });
+
+  test('U.S. publica servicios y compensación sin modificar personal ni cuentas', async ({ page, request }) => {
+    const headers = { Authorization: `Bearer ${TOKENS['e2eadmin'].idToken}`, 'Content-Type': 'application/json' };
+    const str = (value: string) => ({ stringValue: value });
+    const snapshot = async (collection: string) => {
+      const res = await request.get(`${EMULATOR_REST}/${collection}`, { headers });
+      expect(res.status()).toBe(200);
+      return ((await res.json()).documents || []).map(d => ({ name: d.name, fields: d.fields })).sort((a, b) => a.name.localeCompare(b.name));
+    };
+    for (let i = 0; i < 16; i++) {
+      const id = `e2e-us-nueva-${String(i).padStart(2, '0')}`;
+      const fields = {
+        id: str(id), nombre: str(`ZZ E2E US NUEVA ${i}`), empleo: str(i < 8 ? 'ROL 1' : 'ROL 2'),
+        grupo: str('US_SEGURIDAD'), tipoServicio: str('US'), activo: { booleanValue: true },
+        ordenRotacion: { integerValue: String(i + 1) }, fechaCreacion: str('2026-01-01T00:00:00Z'),
+        fechaActualizacion: str('2026-01-01T00:00:00Z'),
+      };
+      expect((await request.patch(`${EMULATOR_REST}/personas/${id}`, { headers, data: { fields } })).status()).toBe(200);
+    }
+    const compensationId = 'e2e-compensacion-pendiente';
+    const compensationUrl = `${EMULATOR_REST}/imaginarias_activadas_us/${compensationId}`;
+    const compensationFields = {
+      id: str(compensationId), personaId: str('e2e-us-nueva-00'), personaNombre: str('ZZ E2E US NUEVA 0'),
+      fechaImaginariaActivada: str('2027-02-20'), fechaActivacion: str('2027-02-20T09:00:00Z'),
+      compensada: { booleanValue: false },
+    };
+    expect((await request.patch(compensationUrl, { headers, data: { fields: compensationFields } })).status()).toBe(200);
+    await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
+    await page.locator('#btn-switch-us').click();
+    await page.getByRole('button', { name: /Cuadrante Maestro/i }).click();
+    await page.getByRole('button', { name: 'Nuevo Cuadrante U.S. (12h)' }).click();
+    const dates = page.locator('input[type=date]');
+    await dates.nth(0).fill('2027-03-01');
+    await dates.nth(1).fill('2027-03-14');
+    await page.getByRole('button', { name: 'Generar Cuadrante U.S. (12h)' }).click();
+    const confirm = page.getByRole('button', { name: 'Confirmar y Activar Cuadrante' });
+    await expect(confirm).toBeEnabled({ timeout: 30000 });
+    const [personas, cuentas, cuadrantes] = await Promise.all(['personas', 'cuentas', 'cuadrantes'].map(snapshot));
+    await confirm.click();
+    await expect.poll(async () => (await snapshot('cuadrantes')).length, { timeout: 30000 }).toBe(cuadrantes.length + 1);
+    expect(await snapshot('personas')).toEqual(personas);
+    expect(await snapshot('cuentas')).toEqual(cuentas);
+    const comp = (await (await request.get(compensationUrl, { headers })).json()).fields;
+    expect(comp.compensada.booleanValue).toBe(true);
+    expect(comp.cuadranteCompensacionId.stringValue).toBeTruthy();
+    expect(comp.fechaCompensacion.stringValue).toMatch(/^2027-03-/);
+    const services = await request.get(`${EMULATOR_REST}/cuadrantes/${comp.cuadranteCompensacionId.stringValue}/servicios`, { headers });
+    expect(services.status()).toBe(200);
+    const documents = (await services.json()).documents || [];
+    expect(documents).toHaveLength(14);
+    const matchingDay = documents.find(d => d.fields.fecha.stringValue === comp.fechaCompensacion.stringValue);
+    expect(matchingDay.fields.ausencias.arrayValue.values.some(a => a.mapValue.fields.personaId.stringValue === 'e2e-us-nueva-00')).toBe(true);
+  });
+
 });
