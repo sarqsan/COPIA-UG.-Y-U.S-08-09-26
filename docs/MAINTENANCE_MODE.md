@@ -29,6 +29,8 @@ Son imprescindibles para entrar, renovar sesión y cerrar sesión. No permiten m
 
 Las pestañas que ya tenían cargada una versión anterior no se recargan automáticamente: pueden seguir mostrando la interfaz anterior y las lecturas existentes siguen permitidas por las reglas. Las reglas de mantenimiento son necesarias para bloquear sus escrituras operativas; debe avisarse a los usuarios de que recarguen o cierren la aplicación. El endpoint de estado es de diagnóstico y no actualiza por sí solo el cliente antiguo.
 
+Para facilitar la verificación, las lecturas de cuadrantes, sus servicios y patrullas en el cliente de mantenimiento no mezclan la caché local con resultados del servidor: si una consulta falla, llega sólo de caché o contiene escrituras pendientes, se informa del problema y no se presentan esos resultados como confirmados. La caché existente no se borra. Esto no valida por sí solo todos los demás tipos de datos ni sustituye la comprobación con datos reales.
+
 ## Activación
 
 **No activar ni publicar** hasta que la suite del emulador oficial y una comprobación real de acceso ADMIN/usuarios hayan pasado.

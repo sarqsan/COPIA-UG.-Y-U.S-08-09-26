@@ -11,6 +11,7 @@ import {
   orderBy,
 } from 'firebase/firestore';
 import { db, FIREBASE_RUNTIME_ENV } from '../firebase/config';
+import { MAINTENANCE_MODE } from '../constants/maintenance';
 import {
   CuadranteMaestro,
   ServicioDia,
@@ -229,6 +230,13 @@ const fetchCuadrantes = async (options?: { tipoServicio?: TipoServicio }): Promi
             ];
 
       const settled = await Promise.allSettled(unitQueries.map((uq) => getDocs(uq)));
+      if (MAINTENANCE_MODE) {
+        const rejected = settled.find((result) => result.status === 'rejected') as PromiseRejectedResult | undefined;
+        if (rejected) throw rejected.reason;
+        if (settled.some((result) => result.status === 'fulfilled' && (result.value.metadata.fromCache || result.value.metadata.hasPendingWrites))) {
+          throw Object.assign(new Error('Consulta de cuadrantes sin confirmación del servidor.'), { code: 'unavailable' });
+        }
+      }
       let allSuccessfulFromCache = true;
       let totalDocs = 0;
       let successfulQueries = 0;
@@ -264,6 +272,9 @@ const fetchCuadrantes = async (options?: { tipoServicio?: TipoServicio }): Promi
       const q = query(colRef, orderBy('fechaCreacion', 'desc'));
       const snapshot = await getDocs(q);
       recordFirestoreRead('cuadrantes', 'getDocs', snapshot.size);
+      if (MAINTENANCE_MODE && (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites)) {
+        throw Object.assign(new Error('Consulta de cuadrantes sin confirmación del servidor.'), { code: 'unavailable' });
+      }
       globalFromCacheOnly = snapshot.metadata.fromCache && snapshot.empty;
       snapshot.forEach((docSnap) => {
         const item = docSnap.data() as CuadranteMaestro & { eliminadoLogico?: boolean };
@@ -272,6 +283,16 @@ const fetchCuadrantes = async (options?: { tipoServicio?: TipoServicio }): Promi
           byId.set(norm.id, norm);
         }
       });
+    }
+
+    // En mantenimiento la verificación muestra únicamente documentos que han
+    // llegado del servidor, sin mezclar ni sobrescribir la caché del dispositivo.
+    if (MAINTENANCE_MODE) {
+      clearDataAccessIssue('cuadrantes');
+      lastCuadrantesLoadState = successState();
+      return Array.from(byId.values()).sort(
+        (a, b) => new Date(b.fechaCreacion || 0).getTime() - new Date(a.fechaCreacion || 0).getTime()
+      );
     }
 
     const fromCacheOnly = options?.tipoServicio ? unitServedFromCacheOnly : globalFromCacheOnly;
@@ -352,6 +373,10 @@ const fetchCuadrantes = async (options?: { tipoServicio?: TipoServicio }): Promi
     return [];
   } catch (err: any) {
     reportDataAccessIssue('cuadrantes', err);
+    if (MAINTENANCE_MODE) {
+      lastCuadrantesLoadState = errorState('No se han podido verificar los cuadrantes en el servidor.');
+      return [];
+    }
     console.warn('Lectura Firestore de cuadrantes diferida (usando memoria):', err.message || err);
     lastCuadrantesLoadState =
       memoryCuadrantesCache.length > 0
@@ -404,13 +429,18 @@ export const getCuadranteById = async (
   try {
     const docRef = doc(db, CUADRANTES_COLLECTION, cuadranteId);
     const docSnap = await getDoc(docRef);
+    if (MAINTENANCE_MODE && (docSnap.metadata.fromCache || docSnap.metadata.hasPendingWrites)) {
+      throw Object.assign(new Error('Cuadrante sin confirmación del servidor.'), { code: 'unavailable' });
+    }
     if (docSnap.exists()) {
       return normalizeCuadrante(docSnap.data());
     }
   } catch (err: any) {
+    if (MAINTENANCE_MODE) reportDataAccessIssue('cuadrantes', err);
     console.warn('Lectura de cuadrante individual diferida:', err.message || err);
   }
 
+  if (MAINTENANCE_MODE) return null;
   const found = memoryCuadrantesCache.find((c) => c.id === cuadranteId);
   return found ? normalizeCuadrante(found) : null;
 };
@@ -427,6 +457,16 @@ const fetchServiciosByCuadranteId = async (
     const q = query(srvCol, orderBy('fecha', 'asc'));
     const snapshot = await getDocs(q);
     recordFirestoreRead('servicios', 'getDocs', snapshot.size);
+    if (MAINTENANCE_MODE) {
+      if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) {
+        throw Object.assign(new Error('Servicios sin confirmación del servidor.'), { code: 'unavailable' });
+      }
+      const confirmed: ServicioDia[] = [];
+      snapshot.forEach((docSnap) => confirmed.push(docSnap.data() as ServicioDia));
+      clearDataAccessIssue('cuadrantes');
+      serviciosLoadStates.set(cuadranteId, successState());
+      return confirmed;
+    }
     const servedFromCacheOnly = snapshot.metadata.fromCache && snapshot.empty;
     const servedFromCacheWithData = snapshot.metadata.fromCache && !snapshot.empty;
     if (servedFromCacheWithData) {
@@ -473,6 +513,10 @@ const fetchServiciosByCuadranteId = async (
   } catch (err: any) {
     readFailed = true;
     reportDataAccessIssue('cuadrantes', err);
+    if (MAINTENANCE_MODE) {
+      serviciosLoadStates.set(cuadranteId, errorState('No se han podido verificar los servicios en el servidor.'));
+      return [];
+    }
     console.warn('Lectura de servicios de cuadrante diferida (usando memoria):', err.message || err);
   }
 

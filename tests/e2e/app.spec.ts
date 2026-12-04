@@ -468,7 +468,20 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     await expect(page.getByRole('button', { name: 'Cerrar sesión' })).toBeVisible();
   });
 
-  test('ADMIN accede y consulta datos sintéticos con aviso de solo lectura', async ({ page }) => {
+  test('ADMIN consulta datos confirmados sin confundirlos con caché antigua', async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('cuadrantes_maestros_cache_v9', JSON.stringify([{
+        id: 'e2e-local-antiguo', nombre: 'ZZ E2E Cuadrante solo en caché', tipoServicio: 'GUARDIA',
+        fechaInicio: '2026-01-01', fechaFin: '2026-01-01', fechaCreacion: '2026-01-01T00:00:00Z',
+        totalDias: 1, totalPersonas: 1, totalRol1: 1, totalRol2: 0, estado: 'ACTIVO',
+      }]));
+      localStorage.setItem('patrullas_cache_v1', JSON.stringify([{
+        id: 'e2e-patrulla-local-antigua', numeroSecuencial: 22222,
+        fecha: new Date().toISOString().slice(0, 10), hora: '17:00', tipoJornada: 'NOCHE',
+        personaId: 'e2e-p-gu1', personaNombre: 'ZZ E2E Patrulla solo en caché',
+        personaEmpleo: 'ROL 1', estado: 'PROGRAMADA',
+      }]));
+    });
     const syncRequests: string[] = [];
     const backupWriteWarnings: string[] = [];
     page.on('request', (req) => {
@@ -485,8 +498,10 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     await expect(page.getByText('ZZ E2E Guardia Uno').first()).toBeVisible();
     await page.getByRole('button', { name: /Cuadrante Maestro/i }).click();
     await expect(page.getByRole('heading', { name: 'ZZ E2E Cuadrante actualizado' })).toBeVisible({ timeout: 30000 });
+    await expect(page.getByRole('heading', { name: 'ZZ E2E Cuadrante solo en caché' })).toHaveCount(0);
     await page.getByRole('button', { name: /Patrullas U.G./i }).click();
     await expect(page.getByText('ZZ E2E Patrulla actual').first()).toBeVisible({ timeout: 30000 });
+    await expect(page.getByText('ZZ E2E Patrulla solo en caché')).toHaveCount(0);
     await expect(page.getByText(/Lectura obligatoria del Aviso de Privacidad/i)).toHaveCount(0);
     expect(syncRequests).toEqual([]);
     expect(backupWriteWarnings).toEqual([]);

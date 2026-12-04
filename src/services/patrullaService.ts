@@ -10,6 +10,7 @@ import {
   limit,
 } from 'firebase/firestore';
 import { db, FIREBASE_RUNTIME_ENV } from '../firebase/config';
+import { MAINTENANCE_MODE } from '../constants/maintenance';
 import { Persona, Empleo } from '../types';
 import { assertNotImpersonating } from '../utils/impersonationGuard';
 import {
@@ -484,11 +485,15 @@ export const getPatrullas = async (filtro?: {
   personaId?: string;
   estado?: EstadoPatrulla;
 }): Promise<Patrulla[]> => {
+  let confirmedForMaintenance: Patrulla[] | null = null;
   try {
     const colRef = collection(db, PATRULLAS_COLLECTION);
     const q = query(colRef, orderBy('numeroSecuencial', 'asc'));
     const snap = await getDocs(q);
     recordFirestoreRead('patrullas', 'getDocs', snap.size);
+    if (MAINTENANCE_MODE && (snap.metadata.fromCache || snap.metadata.hasPendingWrites)) {
+      throw Object.assign(new Error('Patrullas sin confirmación del servidor.'), { code: 'unavailable' });
+    }
 
     const items: Patrulla[] = [];
     snap.forEach((docSnap) => {
@@ -498,19 +503,21 @@ export const getPatrullas = async (filtro?: {
       }
     });
     clearDataAccessIssue('patrullas');
+    if (MAINTENANCE_MODE) confirmedForMaintenance = items;
     if (
-      items.length > 0 ||
-      (!snap.metadata.fromCache && FIREBASE_RUNTIME_ENV.envType !== 'NODE_TSX_TEST')
+      !MAINTENANCE_MODE && (items.length > 0 ||
+      (!snap.metadata.fromCache && FIREBASE_RUNTIME_ENV.envType !== 'NODE_TSX_TEST'))
     ) {
       memoryPatrullasCache = items;
       saveLocalStorage();
     }
   } catch (err) {
     reportDataAccessIssue('patrullas', err);
+    if (MAINTENANCE_MODE) return [];
     console.warn('Error al cargar patrullas desde Firestore, usando caché local:', err);
   }
 
-  let res = [...memoryPatrullasCache];
+  let res = MAINTENANCE_MODE ? [...(confirmedForMaintenance || [])] : [...memoryPatrullasCache];
   if (filtro?.fechaInicio) {
     res = res.filter((p) => p.fecha >= filtro.fechaInicio!);
   }
