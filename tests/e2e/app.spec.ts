@@ -669,4 +669,60 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     expect((await doc.json()).fields.eliminadoLogico.booleanValue).toBe(true);
     expect((await request.get(`${EMULATOR_REST}/cuadrantes/e2e-maint-cuadrante/servicios/e2e-servicio`, { headers })).status()).toBe(200);
   });
+
+  test('baja masiva U.G. conserva servicios y no modifica U.S.', async ({ page, request }) => {
+    const headers = { Authorization: `Bearer ${TOKENS['e2eadmin'].idToken}`, 'Content-Type': 'application/json' };
+    const ids = ['e2e-baja-ug-1', 'e2e-baja-ug-2', 'e2e-baja-us-1'];
+    const now = new Date().toISOString();
+    const str = (value: string) => ({ stringValue: value });
+    for (const id of ids) {
+      const us = id.includes('-us-');
+      const fields = {
+        id: str(id), nombre: str(`ZZ E2E ${id}`), cicloId: str('E2E-2026-A'),
+        tipoServicio: str(us ? 'US' : 'GUARDIA'), grupo: str(us ? 'US_SEGURIDAD' : 'U.G.'),
+        fechaInicio: str(now.slice(0, 10)), fechaFin: str(now.slice(0, 10)),
+        fechaCreacion: str(now), estado: str('CONFIRMADO'),
+        totalDias: { integerValue: '1' }, totalPersonas: { integerValue: '1' },
+        totalRol1: { integerValue: '1' }, totalRol2: { integerValue: '0' },
+        metricasEquilibrio: { mapValue: { fields: {} } },
+      };
+      expect((await request.patch(`${EMULATOR_REST}/cuadrantes/${id}`, { headers, data: { fields } })).status()).toBe(200);
+      const service = { fields: { id: str('e2e-historico'), cuadranteId: str(id), observaciones: str('ZZ E2E servicio preservado') } };
+      expect((await request.patch(`${EMULATOR_REST}/cuadrantes/${id}/servicios/e2e-historico`, { headers, data: service })).status()).toBe(200);
+    }
+    const usBefore = await (await request.get(`${EMULATOR_REST}/cuadrantes/${ids[2]}`, { headers })).json();
+    const servicesBefore = await Promise.all(ids.map(async (id) =>
+      (await (await request.get(`${EMULATOR_REST}/cuadrantes/${id}/servicios/e2e-historico`, { headers })).json()).fields
+    ));
+
+    await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
+    await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
+    await page.getByRole('button', { name: /Cuadrante Maestro/i }).click();
+    await expect(page.getByRole('heading', { name: 'ZZ E2E e2e-baja-ug-1' })).toBeVisible({ timeout: 30000 });
+    await page.getByTitle('Eliminar todos los cuadrantes existentes').click();
+    await expect(page.getByRole('heading', { name: '¿Limpiar todos los cuadrantes?' })).toBeVisible();
+    await page.getByRole('button', { name: 'Cancelar', exact: true }).click();
+    for (const id of ids.slice(0, 2)) {
+      const before = await request.get(`${EMULATOR_REST}/cuadrantes/${id}`, { headers });
+      expect((await before.json()).fields.eliminadoLogico?.booleanValue).not.toBe(true);
+    }
+    await page.getByTitle('Eliminar todos los cuadrantes existentes').click();
+    await page.getByRole('button', { name: 'Eliminar Todos', exact: true }).click();
+    await expect(page.getByRole('heading', { name: '¿Limpiar todos los cuadrantes?' })).toHaveCount(0, { timeout: 30000 });
+    for (const id of ids.slice(0, 2)) {
+      const after = await request.get(`${EMULATOR_REST}/cuadrantes/${id}`, { headers });
+      expect(after.status()).toBe(200);
+      const fields = (await after.json()).fields;
+      expect(fields.eliminadoLogico.booleanValue).toBe(true);
+      expect(fields.estado.stringValue).toBe('ARCHIVADO');
+    }
+    const usAfter = await request.get(`${EMULATOR_REST}/cuadrantes/${ids[2]}`, { headers });
+    expect(usAfter.status()).toBe(200);
+    expect((await usAfter.json()).fields).toEqual(usBefore.fields);
+    for (const [index, id] of ids.entries()) {
+      const after = await request.get(`${EMULATOR_REST}/cuadrantes/${id}/servicios/e2e-historico`, { headers });
+      expect(after.status()).toBe(200);
+      expect((await after.json()).fields).toEqual(servicesBefore[index]);
+    }
+  });
 });
