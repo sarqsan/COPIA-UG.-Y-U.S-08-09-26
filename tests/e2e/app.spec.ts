@@ -776,7 +776,7 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     const modal = page.locator('div.fixed').filter({ has: page.getByRole('heading', { name: 'Edición de Asignación U.S. (12 Horas)' }) });
     await expect(modal).toBeVisible();
     await modal.locator('select').first().selectOption('e2e-p-us2');
-    await modal.locator('textarea').fill('Ajuste sintético autorizado');
+    await modal.getByPlaceholder(/Cobertura por necesidad del servicio/).fill('Ajuste sintético autorizado');
     await modal.getByRole('button', { name: 'Guardar Ajuste' }).click();
     await expect(modal).toHaveCount(0, { timeout: 30000 });
     const after = (await (await request.get(serviceUrl, { headers })).json()).fields;
@@ -834,7 +834,7 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     };
     const before = await Promise.all(['personas', 'cuentas', 'cuadrantes'].map(snapshot));
     await confirm.click();
-    await expect(confirm).toHaveCount(0, { timeout: 30000 });
+    await expect.poll(async () => (await snapshot('cuadrantes')).length, { timeout: 30000 }).toBe(before[2].length + 1);
     const after = await Promise.all(['personas', 'cuentas', 'cuadrantes'].map(snapshot));
     expect(after[0]).toEqual(before[0]);
     expect(after[1]).toEqual(before[1]);

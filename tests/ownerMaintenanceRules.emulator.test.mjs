@@ -31,6 +31,9 @@ try {
   await assertSucceeds(owner.doc('cuentas/sintetico-owner-cuenta').get());
   await assertSucceeds(owner.doc(`auth_links/${ownerUid}`).get());
   await assertSucceeds(owner.doc('cuadrantes/sintetico-cuadrante').get());
+  // La publicación debe poder comprobar que ni el padre ni un servicio huérfano existen.
+  await assertSucceeds(owner.doc('cuadrantes/sintetico-inexistente').get());
+  await assertSucceeds(owner.doc('cuadrantes/sintetico-inexistente/servicios/sintetico-inexistente').get());
   await assertSucceeds(owner.doc('cuadrantes/sintetico-cuadrante').update({ grupo: 'U.G.' }));
   await assertFails(owner.doc('cuadrantes/sintetico-cuadrante').delete()); // no amplía permisos normales
   await assertFails(admin.doc('cuadrantes/sintetico-cuadrante').get());
