@@ -164,6 +164,32 @@ async function runSuite(): Promise<void> {
     const appRefA = getApps().find((a) => a.name === 'dist-emulator-store-A')!;
     const rawDb = getFirestore(appRefA);
 
+    // Una raíz heredada sin historial no debe desaparecer al actualizarla, tampoco
+    // si dos instancias guardan aceptaciones simultáneamente.
+    const legacyRef = rawDb.doc('aceptaciones_proteccion_datos/constancia-sintetica');
+    const legacy = { uid: 'constancia-sintetica', version: 'v-antigua', estado: 'ACEPTADO', campoHistorico: { conservado: true } };
+    await legacyRef.set(legacy);
+    const nextAcceptance = (version: string) => ({
+      uid: 'constancia-sintetica', version, textoId: `texto-${version}`,
+      textoSha256: 'a'.repeat(64), estado: 'ACEPTADO' as const,
+      fechaHoraAceptacion: '2026-01-01T00:00:00.000Z',
+    });
+    // Un error de serialización antes del commit no puede dejar ni raíz ni archivo a medias.
+    await assert.rejects(storeA.saveDataProtectionAcceptance({
+      ...nextAcceptance('v-invalida'), textoId: undefined as unknown as string,
+    }));
+    assert.deepEqual((await legacyRef.get()).data(), legacy);
+    assert.equal((await legacyRef.collection('historial').get()).size, 0);
+    await Promise.all([
+      storeA.saveDataProtectionAcceptance(nextAcceptance('v-nueva-a')),
+      storeB.saveDataProtectionAcceptance(nextAcceptance('v-nueva-b')),
+    ]);
+    const archive = (await legacyRef.collection('historial').get()).docs.map((d) => d.data());
+    assert.ok(archive.some((d) => d.version === legacy.version && d.campoHistorico?.conservado === true));
+    assert.ok(archive.some((d) => d.version === 'v-nueva-a'));
+    assert.ok(archive.some((d) => d.version === 'v-nueva-b'));
+    assert.ok(['v-nueva-a', 'v-nueva-b'].includes((await legacyRef.get()).data()?.version));
+
     check(storeA.isFirebaseAdminReady, 'storeA debe estar respaldado por Firebase Admin SDK');
     check(storeB.isFirebaseAdminReady, 'storeB debe estar respaldado por Firebase Admin SDK');
 

@@ -1132,8 +1132,13 @@ export function createInMemoryServerStore(initial?: {
     },
 
     async saveDataProtectionAcceptance(record: DataProtectionAcceptanceRecord) {
-      acceptances.set(record.uid, { ...record });
+      const previous = acceptances.get(record.uid);
       const hist = acceptanceHistory.get(record.uid) || [];
+      // La raíz puede ser la única copia de una constancia heredada.
+      if (previous && !hist.some((item) => JSON.stringify(item) === JSON.stringify(previous))) {
+        hist.push({ ...previous });
+      }
+      acceptances.set(record.uid, { ...record });
       hist.push({ ...record });
       acceptanceHistory.set(record.uid, hist);
       const acc = accounts.get(record.uid);
@@ -2465,28 +2470,29 @@ export async function createFirebaseAdminServerStore(
       },
 
       async saveDataProtectionAcceptance(record: DataProtectionAcceptanceRecord) {
-        const batch = adminDb.batch();
         const docRef = adminDb.collection('aceptaciones_proteccion_datos').doc(record.uid);
-        const histRef = docRef.collection('historial').doc(`${record.version}_${Date.now()}`);
+        // IDs independientes del reloj y estables durante los reintentos de la transacción.
+        const previousRef = docRef.collection('historial').doc();
+        const histRef = docRef.collection('historial').doc();
         const cuentaRef = adminDb.collection('cuentas').doc(record.uid);
 
-        batch.set(docRef, {
-          ...record,
-          serverTimestamp: firestoreMod.FieldValue.serverTimestamp(),
-        });
-        batch.create(histRef, {
-          ...record,
-          serverTimestamp: firestoreMod.FieldValue.serverTimestamp(),
-        });
-        batch.set(
-          cuentaRef,
-          {
+        await adminDb.runTransaction(async (tx) => {
+          const previous = await tx.get(docRef);
+          // No interpretar ni reconstruir el registro antiguo: archivar todos sus campos.
+          if (previous.exists) tx.create(previousRef, previous.data()!);
+          tx.set(docRef, {
+            ...record,
+            serverTimestamp: firestoreMod.FieldValue.serverTimestamp(),
+          });
+          tx.create(histRef, {
+            ...record,
+            serverTimestamp: firestoreMod.FieldValue.serverTimestamp(),
+          });
+          tx.set(cuentaRef, {
             proteccionDatosVersionAceptada: record.version,
             proteccionDatosFechaAceptacion: record.fechaHoraAceptacion,
-          },
-          { merge: true }
-        );
-        await batch.commit();
+          }, { merge: true });
+        });
       },
 
       async listDataProtectionAcceptances() {
