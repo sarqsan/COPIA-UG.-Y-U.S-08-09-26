@@ -56,6 +56,16 @@ export function isClientMaintenanceModeEnabled(): boolean {
 
 export const MAINTENANCE_MODE = isClientMaintenanceModeEnabled();
 
+// Contención temporal: la publicación completa desde la interfaz incluye
+// sincronizaciones de personal/cuentas y compensaciones no atómicas con el
+// cuadrante. No sustituye a los permisos Firestore ni a una solución integral.
+export const MAINTENANCE_PUBLICATION_BLOCK_MESSAGE =
+  'La publicación de cuadrantes está temporalmente suspendida durante el mantenimiento: la sincronización de personal, cuentas y compensaciones requiere revisión. No se ha aplicado ningún cambio.';
+
+export function getMaintenancePublicationBlock(enabled = MAINTENANCE_MODE): string | null {
+  return enabled ? MAINTENANCE_PUBLICATION_BLOCK_MESSAGE : null;
+}
+
 export const MAINTENANCE_STATUS_PATH = '/api/maintenance/status';
 
 /** Rutas API que deben seguir disponibles sin sesión durante el mantenimiento. */

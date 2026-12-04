@@ -73,6 +73,7 @@ import {
 } from '../services/cuadranteUSNavidadHelper';
 
 import { useAuth } from '../firebase/context';
+import { getMaintenancePublicationBlock } from '../constants/maintenance';
 import {
   CalendarDays,
   Plus,
@@ -551,6 +552,8 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
 
   // Manejar Confirmación de Simulación U.G.
   const handleConfirmarSimulacionUG = async (sim: CuadranteSimulacionResult) => {
+    const publicationBlock = getMaintenancePublicationBlock();
+    if (publicationBlock) throw new Error(publicationBlock);
     // Si se subió un Excel, validar que la plantilla sea viable antes de sincronizar
     if (creationMode === 'excel' && excelPersonasGeneradas.length > 0) {
       const capacidadExcel = validarCapacidadPlantilla(excelPersonasGeneradas);
@@ -626,6 +629,8 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
 
   // Manejar Confirmación de Simulación U.S.
   const handleConfirmarSimulacionUS = async (simUS: CuadranteSimulacionUSResult) => {
+    const publicationBlock = getMaintenancePublicationBlock();
+    if (publicationBlock) throw new Error(publicationBlock);
     // Si se subió un Excel, actualizar exclusivamente el personal de US
     if (creationMode === 'excel' && excelPersonasGeneradas.length > 0) {
       const allDbPersonas = await getPersonas({ activoOnly: false });

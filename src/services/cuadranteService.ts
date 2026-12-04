@@ -12,7 +12,7 @@ import {
   orderBy,
 } from 'firebase/firestore';
 import { db, FIREBASE_RUNTIME_ENV } from '../firebase/config';
-import { MAINTENANCE_MODE } from '../constants/maintenance';
+import { MAINTENANCE_MODE, getMaintenancePublicationBlock } from '../constants/maintenance';
 import {
   CuadranteMaestro,
   ServicioDia,
@@ -797,6 +797,10 @@ export const confirmarCuadrante = async (
   adminInfo: { uid: string; nombre: string }
 ): Promise<{ success: boolean; cuadranteId?: string; message: string }> => {
   assertNotImpersonating('confirmarCuadrante');
+  // También cubre llamadas indirectas como el planificador, antes de cualquier
+  // escritura del cuadrante o de sincronización automática de cuentas.
+  const publicationBlock = getMaintenancePublicationBlock();
+  if (publicationBlock) return { success: false, message: publicationBlock };
   // Validación previa operativa
   if (!simulacion.validacion.valido) {
     return {
