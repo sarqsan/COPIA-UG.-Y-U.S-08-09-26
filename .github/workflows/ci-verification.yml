@@ -103,6 +103,7 @@ jobs:
           firebase --version
 
       - name: Instalar navegador de pruebas (Chromium)
+        timeout-minutes: 5
         run: npx playwright install --with-deps chromium
 
       - name: Compilación cliente y servidor en modo emulador (VITE_USE_FIREBASE_EMULATORS=true)
