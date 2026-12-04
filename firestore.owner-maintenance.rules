@@ -1,6 +1,6 @@
 // REGLAS DE MANTENIMIENTO PARA UN SOLO UID FIREBASE
 // UID: admin-1-uid
-// Origen firestore.maintenance.rules SHA-256: 255f858ea0c498ca6941bf26cab91a0be31929ec5228e849560a2583fc8b9303
+// Origen firestore.maintenance.rules SHA-256: bd890c3b417c992851bcc7e1e9ee1e66d25e80228a1e4292dd64a2fd9d0190e7
 // Generado por scripts/generateOwnerMaintenanceRules.mjs; validar antes de publicar.
 
 // ============================================================================
@@ -844,9 +844,7 @@ service cloud.firestore {
     match /aceptaciones_proteccion_datos/{uid} {
       allow read: if request.auth != null && request.auth.uid == 'admin-1-uid' && ((isSignedIn() && isSelfAccount(uid)) || isAdmin());
       allow create: if request.auth != null && request.auth.uid == 'admin-1-uid' && (isAdmin() && (isSignedIn() && isSelfAccount(uid) && hasValidDataProtectionAcceptancePayload(uid)));
-      allow update: if request.auth != null && request.auth.uid == 'admin-1-uid' && (isAdmin() && (isSignedIn() && isSelfAccount(uid) &&
-        resource.data.get('version', '') != currentDataProtectionVersion() &&
-        hasValidDataProtectionAcceptancePayload(uid)));
+      allow update: if request.auth != null && request.auth.uid == 'admin-1-uid' && (false);
       allow delete: if request.auth != null && request.auth.uid == 'admin-1-uid' && (false);
 
       match /historial/{versionId} {

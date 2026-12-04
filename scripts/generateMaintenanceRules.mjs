@@ -61,6 +61,9 @@ function renderAllow(indent, ops, condition, trailing = '') {
 function maintenanceCondition(matchPath, ops, originalCondition) {
   const condition = originalCondition.replace(/\s+/g, ' ').trim();
   if (condition === 'false') return 'false';
+  // La raíz puede contener una constancia histórica aún no archivada.
+  // Durante mantenimiento no se sustituye hasta diseñar una transición atómica.
+  if (matchPath === '/aceptaciones_proteccion_datos/{uid}' && ops.length === 1 && ops[0] === 'update') return 'false';
   // El usuario necesita saber qué cuenta le corresponde y cerrar sesión. No
   // conserva acceso a fichas, cuadrantes, patrullas ni otras rutas operativas.
   if (matchPath === '/cuentas/{uid}' && ops.length === 1 && ops[0] === 'read') {

@@ -2154,6 +2154,9 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     requireAuth,
     rejectIfImpersonating,
     async (req: AuthenticatedRequest, res: Response) => {
+      if (isServerMaintenanceModeEnabled()) {
+        return res.status(409).json({ success: false, code: 'MAINTENANCE_ACCEPTANCE_PAUSED', error: 'El registro de nuevas constancias está suspendido durante el mantenimiento para preservar el historial existente.' });
+      }
       try {
         const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
         const disallowed = findDisallowedProfileFields(body, ['aceptado', 'version', 'textoId']);

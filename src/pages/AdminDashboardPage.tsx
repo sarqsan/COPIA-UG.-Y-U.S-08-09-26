@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from 'react';
+import { MAINTENANCE_MODE } from '../constants/maintenance';
+import { useDataAccessDiagnostics } from '../services/dataAccessDiagnostics';
 import {
   Persona,
   Cuenta,
@@ -107,6 +109,9 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const [cuadranteActivo, setCuadranteActivo] = useState<CuadranteMaestro | null>(null);
   const [servicios, setServicios] = useState<ServicioDia[]>([]);
   const [solicitudes, setSolicitudes] = useState<SolicitudCambio[]>([]);
+  const [pendientesRecibidos, setPendientesRecibidos] = useState(false);
+  const dataIssues = useDataAccessDiagnostics();
+  const pendientesVerificados = !MAINTENANCE_MODE || (pendientesRecibidos && !dataIssues.some(issue => issue.source === 'solicitudes_cambio'));
   const [solicitudesUS, setSolicitudesUS] = useState<SolicitudAusenciaUS[]>([]);
   const [incidencias, setIncidencias] = useState<IncidenciaAusencia[]>([]);
   const [loadingAcciones, setLoadingAcciones] = useState(false);
@@ -191,6 +196,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     const unsubscribeSolicitudes = subscribeSolicitudesCambio(
       (sols) => {
         setSolicitudes(sols);
+        setPendientesRecibidos(true);
       },
       undefined,
       undefined,
@@ -547,19 +553,19 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
           </div>
           <span
             className={`px-3 py-1 rounded-full text-xs font-black ${
-              solicitudesPendientesAdmin.length + incidenciasActivas.length + ausenciasUSPendientes.length > 0
+              !pendientesVerificados || solicitudesPendientesAdmin.length + incidenciasActivas.length + ausenciasUSPendientes.length > 0
                 ? 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300'
                 : 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-300'
             }`}
           >
-            {solicitudesPendientesAdmin.length + incidenciasActivas.length + ausenciasUSPendientes.length} Pendientes
+            {pendientesVerificados ? `${solicitudesPendientesAdmin.length + incidenciasActivas.length + ausenciasUSPendientes.length} Pendientes` : 'Solicitudes sin verificar'}
           </span>
         </div>
 
         {solicitudesPendientesAdmin.length === 0 && incidenciasActivas.length === 0 && ausenciasUSPendientes.length === 0 ? (
           <div className="text-center py-6 text-slate-400 text-xs flex items-center justify-center gap-2">
-            <CheckCircle className="w-4 h-4 text-emerald-500" />
-            Todo al día. No hay solicitudes ni incidencias pendientes de resolución.
+            {pendientesVerificados ? <CheckCircle className="w-4 h-4 text-emerald-500" /> : <ShieldAlert className="w-4 h-4 text-amber-500" />}
+            {pendientesVerificados ? 'Todo al día. No hay solicitudes ni incidencias pendientes de resolución.' : 'No se han podido verificar las solicitudes de cambio en el servidor.'}
           </div>
         ) : (
           <div className="space-y-4">

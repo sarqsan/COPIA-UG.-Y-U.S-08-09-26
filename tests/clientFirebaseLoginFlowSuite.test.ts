@@ -1391,6 +1391,14 @@ async function run() {
         const admin = mockFs.docs.get('cuentas/admin-1-uid')!;
         assert.equal((await callLogin(ownerToken, computeTotpCode(String(admin.mfaSecret)))).status, 200);
         assert.equal((await fetch(`${apiBase}/api/perfil`, { headers: { Authorization: `Bearer ${ownerToken}` } })).status, 200);
+        const priorAcceptance = JSON.stringify(mockFs.docs.get('aceptaciones_proteccion_datos/admin-1-uid') ?? null);
+        const attempt = await fetch(`${apiBase}/api/proteccion-datos/aceptar`, {
+          method: 'POST', headers: { Authorization: `Bearer ${ownerToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ aceptado: true, version: '2026-11-27-v4', textoId: 'aviso-proteccion-datos-ug-us-2026-11-27-v4' }),
+        });
+        assert.equal(attempt.status, 409);
+        assert.equal((await attempt.json() as any).code, 'MAINTENANCE_ACCEPTANCE_PAUSED');
+        assert.equal(JSON.stringify(mockFs.docs.get('aceptaciones_proteccion_datos/admin-1-uid') ?? null), priorAcceptance);
         process.env.MAINTENANCE_OWNER_FIREBASE_UID = 'fb-ug-01-uid';
         assert.equal((await callLogin(userToken)).status, 403, 'El UID propietario también debe vincularse a ADMIN');
         assert.equal((await fetch(`${apiBase}/api/perfil`, { headers: { Authorization: `Bearer ${userToken}` } })).status, 403);

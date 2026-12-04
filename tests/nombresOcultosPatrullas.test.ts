@@ -38,3 +38,21 @@ for (const html of outputs) {
 assert.ok(outputs[0].includes('PER***'), 'El detalle debe presentar una etiqueta parcialmente oculta');
 assert.equal(JSON.stringify({ personas, patrulla, adminInfo }), original, 'El render debe conservar nombres e IDs');
 console.log('[PASS] Detalle y formularios de patrullas: nombres parcialmente ocultos sin modificar identidades sintéticas.');
+
+// La auditoría histórica puede contener nombres en campos de texto libre.
+// Su pantalla y su buscador no deben exponerlos ni modificarlos.
+import { PatrullaAuditContenido, coincideFiltroAuditoriaPatrulla } from '../src/components/patrullas/PatrullasAuditModal';
+const audit = {
+  id: 'audit-sintetico', numeroSecuencial: 731, accion: 'SUSTITUCION',
+  usuarioNombre: nombres[2], detalles: `Sustituyó ${nombres[0]} por ${nombres[1]}`,
+  motivo: `Petición de ${nombres[3]}`, fecha: '2026-12-01T12:00:00Z',
+} as any;
+const auditOriginal = JSON.stringify(audit);
+const auditHtml = renderToStaticMarkup(React.createElement(PatrullaAuditContenido, { log: audit }));
+for (const nombre of nombres) assert.ok(!auditHtml.includes(nombre), 'La auditoría no debe exponer nombres libres');
+assert.ok(auditHtml.includes('Motivo libre oculto'));
+assert.equal(coincideFiltroAuditoriaPatrulla(audit, nombres[0]), false);
+assert.equal(coincideFiltroAuditoriaPatrulla(audit, nombres[3]), false);
+assert.equal(coincideFiltroAuditoriaPatrulla(audit, '731'), true);
+assert.equal(JSON.stringify(audit), auditOriginal);
+console.log('[PASS] Auditoría de patrullas: detalles y motivos libres ocultos también en la búsqueda.');

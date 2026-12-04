@@ -126,6 +126,8 @@ test('MR-02 conserva todas las operaciones y condiciones originales para ADMIN',
     assert.deepEqual(after.ops, before.ops);
     if (before.condition === 'false') {
       assert.equal(after.condition, 'false');
+    } else if (before.path === '/aceptaciones_proteccion_datos/{uid}' && before.ops.join(',') === 'update') {
+      assert.equal(after.condition, 'false'); // Proteger la constancia anterior no archivada.
     } else if ((before.path === '/cuentas/{uid}' && before.ops.join(',') === 'read') ||
                (before.path === '/auth_links/{firebaseUid}' && before.ops.join(',') === 'get') ||
                (before.path === '/aceptaciones_proteccion_datos/{uid}' && before.ops.join(',') === 'read') ||

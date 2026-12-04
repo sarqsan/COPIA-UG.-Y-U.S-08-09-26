@@ -839,9 +839,7 @@ service cloud.firestore {
     match /aceptaciones_proteccion_datos/{uid} {
       allow read: if (isSignedIn() && isSelfAccount(uid)) || isAdmin();
       allow create: if isAdmin() && (isSignedIn() && isSelfAccount(uid) && hasValidDataProtectionAcceptancePayload(uid));
-      allow update: if isAdmin() && (isSignedIn() && isSelfAccount(uid) &&
-        resource.data.get('version', '') != currentDataProtectionVersion() &&
-        hasValidDataProtectionAcceptancePayload(uid));
+      allow update: if false;
       allow delete: if false;
 
       match /historial/{versionId} {

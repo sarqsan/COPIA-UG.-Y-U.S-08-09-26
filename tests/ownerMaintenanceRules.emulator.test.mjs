@@ -20,6 +20,7 @@ try {
     await db.doc('cuentas/sintetico-admin-otro').set({ uid: 'sintetico-admin-otro', rol: 'ADMIN', activo: true, tipoServicio: 'GUARDIA' });
     await db.doc('cuentas/sintetico-usuario').set({ uid: 'sintetico-usuario', rol: 'USUARIO', activo: true, tipoServicio: 'GUARDIA' });
     await db.doc('cuadrantes/sintetico-cuadrante').set({ id: 'sintetico-cuadrante', grupo: 'U.G.' });
+    await db.doc('aceptaciones_proteccion_datos/sintetico-owner-cuenta').set({ uid: 'sintetico-owner-cuenta', version: 'v-anterior', estado: 'ACEPTADO', evidencia: 'conservar' });
     for (let i = 0; i < 7; i++) {
       await db.doc(`incidencias_ausencia/paginacion-${i}`).set({ id: `paginacion-${i}`, fechaComunicacion: '2026-01-01T00:00:00Z' });
     }
@@ -36,6 +37,16 @@ try {
   await assertSucceeds(owner.doc('cuadrantes/sintetico-inexistente/servicios/sintetico-inexistente').get());
   await assertSucceeds(owner.doc('cuadrantes/sintetico-cuadrante').update({ grupo: 'U.G.' }));
   await assertFails(owner.doc('cuadrantes/sintetico-cuadrante').delete()); // no amplía permisos normales
+  const acceptanceRef = owner.doc('aceptaciones_proteccion_datos/sintetico-owner-cuenta');
+  const beforeAcceptance = (await assertSucceeds(acceptanceRef.get())).data();
+  await assertFails(acceptanceRef.set({
+    uid: 'sintetico-owner-cuenta', version: '2026-11-27-v4',
+    textoId: 'aviso-proteccion-datos-ug-us-2026-11-27-v4',
+    textoSha256: 'd8e02236cd0a4c1fc1ddfb7f8ffaccc412976bd618a40a093c5143f8c4859ab6',
+    estado: 'ACEPTADO', fechaHoraAceptacion: '2026-12-01T00:00:00Z',
+  }));
+  assert.deepEqual((await assertSucceeds(acceptanceRef.get())).data(), beforeAcceptance);
+
   await assertFails(admin.doc('cuadrantes/sintetico-cuadrante').get());
   await assertFails(admin.doc('cuadrantes/sintetico-cuadrante').update({ grupo: 'U.G.' }));
   await assertFails(admin.doc('cuentas/sintetico-admin-otro').get());

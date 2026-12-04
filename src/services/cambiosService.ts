@@ -2,7 +2,9 @@ import {
   collection,
   doc,
   getDocs,
+  getDocsFromServer,
   getDoc,
+  getDocFromServer,
   setDoc,
   updateDoc,
   query,
@@ -13,6 +15,8 @@ import {
   onSnapshot,
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
+import { MAINTENANCE_MODE } from '../constants/maintenance';
+import { publicarTrasPersistencia } from '../utils/persistenciaConfirmada';
 import { sanitizeForFirestore } from '../utils/firestoreSanitizer';
 import {
   SolicitudCambio,
@@ -1947,16 +1951,26 @@ export const crearSolicitudCambio = async (params: {
 
   assertNotImpersonating('crearSolicitudCambio');
 
-  // Guardar en memoria y localStorage
-  memorySolicitudesCache.unshift(nuevaSolicitud);
-  saveLocalCache();
-
-  // Persistir en Firestore
-  try {
-    const docRef = doc(db, SOLICITUDES_COLLECTION, solicitudId);
-    await setDoc(docRef, sanitizeForFirestore(nuevaSolicitud));
-  } catch (err: any) {
-    console.warn('Persistencia de solicitud en Firestore diferida:', err.message || err);
+  const publicarLocalmente = () => {
+    memorySolicitudesCache.unshift(nuevaSolicitud);
+    saveLocalCache();
+  };
+  const persistir = () => setDoc(doc(db, SOLICITUDES_COLLECTION, solicitudId), sanitizeForFirestore(nuevaSolicitud));
+  if (MAINTENANCE_MODE) {
+    try {
+      await publicarTrasPersistencia(persistir, publicarLocalmente);
+    } catch (err: any) {
+      reportDataAccessIssue('solicitudes_cambio', err);
+      return { success: false, message: 'No se ha podido confirmar la solicitud en el servidor. No se ha enviado ninguna notificación.' };
+    }
+  } else {
+    // Mantener compatibilidad con el flujo fuera de mantenimiento.
+    publicarLocalmente();
+    try {
+      await persistir();
+    } catch (err: any) {
+      console.warn('Persistencia de solicitud en Firestore diferida:', err.message || err);
+    }
   }
 
   // 1. Notificar al compañero destinatario
@@ -2038,6 +2052,25 @@ export const getSolicitudesCambio = async (
   personaId?: string | null,
   options?: { onlyPendingAdmin?: boolean }
 ): Promise<SolicitudCambio[]> => {
+  // El panel de mantenimiento necesita una lista confirmada, no una unión con
+  // pendientes antiguos de localStorage ni un vacío falso ante un error.
+  if (MAINTENANCE_MODE && options?.onlyPendingAdmin) {
+    try {
+      const snapshot = await getDocsFromServer(query(collection(db, SOLICITUDES_COLLECTION), where('estado', '==', 'PENDIENTE_ADMIN')));
+      if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites || snapshot.docs.some(d => d.metadata.hasPendingWrites)) {
+        throw new Error('Solicitudes pendientes sin confirmación del servidor.');
+      }
+      recordFirestoreRead('solicitudes_cambio', 'getDocs', snapshot.size);
+      clearDataAccessIssue('solicitudes_cambio');
+      return snapshot.docs.map(d => ({ ...d.data(), id: d.data().id || d.id } as SolicitudCambio))
+        .filter(s => (!cuadranteId || !s.cuadranteId || s.cuadranteId === cuadranteId) &&
+          (!tipoServicio || (s.tipoServicio || (s.solicitanteGrupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA')) === tipoServicio))
+        .sort((a, b) => new Date(b.fechaSolicitud || 0).getTime() - new Date(a.fechaSolicitud || 0).getTime());
+    } catch (err) {
+      reportDataAccessIssue('solicitudes_cambio', err);
+      throw err;
+    }
+  }
   loadLocalCache();
 
   try {
@@ -2174,6 +2207,28 @@ export const subscribeSolicitudesCambio = (
       .sort((a, b) => new Date(b.fechaSolicitud).getTime() - new Date(a.fechaSolicitud).getTime());
     callback(resultado);
   };
+
+  if (MAINTENANCE_MODE && options?.onlyPendingAdmin) {
+    // Una suscripción pendiente solo publica instantáneas confirmadas. Si la
+    // conexión cae se retira lo mostrado y se informa al panel.
+    const q = query(collection(db, SOLICITUDES_COLLECTION), where('estado', '==', 'PENDIENTE_ADMIN'));
+    return onSnapshot(q, { includeMetadataChanges: true }, snapshot => {
+      if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites || snapshot.docs.some(d => d.metadata.hasPendingWrites)) {
+        reportDataAccessIssue('solicitudes_cambio', new Error('Solicitudes sin confirmación del servidor.'));
+        callback([]);
+        return;
+      }
+      recordFirestoreRead('solicitudes_cambio', 'onSnapshot', snapshot.size);
+      clearDataAccessIssue('solicitudes_cambio');
+      const items = snapshot.docs.map(d => ({ ...d.data(), id: d.data().id || d.id } as SolicitudCambio));
+      callback(items.filter(s => (!cuadranteId || !s.cuadranteId || s.cuadranteId === cuadranteId) &&
+        (!tipoServicio || (s.tipoServicio || (s.solicitanteGrupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA')) === tipoServicio))
+        .sort((a, b) => new Date(b.fechaSolicitud || 0).getTime() - new Date(a.fechaSolicitud || 0).getTime()));
+    }, err => {
+      reportDataAccessIssue('solicitudes_cambio', err);
+      callback([]);
+    });
+  }
 
   // Emitir inmediatamente el estado local / en memoria
   emitCached();
@@ -2754,11 +2809,20 @@ export const resolverSolicitudAdmin = async (params: {
 }): Promise<{ success: boolean; message: string; documentoId?: string }> => {
   assertNotImpersonating('resolverSolicitudAdmin');
   const { solicitudId, aprobada, motivoRechazo, firmaAdmin, adminInfo, personas, servicios: serviciosProp } = params;
-  loadLocalCache();
-
-  let sol = memorySolicitudesCache.find((s) => s.id === solicitudId);
-  if (!sol) {
-    sol = (await getSolicitudCambioById(solicitudId)) || undefined;
+  let sol: SolicitudCambio | undefined;
+  if (MAINTENANCE_MODE) {
+    try {
+      const snapshot = await getDocFromServer(doc(db, SOLICITUDES_COLLECTION, solicitudId));
+      if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) throw new Error('Solicitud sin confirmación');
+      sol = snapshot.exists() ? { ...snapshot.data(), id: snapshot.id } as SolicitudCambio : undefined;
+    } catch (err) {
+      reportDataAccessIssue('solicitudes_cambio', err);
+      return { success: false, message: 'No se puede verificar la solicitud en el servidor.' };
+    }
+  } else {
+    loadLocalCache();
+    sol = memorySolicitudesCache.find((s) => s.id === solicitudId);
+    if (!sol) sol = (await getSolicitudCambioById(solicitudId)) || undefined;
   }
   if (!sol) {
     return { success: false, message: 'Solicitud no encontrada.' };

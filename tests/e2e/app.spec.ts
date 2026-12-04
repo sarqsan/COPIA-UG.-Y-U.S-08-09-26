@@ -485,6 +485,31 @@ test.describe('E2E sintético (emulador) — incidencia acceso U.G./U.S.', () =>
 test.describe('E2E sintético — mantenimiento modalidad 2', () => {
   test.skip(!MAINTENANCE_E2E, 'Esta suite requiere el build y las reglas de mantenimiento.');
 
+  test('pendientes de mantenimiento usan servidor y no reescriben desde caché antigua', async ({ page, request }) => {
+    const id = 'e2e-solicitud-cached';
+    const url = `${EMULATOR_REST}/solicitudes_cambio/${id}`;
+    const headers = { Authorization: `Bearer ${TOKENS['e2eadmin'].idToken}`, 'Content-Type': 'application/json' };
+    const fields = {
+      id: { stringValue: id }, estado: { stringValue: 'PENDIENTE_ADMIN' },
+      tipoServicio: { stringValue: 'GUARDIA' }, fechaServicio: { stringValue: '2027-04-20' },
+      fechaSolicitud: { stringValue: '2026-01-01T00:00:00.000Z' },
+      solicitanteNombre: { stringValue: 'ZZ E2E SOLICITANTE' }, destinatarioNombre: { stringValue: 'ZZ E2E DESTINATARIO' },
+      solicitantePersonaId: { stringValue: 'e2e-p-gu1' }, destinatarioPersonaId: { stringValue: 'e2e-p-gu2' },
+    };
+    expect((await request.patch(url, { headers, data: { fields } })).status()).toBe(200);
+    await page.addInitScript(() => localStorage.setItem('solicitudes_cambio_store_v2', JSON.stringify([
+      { id: 'e2e-solicitud-cached', estado: 'APROBADA_ADMIN', tipoServicio: 'GUARDIA', fechaServicio: '2027-04-20', fechaSolicitud: '2026-01-01T00:00:00.000Z' },
+      { id: 'e2e-solo-cache', estado: 'PENDIENTE_ADMIN', tipoServicio: 'GUARDIA', fechaServicio: '2027-04-21', fechaSolicitud: '2026-01-01T00:00:00.000Z' },
+    ])));
+    await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
+    await expect(page.getByText('Guardia del 2027-04-20', { exact: true })).toBeVisible({ timeout: 30000 });
+    await expect(page.getByText('Guardia del 2027-04-21', { exact: true })).toHaveCount(0);
+    const actual = await request.get(url, { headers });
+    expect((await actual.json()).fields).toEqual(fields);
+    // No deja un pendiente sintético que altere las pruebas siguientes.
+    expect((await request.patch(`${url}?updateMask.fieldPaths=estado`, { headers, data: { fields: { estado: { stringValue: 'CANCELADA' } } } })).status()).toBe(200);
+  });
+
   test('visitante ve el cartel antes de acceder', async ({ page, request }) => {
     const status = await request.get('/api/maintenance/status');
     expect((await status.json()).enabled).toBe(true);
