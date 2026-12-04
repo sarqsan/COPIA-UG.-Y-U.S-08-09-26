@@ -2040,6 +2040,7 @@ export async function restablecerPasswordCuentaAdmin(params: {
   cuentaUid: string;
   mode?: 'GENERATE' | 'MANUAL';
   temporaryPassword?: string;
+  passwordPermanente?: boolean;
   confirm: true;
   /**
    * Ruta alternativa SIN configuración del servidor: token OAuth2 del PROPIETARIO.
@@ -2066,7 +2067,7 @@ export async function restablecerPasswordCuentaAdmin(params: {
       error: res.ok && data?.success ? undefined : data?.error || 'No se pudo restablecer la contraseña.',
     };
   } catch {
-    return { success: false, error: 'Error de conexión al restablecer la contraseña.' };
+    return { success: false, error: 'No se pudo confirmar el resultado por un error de conexión. Comprueba el acceso antes de reintentar.' };
   }
 }
 
@@ -2094,6 +2095,7 @@ export async function activacionInicialCuentaAdmin(params: {
   confirm: true;
   mode?: 'GENERATE' | 'MANUAL';
   temporaryPassword?: string;
+  passwordPermanente?: boolean;
   /** Token OAuth2 de corta duración aportado por el propietario; sólo en memoria. */
   ownerOauthToken?: string;
 }): Promise<ActivacionInicialCuentaResult> {
@@ -2114,7 +2116,7 @@ export async function activacionInicialCuentaAdmin(params: {
       error: res.ok && data?.success ? undefined : data?.error || 'No se pudo completar la activación inicial.',
     };
   } catch {
-    return { success: false, error: 'Error de conexión al activar la cuenta.' };
+    return { success: false, error: 'No se pudo confirmar la activación por un error de conexión. Comprueba el acceso antes de reintentar.' };
   }
 }
 

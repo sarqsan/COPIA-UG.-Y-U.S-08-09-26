@@ -18,6 +18,8 @@ import { DetalleDiasConsumidosModal } from '../components/ausencias/DetalleDiasC
 import { getRolUG, NOMBRE_GRUPO_UG } from '../utils/ugNomenclatura';
 import { getCuadranteDisplayAlias } from '../utils/cuadranteDisplayHelper';
 import { maskPersonalLabel } from '../utils/personalDisplayPrivacy';
+import { guardarPasswordPerfil } from '../services/passwordPerfilAdmin';
+import { validateStrongPassword, MIN_PASSWORD_LENGTH } from '../utils/passwordPolicy';
 import {
   ArrowLeft,
   Edit2,
@@ -80,14 +82,49 @@ export const PersonaDetailPage: React.FC<PersonaDetailPageProps> = ({
     icon: 'sun' | 'moon' | 'shield' | 'briefcase' | 'calendar';
   }[]>([]);
   const [loadingCuadrante, setLoadingCuadrante] = useState(false);
+  const [nuevaPassword, setNuevaPassword] = useState('');
+  const [guardandoPassword, setGuardandoPassword] = useState(false);
+  const [passwordFeedback, setPasswordFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  useEffect(() => {
+    setNuevaPassword('');
+    setPasswordFeedback(null);
+  }, [persona.id]);
 
   const isUS = persona.tipoServicio === 'US' || persona.grupo === 'US_SEGURIDAD';
   const nombreGrupo = isUS ? 'U.S.' : NOMBRE_GRUPO_UG;
   const subtituloGrupo = isUS ? 'Turnos de 12h (Diurno / Nocturno / Imaginaria)' : 'Turnos de 24h';
 
-  const cuentaVinculada = cuentas.find((c) => c.personaId === persona.id);
+  const cuentasVinculadas = cuentas.filter((c) => c.personaId === persona.id);
+  const cuentaVinculada = cuentasVinculadas[0];
   const estadoAcceso: EstadoAcceso = determinarEstadoAcceso(persona.id, cuentas);
   const rolUG = isUS ? persona.empleo : getRolUG(persona.empleo);
+
+  const guardarPassword = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!cuentaVinculada || cuentasVinculadas.length !== 1 || guardandoPassword) return;
+    const policy = validateStrongPassword(nuevaPassword, {
+      username: cuentaVinculada.username || '', nombre: cuentaVinculada.nombre,
+    });
+    if (!policy.valid) {
+      setPasswordFeedback({ ok: false, text: `Contraseña insuficiente: ${policy.errors.join(' ')}` });
+      return;
+    }
+    setGuardandoPassword(true);
+    setPasswordFeedback(null);
+    try {
+      const result = await guardarPasswordPerfil(cuentaVinculada.uid, nuevaPassword);
+      if (result.success) {
+        setNuevaPassword('');
+        setPasswordFeedback({ ok: true, text: 'Contraseña guardada. Entrégala al usuario por un medio seguro.' });
+      } else {
+        setPasswordFeedback({ ok: false, text: result.error || 'No se pudo guardar la contraseña.' });
+      }
+    } catch {
+      setPasswordFeedback({ ok: false, text: 'No se pudo confirmar el resultado. Comprueba el acceso antes de reintentar.' });
+    } finally {
+      setGuardandoPassword(false);
+    }
+  };
 
   // Cargar cuadrante y servicios asignados a este usuario
   const cargarServiciosPersona = async () => {
@@ -627,6 +664,22 @@ export const PersonaDetailPage: React.FC<PersonaDetailPageProps> = ({
                   <Badge tipo="estado" valor={cuentaVinculada.activo} size="sm" />
                 </div>
               </div>
+
+              {cuentasVinculadas.length === 1 ? (
+                <form onSubmit={guardarPassword} className="space-y-2 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+                  <label htmlFor="detail-nueva-password" className="block font-bold text-slate-800 dark:text-slate-200">Nueva contraseña de acceso</label>
+                  <p className="text-slate-500">Escribe la nueva contraseña y pulsa Guardar. Mínimo {MIN_PASSWORD_LENGTH} caracteres, con mayúscula, minúscula, número y símbolo.</p>
+                  <input id="detail-nueva-password" type="password" autoComplete="new-password" value={nuevaPassword}
+                    onChange={(event) => setNuevaPassword(event.target.value)} disabled={!cuentaVinculada.activo || guardandoPassword}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white" />
+                  {passwordFeedback && <p role="status" className={passwordFeedback.ok ? 'text-emerald-700' : 'text-rose-700'}>{passwordFeedback.text}</p>}
+                  {!cuentaVinculada.activo && <p className="text-amber-700">Activa la cuenta antes de cambiar su contraseña.</p>}
+                  <button type="submit" disabled={!cuentaVinculada.activo || !nuevaPassword || guardandoPassword}
+                    className="rounded-xl bg-slate-900 px-4 py-2 font-bold text-white disabled:opacity-50 dark:bg-slate-100 dark:text-slate-900">
+                    {guardandoPassword ? 'Guardando…' : 'Guardar contraseña'}
+                  </button>
+                </form>
+              ) : <p className="text-rose-700">Hay varias cuentas vinculadas a esta persona. Revisa la duplicidad antes de cambiar contraseñas.</p>}
 
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button

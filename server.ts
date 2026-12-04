@@ -5265,6 +5265,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         const cuentaUid = String(body.cuentaUid || '').trim();
         const modeRaw = String(body.mode || 'GENERATE').trim().toUpperCase();
         const confirmed = body.confirm === true || body.confirmacion === true;
+        const requiereCambio = !(modeRaw === 'MANUAL' && body.passwordPermanente === true);
 
         if (!cuentaUid) {
           return res.status(400).json({
@@ -5498,7 +5499,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
         const isSelf = account.uid === req.authUser!.uid;
         const fieldsToUpdate: Partial<StoredAccountRecord> = {
-          requiereCambioCredenciales: true,
+          requiereCambioCredenciales: requiereCambio,
           ...(!isSelf
             ? {
                 tokenValidAfter: computeNextTokenValidAfterValue(
@@ -5557,7 +5558,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             actorUid: req.authUser!.uid,
             actorRol: req.authUser!.rol,
             outcome: 'SUCCESS',
-            detail: `Contraseña restablecida administrativamente sobre la identidad EXISTENTE ${isSelf ? 'del propio administrador' : `de la cuenta histórica ${account.uid}`} (vía=${via}, modo=${modeRaw}, cambioObligatorio=true). UID, vínculos, unidad, rol y personaId preservados.`,
+            detail: `Contraseña restablecida administrativamente sobre la identidad EXISTENTE ${isSelf ? 'del propio administrador' : `de la cuenta histórica ${account.uid}`} (vía=${via}, modo=${modeRaw}, cambioObligatorio=${requiereCambio}). UID, vínculos, unidad, rol y personaId preservados.`,
           },
           persistAudit
         );
@@ -5571,7 +5572,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           canonicalEmail,
           identityEmail: result.email,
           authUid: result.uid,
-          requiereCambioCredenciales: true,
+          requiereCambioCredenciales: requiereCambio,
           via,
           preservedUid: result.uid === account.uid,
           // NUNCA se sustituye el uid histórico de la cuenta ni el uid de la identidad.
@@ -5583,13 +5584,15 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           cuenta: sanitizeAccountForClient(resetAccount),
           ...(modeRaw === 'GENERATE' ? { temporaryPassword: newPassword } : {}),
           message:
-            'Contraseña restablecida sobre la identidad existente. El usuario deberá establecer una contraseña personal en su próximo acceso.',
+            requiereCambio
+              ? 'Contraseña restablecida. El usuario deberá establecer una contraseña personal en su próximo acceso.'
+              : 'Contraseña actualizada para el acceso del usuario.',
         });
       } catch (err: any) {
         console.error('[Admin Restablecer Password] Error interno:', err?.message || err);
         return res.status(500).json({
           success: false,
-          error: 'No se pudo completar el restablecimiento. La cuenta y sus vínculos NO han sido modificados.',
+          error: 'No se pudo confirmar el resultado completo. La contraseña podría haberse cambiado en Firebase; comprueba el acceso antes de volver a intentarlo.',
         });
       }
     }
@@ -5857,6 +5860,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         const cuentaUid = String(body.cuentaUid || '').trim();
         const confirmed = body.confirm === true || body.confirmacion === true;
         const modeRaw = String(body.mode || 'GENERATE').trim().toUpperCase();
+        const requiereCambio = !(modeRaw === 'MANUAL' && body.passwordPermanente === true);
         if (modeRaw !== 'GENERATE' && modeRaw !== 'MANUAL') {
           return res.status(400).json({
             success: false,
@@ -6185,7 +6189,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
         const fieldsToUpdate: Partial<StoredAccountRecord> = {
           email: canonicalEmail,
-          requiereCambioCredenciales: true,
+          requiereCambioCredenciales: requiereCambio,
           ...(hasHistoricalIdentifier ? {} : { username: derived.derivedUsername }),
           ...(account.uid !== req.authUser!.uid
             ? {
@@ -6259,7 +6263,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             actorUid: req.authUser!.uid,
             actorRol: req.authUser!.rol,
             outcome: 'SUCCESS',
-            detail: `Activación inicial (${modeRaw === 'MANUAL' ? 'contraseña elegida por administración' : 'apellido+rol'}) para cuenta histórica ${account.uid} (rol=${account.rol}, personaId=${account.personaId}). Cambio obligatorio en el primer acceso. La contraseña NO se registra.`,
+            detail: `Activación inicial (${modeRaw === 'MANUAL' ? 'contraseña elegida por administración' : 'apellido+rol'}) para cuenta histórica ${account.uid} (rol=${account.rol}, personaId=${account.personaId}). Cambio obligatorio=${requiereCambio}. La contraseña NO se registra.`,
           },
           persistAudit
         );
@@ -6271,7 +6275,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           nombre: account.nombre,
           rol: account.rol,
           canonicalEmail,
-          requiereCambioCredenciales: true,
+          requiereCambioCredenciales: requiereCambio,
           accountState,
           cuenta: sanitizeAccountForClient({ ...account, ...fieldsToUpdate }),
           initialCredentials: {
@@ -6280,7 +6284,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           },
           message:
             modeRaw === 'MANUAL'
-              ? 'Activación inicial completada con la contraseña elegida. Entrégala al usuario: en su primer acceso la aplicación le obligará a establecer una contraseña personal.'
+              ? (requiereCambio ? 'Activación inicial completada. El usuario deberá establecer una contraseña personal.' : 'Acceso activado con la contraseña elegida.')
               : 'Activación inicial completada. Entrega las credenciales iniciales al usuario: en su primer acceso la aplicación le obligará a establecer una contraseña personal.',
         });
         });
@@ -6288,7 +6292,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         console.error('[Admin Activación Inicial] Error interno:', err?.message || err);
         return res.status(500).json({
           success: false,
-          error: 'No se pudo completar la activación inicial. No se ha modificado ninguna credencial existente.',
+          error: 'No se pudo confirmar la activación completa. Puede haberse creado una identidad en Firebase; revisa el estado antes de reintentar.',
         });
       }
     }
