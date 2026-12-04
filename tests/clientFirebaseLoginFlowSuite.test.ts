@@ -116,6 +116,7 @@ function signTestFirebaseIdToken(params: {
 
 async function startMockFirestoreRest() {
   const docs = new Map<string, Record<string, any>>();
+  const requests: string[] = [];
   const docPrefix = `/v1/projects/${TEST_PROJECT_ID}/databases/${TEST_DB_ID}/documents`;
 
   const formatDoc = (relPath: string, data: Record<string, any>) => ({
@@ -159,6 +160,7 @@ async function startMockFirestoreRest() {
     });
 
   const server = http.createServer(async (req, res) => {
+    requests.push(`${req.method} ${req.url}`);
     try {
       const authHeader = String(req.headers.authorization || '');
       if (!authHeader.startsWith('Bearer ')) {
@@ -331,6 +333,7 @@ async function startMockFirestoreRest() {
   return {
     baseUrl: `http://127.0.0.1:${addr.port}`,
     docs,
+    requests,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
 }
@@ -1377,8 +1380,11 @@ async function run() {
         const docsBefore = JSON.stringify([...mockFs.docs.entries()]);
         assert.equal((await callLogin(otherToken)).status, 403);
         assert.equal((await callLogin(userToken)).status, 403);
+        const readsBefore = mockFs.requests.length;
         assert.equal((await fetch(`${apiBase}/api/perfil`, { headers: { Authorization: `Bearer ${otherToken}` } })).status, 403);
         assert.equal((await fetch(`${apiBase}/api/perfil`, { headers: { Authorization: `Bearer ${userToken}` } })).status, 403);
+        assert.equal(mockFs.requests.length, readsBefore, 'UID ajeno se rechaza antes de consultar Firestore');
+        assert.equal((await fetch(`${apiBase}/api/perfil`, { headers: { Authorization: `Bearer ${forged}` } })).status, 401);
         assert.equal((await fetch(`${apiBase}/api/perfil`)).status, 401);
         assert.equal((await fetch(`${apiBase}/api/auth/refresh`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 503);
         assert.equal(JSON.stringify([...mockFs.docs.entries()]), docsBefore, 'Las denegaciones no modifican cuentas ni vínculos');

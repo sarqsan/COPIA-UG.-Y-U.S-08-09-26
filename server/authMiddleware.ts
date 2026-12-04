@@ -155,6 +155,8 @@ export interface AuthMiddlewareDeps {
   /** Activa el modo Zero-IAM estricto: exige exclusivamente Firebase ID Token RS256 (sin JWT propio/cookies) */
   zeroIamMode?: boolean;
   zeroIamVerifyOptions?: VerifyFirebaseIdTokenOptions;
+  /** Restringe la identidad verificada antes de cualquier lectura de cuenta. */
+  allowVerifiedFirebaseUid?: (uid: string) => boolean;
   resolveZeroIamAccount?: (
     firebaseUid: string
   ) => Promise<{
@@ -237,6 +239,12 @@ export function createRequireAuthMiddleware(deps: AuthMiddlewareDeps = {}) {
             code === 'TOKEN_EXPIRED'
               ? 'Tu sesión ha expirado. Vuelve a iniciar sesión.'
               : 'Sesión inválida o no verificada. Vuelve a iniciar sesión.',
+        });
+      }
+
+      if (deps.allowVerifiedFirebaseUid && !deps.allowVerifiedFirebaseUid(verified.uid)) {
+        return res.status(403).json({
+          success: false, code: 'MAINTENANCE_MODE', error: 'Acceso reservado durante el mantenimiento.',
         });
       }
 

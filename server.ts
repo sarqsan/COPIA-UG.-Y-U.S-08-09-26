@@ -527,6 +527,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
   const requireAuth = createRequireAuthMiddleware({
     zeroIamMode: isZeroIamMode,
     zeroIamVerifyOptions: options.zeroIamVerifyOptions,
+    allowVerifiedFirebaseUid: (uid) => !isServerMaintenanceModeEnabled() || uid === configuredMaintenanceOwnerUid(),
     resolveZeroIamAccount: store.resolveAuthenticatedAccountByFirebaseUid
       ? (firebaseUid) => store.resolveAuthenticatedAccountByFirebaseUid!(firebaseUid)
       : undefined,

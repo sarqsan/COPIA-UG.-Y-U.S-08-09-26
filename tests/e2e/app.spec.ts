@@ -534,7 +534,8 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     await expect(page.getByRole('heading', { name: 'ZZ E2E Cuadrante actualizado' })).toBeVisible({ timeout: 30000 });
     await expect(page.getByRole('heading', { name: 'ZZ E2E Cuadrante solo en caché' })).toHaveCount(0);
     await page.getByRole('button', { name: /Patrullas U.G./i }).click();
-    await expect(page.getByText('ZZ E2E Patrulla actual').first()).toBeVisible({ timeout: 30000 });
+    await expect(page.getByText('#12345', { exact: true })).toBeVisible({ timeout: 30000 });
+    await expect(page.getByText('ZZ E2E Patrulla actual', { exact: true })).toHaveCount(0);
     await expect(page.getByText('ZZ E2E Patrulla solo en caché')).toHaveCount(0);
     await expect(page.getByText(/Lectura obligatoria del Aviso de Privacidad/i)).toHaveCount(0);
   });
@@ -586,7 +587,8 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
     await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
     await page.getByRole('button', { name: /Patrullas U.G./i }).click();
-    await expect(page.getByText('ZZ E2E Patrulla actual').first()).toBeVisible({ timeout: 30000 });
+    await expect(page.getByText('#12345', { exact: true })).toBeVisible({ timeout: 30000 });
+    await expect(page.getByText('ZZ E2E Patrulla actual', { exact: true })).toHaveCount(0);
     await page.getByRole('button', { name: 'Programar Patrulla', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Programar Patrulla U.G.' })).toBeVisible();
     await page.getByPlaceholder('Ej: Zona asignada o motivo específico').fill('ZZ E2E creada desde interfaz');
