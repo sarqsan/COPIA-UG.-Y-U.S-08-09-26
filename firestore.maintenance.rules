@@ -1,7 +1,7 @@
 // ============================================================================
 // FIRESTORE RULES — MODO MANTENIMIENTO, ADMIN OPERATIVO
 // ARCHIVO GENERADO POR scripts/generateMaintenanceRules.mjs
-// Origen: firestore.rules (SHA-256: 55482fe4bce52416f041490dd2a1dcdd29dc65fc85685f59b67bdc9a5b29ba24)
+// Origen: firestore.rules (SHA-256: a0eeb78e985adea31e053f87dc66f822a29a863d3e94aae35f07ddc4b2239929)
 // Las reglas ordinarias siguen aplicándose a ADMIN; las consultas y escrituras
 // operativas de usuarios no ADMIN quedan denegadas. Excepciones de sesión:
 // cuenta, vínculo y constancia propios; ciclo de sesión, revocaciones y auditoría.
@@ -333,6 +333,7 @@ service cloud.firestore {
                 'servicioDevolucionId',
                 'servicioDevolucionFecha',
                 'servicioDevolucionSlot',
+                'servicioDevolucionTipo',
                 'historialContraofertas',
                 'motivoRechazoCompanero'
               ])
@@ -340,7 +341,8 @@ service cloud.firestore {
               'solicitantePersonaId' in resData &&
               resData.solicitantePersonaId == pid &&
               resData.estado in ['PENDIENTE_COMPAÑERO', 'CONTRAOFERTA_COMPAÑERO'] &&
-              reqData.estado in ['CANCELADA', 'PENDIENTE_ADMIN', 'ACEPTADA_COMPAÑERO'] &&
+              (reqData.estado == 'CANCELADA' ||
+                (resData.estado == 'CONTRAOFERTA_COMPAÑERO' && reqData.estado in ['PENDIENTE_ADMIN', 'ACEPTADA_COMPAÑERO'])) &&
               reqData.diff(resData).affectedKeys().hasOnly([
                 'estado',
                 'firmaSolicitante',

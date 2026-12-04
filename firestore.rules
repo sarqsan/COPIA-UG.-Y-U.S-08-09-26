@@ -324,6 +324,7 @@ service cloud.firestore {
                 'servicioDevolucionId',
                 'servicioDevolucionFecha',
                 'servicioDevolucionSlot',
+                'servicioDevolucionTipo',
                 'historialContraofertas',
                 'motivoRechazoCompanero'
               ])
@@ -331,7 +332,8 @@ service cloud.firestore {
               'solicitantePersonaId' in resData &&
               resData.solicitantePersonaId == pid &&
               resData.estado in ['PENDIENTE_COMPAÑERO', 'CONTRAOFERTA_COMPAÑERO'] &&
-              reqData.estado in ['CANCELADA', 'PENDIENTE_ADMIN', 'ACEPTADA_COMPAÑERO'] &&
+              (reqData.estado == 'CANCELADA' ||
+                (resData.estado == 'CONTRAOFERTA_COMPAÑERO' && reqData.estado in ['PENDIENTE_ADMIN', 'ACEPTADA_COMPAÑERO'])) &&
               reqData.diff(resData).affectedKeys().hasOnly([
                 'estado',
                 'firmaSolicitante',

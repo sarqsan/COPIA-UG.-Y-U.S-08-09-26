@@ -950,8 +950,10 @@ async function runSuite() {
       assert.ok(cs.includes("'documentos_cambio_firmados'"));
       const idx = cs.indexOf('export const aceptarContraofertaSolicitante');
       assert.ok(idx > -1);
-      const bodySlice = cs.slice(idx, idx + 4500);
-      assert.ok(bodySlice.includes('saveLocalCache('), 'aceptarContraofertaSolicitante debe llamar a saveLocalCache()');
+      const bodySlice = cs.slice(idx, cs.indexOf('export const cancelarSolicitudCambio', idx));
+      assert.ok(bodySlice.includes('ejecutarTransicion('), 'la aceptación debe usar el ejecutor transaccional');
+      const executor = cs.slice(cs.indexOf('const ejecutarTransicion'), idx);
+      assert.ok(executor.indexOf('await motor(') < executor.indexOf('saveLocalCache('), 'la caché se guarda solo después de confirmar');
     });
 
     // -----------------------------------------------------------------------

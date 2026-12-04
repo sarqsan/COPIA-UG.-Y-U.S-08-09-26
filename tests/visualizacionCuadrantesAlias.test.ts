@@ -60,7 +60,7 @@ import { ServicioDiaUS } from '../src/types/usTypes';
 import { maskDisplayName } from '../src/utils/nameMask';
 
 const FROZEN_FIRESTORE_RULES_SHA256 =
-  '55482fe4bce52416f041490dd2a1dcdd29dc65fc85685f59b67bdc9a5b29ba24';
+  'a0eeb78e985adea31e053f87dc66f822a29a863d3e94aae35f07ddc4b2239929';
 const FROZEN_PROTECCION_DATOS_SHA256 =
   '09868a8a1dd5f5d7274f422b2a5862e578119d8c504a7d769ba90ffd432dd666';
 
@@ -1692,7 +1692,7 @@ async function runSuite() {
         .createHash('sha256')
         .update(fs.readFileSync(path.join(rootDir, 'src/constants/proteccionDatosAviso.ts')))
         .digest('hex');
-      assert.equal(rulesHash, FROZEN_FIRESTORE_RULES_SHA256, 'firestore.rules v4 debe permanecer byte-a-byte intacto');
+      assert.equal(rulesHash, FROZEN_FIRESTORE_RULES_SHA256, 'firestore.rules revisado debe permanecer byte-a-byte intacto');
       assert.equal(avisoHash, FROZEN_PROTECCION_DATOS_SHA256, 'proteccionDatosAviso.ts v4 debe permanecer byte-a-byte intacto');
 
       // 4. Verificar preservación del Bloque 2 (5fb83a0 — BrowserNotificationDispatcher en AuthProvider)

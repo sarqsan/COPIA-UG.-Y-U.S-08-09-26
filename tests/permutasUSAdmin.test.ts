@@ -575,6 +575,10 @@ async function ejecutarPruebas() {
       adminInfo: adminInfoPrueba,
       motivoRechazo: 'Denegado por necesidades del servicio en control de accesos',
       personas: personasPrueba,
+    }, async (_id, planificar) => {
+      // Motor sintético: esta prueba no valida persistencia Firestore.
+      const plan = planificar(structuredClone(solUSRechazar));
+      return { solicitud: { ...solUSRechazar, ...plan.cambios }, message: plan.message };
     });
 
     assert(resRechazo.success === true, `Rechazo procesado con éxito: ${resRechazo.message}`);

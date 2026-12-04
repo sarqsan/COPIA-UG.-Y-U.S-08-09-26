@@ -37,11 +37,11 @@ const mockStorage: Record<string, string> = {};
 
 import {
   crearSolicitudCambio as crearSolicitudCambioReal,
-  responderSolicitudCompanero,
-  aceptarContraofertaSolicitante,
-  cancelarSolicitudCambio,
+  responderSolicitudCompanero as responderSolicitudCompaneroReal,
+  aceptarContraofertaSolicitante as aceptarContraofertaSolicitanteReal,
+  cancelarSolicitudCambio as cancelarSolicitudCambioReal,
   aprobarSolicitudAdmin,
-  rechazarSolicitudAdmin,
+  rechazarSolicitudAdmin as rechazarSolicitudAdminReal,
   getCandidatosViablesPermuta,
   getSolicitudCambioById,
   getDocumentoFirmado,
@@ -57,10 +57,29 @@ import {
 import { getNotificaciones, crearNotificacion } from '../src/services/notificacionesService';
 
 // Simulación explícita en memoria; el envío real está cubierto en Firestore Emulator.
+const solicitudesSimuladas = new Map<string, any>();
 const crearSolicitudCambio = (params: Parameters<typeof crearSolicitudCambioReal>[0]) =>
-  crearSolicitudCambioReal(params, async (_solicitud, avisos) => {
+  crearSolicitudCambioReal(params, async (solicitud, avisos) => {
+    solicitudesSimuladas.set(solicitud.id, structuredClone(solicitud));
     for (const aviso of avisos) await crearNotificacion(aviso);
   });
+const motorSimulado: NonNullable<Parameters<typeof responderSolicitudCompaneroReal>[1]> = async (id, planificar) => {
+  const actual = solicitudesSimuladas.get(id);
+  if (!actual) throw new Error('Solicitud no encontrada en simulación');
+  const plan = planificar(structuredClone(actual));
+  const solicitud = { ...actual, ...plan.cambios };
+  solicitudesSimuladas.set(id, solicitud);
+  for (const aviso of plan.avisos) await crearNotificacion(aviso);
+  return { solicitud, message: plan.message };
+};
+const responderSolicitudCompanero = (params: Parameters<typeof responderSolicitudCompaneroReal>[0]) =>
+  responderSolicitudCompaneroReal({ firmaDestinatario: 'FIRMA_TEST', ...params }, motorSimulado);
+const aceptarContraofertaSolicitante = (params: Parameters<typeof aceptarContraofertaSolicitanteReal>[0]) =>
+  aceptarContraofertaSolicitanteReal(params, motorSimulado);
+const cancelarSolicitudCambio = (params: Parameters<typeof cancelarSolicitudCambioReal>[0]) =>
+  cancelarSolicitudCambioReal(params, motorSimulado);
+const rechazarSolicitudAdmin = (params: Parameters<typeof rechazarSolicitudAdminReal>[0]) =>
+  rechazarSolicitudAdminReal(params, motorSimulado);
 import type { Persona, SolicitudCambio } from '../src/types';
 
 let total = 0;

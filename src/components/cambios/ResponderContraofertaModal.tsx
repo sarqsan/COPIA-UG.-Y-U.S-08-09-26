@@ -115,7 +115,12 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
           setErrorMsg(res.message);
         }
       } else if (modo === 'CONTRAOFERTA') {
-        if (!propuestaTexto.trim() && !fechaDevolucion) {
+        if (!firmaAceptada) {
+          setErrorMsg('Debes confirmar y firmar tu contraoferta.');
+          setEnviando(false);
+          return;
+        }
+        if (!fechaDevolucion) {
           setErrorMsg('Por favor especifica tu contraoferta o la fecha alternativa deseada.');
           setEnviando(false);
           return;
@@ -128,6 +133,7 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
           propuestaContraoferta: propuestaTexto.trim() || `Propuesta de cobertura recíproca para el ${fechaDevolucion}`,
           servicioDevolucionId: srvDev?.id,
           servicioDevolucionFecha: fechaDevolucion || undefined,
+          firmaDestinatario: `FIRMA_DIGITAL_${currentPersona.id}_${Date.now()}`,
           personaInfo: { id: currentPersona.id, nombre: miNombreParaRegistro, empleo: currentPersona.empleo },
         });
 
@@ -219,7 +225,7 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
           <div className="grid grid-cols-3 gap-2 pt-1">
             <button
               type="button"
-              onClick={() => setModo('ACEPTAR')}
+              onClick={() => { setModo('ACEPTAR'); setFirmaAceptada(false); }}
               className={`p-2.5 rounded-xl border text-xs font-bold transition flex flex-col items-center gap-1 ${
                 modo === 'ACEPTAR'
                   ? 'bg-emerald-700 text-white border-emerald-800 shadow-xs'
@@ -231,7 +237,7 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
             </button>
             <button
               type="button"
-              onClick={() => setModo('CONTRAOFERTA')}
+              onClick={() => { setModo('CONTRAOFERTA'); setFirmaAceptada(false); }}
               className={`p-2.5 rounded-xl border text-xs font-bold transition flex flex-col items-center gap-1 ${
                 modo === 'CONTRAOFERTA'
                   ? 'bg-blue-700 text-white border-blue-800 shadow-xs'
@@ -243,7 +249,7 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
             </button>
             <button
               type="button"
-              onClick={() => setModo('RECHAZAR')}
+              onClick={() => { setModo('RECHAZAR'); setFirmaAceptada(false); }}
               className={`p-2.5 rounded-xl border text-xs font-bold transition flex flex-col items-center gap-1 ${
                 modo === 'RECHAZAR'
                   ? 'bg-red-700 text-white border-red-800 shadow-xs'
@@ -325,6 +331,10 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
                   className="w-full text-xs text-slate-900 bg-white border border-slate-300 rounded-lg p-2"
                 />
               </div>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" checked={firmaAceptada} onChange={(e) => setFirmaAceptada(e.target.checked)} />
+                <span>Confirmo y firmo esta propuesta como {miNombreVisible}.</span>
+              </label>
             </div>
           )}
 

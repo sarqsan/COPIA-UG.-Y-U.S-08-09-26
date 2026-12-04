@@ -12,6 +12,8 @@ import {
   orderBy,
   limit,
   writeBatch,
+  runTransaction,
+  type Firestore,
   onSnapshot,
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
@@ -28,7 +30,7 @@ import {
 import { registrarAuditLog } from './auditService';
 import { reportDataAccessIssue, clearDataAccessIssue } from './dataAccessDiagnostics';
 import { recordFirestoreRead } from './firestoreReadUsage';
-import { crearNotificacion, guardarSolicitudConNotificaciones, type NuevaNotificacion } from './notificacionesService';
+import { crearNotificacion, guardarSolicitudConNotificaciones, prepararNotificacion, registrarNotificacionLocal, type NuevaNotificacion } from './notificacionesService';
 import { getServiciosByCuadranteId, aplicarCambioServiciosAutorizado, getCuadrantes } from './cuadranteService';
 import { getPersonas } from './personasService';
 import { assertNotImpersonating } from '../utils/impersonationGuard';
@@ -2334,9 +2336,59 @@ export const subscribeSolicitudesCambio = (
   }
 };
 
-/**
- * El compañero responde a la solicitud: Aceptar, Rechazar o Contraofertar.
- */
+/** Plan calculado sobre el documento leído dentro de la transacción. */
+type PlanTransicion = { cambios: Partial<SolicitudCambio>; avisos: NuevaNotificacion[]; message: string };
+type MotorTransicion = (id: string, planificar: (actual: SolicitudCambio) => PlanTransicion) => Promise<{ solicitud: SolicitudCambio; message: string }>;
+
+class TransicionSolicitudError extends Error {}
+
+/** La lectura, comprobación de estado, escritura y avisos forman una transacción. */
+export const crearMotorTransicionFirestore = (firestore: Firestore): MotorTransicion => async (id, planificar) => {
+  const ref = doc(firestore, SOLICITUDES_COLLECTION, id);
+  const resultado = await runTransaction(firestore, async (tx) => {
+    const snapshot = await tx.get(ref);
+    if (!snapshot.exists()) throw new TransicionSolicitudError('Solicitud no encontrada.');
+    const actual = { ...snapshot.data(), id: snapshot.id } as SolicitudCambio;
+    const plan = planificar(actual);
+    const avisos = plan.avisos.map(prepararNotificacion);
+    tx.update(ref, sanitizeForFirestore(plan.cambios));
+    for (const aviso of avisos) tx.set(doc(firestore, 'notificaciones', aviso.id), sanitizeForFirestore(aviso));
+    return { solicitud: { ...actual, ...plan.cambios }, avisos, message: plan.message };
+  });
+  // La transacción ya fue confirmada: el fallo de caché no debe inducir un reintento.
+  try { resultado.avisos.forEach(registrarNotificacionLocal); }
+  catch (err) { console.warn('No se pudo actualizar la caché de avisos.', err); }
+  return { solicitud: resultado.solicitud, message: resultado.message };
+};
+
+const transicionarEnFirestore = crearMotorTransicionFirestore(db);
+
+const ejecutarTransicion = async (
+  id: string, plan: (actual: SolicitudCambio) => PlanTransicion,
+  motor: MotorTransicion,
+): Promise<{ success: boolean; message: string; solicitud?: SolicitudCambio }> => {
+  try {
+    const resultado = await motor(id, plan);
+    loadLocalCache();
+    const index = memorySolicitudesCache.findIndex((item) => item.id === id);
+    if (index >= 0) memorySolicitudesCache[index] = resultado.solicitud;
+    else memorySolicitudesCache.unshift(resultado.solicitud);
+    try { saveLocalCache(); } catch (err) { console.warn('No se pudo actualizar la caché de solicitudes.', err); }
+    return { success: true, message: resultado.message, solicitud: resultado.solicitud };
+  } catch (err: any) {
+    if (err instanceof TransicionSolicitudError) return { success: false, message: err.message };
+    reportDataAccessIssue('solicitudes_cambio', err);
+    return { success: false, message: 'No se ha podido confirmar la operación en el servidor. Comprueba el estado de la solicitud antes de reintentar.' };
+  }
+};
+
+const exigirSolicitudVigente = (sol: SolicitudCambio) => {
+  if (sol.fechaExpiracion && (!Number.isFinite(new Date(sol.fechaExpiracion).getTime()) || Date.now() >= new Date(sol.fechaExpiracion).getTime())) {
+    throw new TransicionSolicitudError('Esta solicitud ha expirado (TTL de 72h superado). Crea una nueva propuesta si sigue siendo necesaria.');
+  }
+};
+
+/** Respuesta del compañero: validación y modificación sobre el estado confirmado. */
 export const responderSolicitudCompanero = async (params: {
   solicitudId: string;
   accion?: 'ACEPTAR' | 'RECHAZAR' | 'CONTRAOFERTA';
@@ -2345,438 +2397,117 @@ export const responderSolicitudCompanero = async (params: {
   contraofertaServicioId?: string;
   contraofertaFecha?: string;
   contraofertaSlot?: SlotServicioTipo;
-  firmaDestinatario?: string;
-  personaInfo: { id: string; nombre: string; empleo?: string };
-  servicios?: ServicioDia[];
-  personas?: Persona[];
-}): Promise<{ success: boolean; message: string }> => {
-  const {
-    solicitudId,
-    accion: accionParam,
-    aceptada,
-    motivoRechazo,
-    contraofertaServicioId,
-    contraofertaFecha,
-    contraofertaSlot,
-    firmaDestinatario,
-    personaInfo,
-    servicios = [],
-    personas = [],
-  } = params;
-
-  assertNotImpersonating('responderSolicitudCompanero');
-  loadLocalCache();
-  const accion = accionParam || (aceptada === false ? 'RECHAZAR' : 'ACEPTAR');
-
-  let sol = memorySolicitudesCache.find((s) => s.id === solicitudId);
-  if (!sol) {
-    sol = (await getSolicitudCambioById(solicitudId)) || undefined;
-  }
-  if (!sol) {
-    return { success: false, message: 'Solicitud no encontrada.' };
-  }
-
-  // Control estricto de actor y transición de estado (R-06)
-  if (sol.destinatarioPersonaId !== personaInfo.id) {
-    return {
-      success: false,
-      message: 'Acción no autorizada: únicamente el compañero destinatario puede responder a esta solicitud.',
-    };
-  }
-  if (sol.estado !== 'PENDIENTE_COMPAÑERO') {
-    return {
-      success: false,
-      message: `La solicitud ya no está pendiente de respuesta del compañero (estado actual: ${sol.estado}).`,
-    };
-  }
-  if (sol.fechaExpiracion && Date.now() > new Date(sol.fechaExpiracion).getTime()) {
-    sol.estado = 'CANCELADA';
-    sol.motivoCancelacion = 'Solicitud expirada automáticamente tras 72h sin respuesta.';
-    saveLocalCache();
-    return {
-      success: false,
-      message: 'Esta solicitud ha expirado (TTL de 72h superado). Crea una nueva propuesta si sigue siendo necesaria.',
-    };
-  }
-
-  const now = new Date().toISOString();
-  sol.fechaRespuestaCompanero = now;
-  const unidadRespuesta = getUnidadSolicitud(sol);
-  const visibleResponder = getCuadranteDisplayAlias(personaInfo, unidadRespuesta);
-
-  if (accion === 'ACEPTAR') {
-    sol.estado = 'PENDIENTE_ADMIN';
-    if (firmaDestinatario) {
-      sol.firmaDestinatario = firmaDestinatario;
-      sol.fechaFirmaDestinatario = now;
-    }
-
-    saveLocalCache();
-
-    try {
-      const docRef = doc(db, SOLICITUDES_COLLECTION, solicitudId);
-      await setDoc(
-        docRef,
-        sanitizeForFirestore({
-          estado: 'PENDIENTE_ADMIN',
-          fechaRespuestaCompanero: now,
-          firmaDestinatario: sol.firmaDestinatario || 'FIRMA_REGISTRADA',
-          fechaFirmaDestinatario: now,
-        }),
-        { merge: true }
-      );
-    } catch (err: any) {
-      console.warn('Actualización de solicitud en Firestore diferida:', err.message || err);
-    }
-
-    // 1. Notificar al solicitante
-    await crearNotificacion({
-      tipo: 'SOLICITUD_ACEPTADA_COMPANERO',
-      tipoServicio: unidadRespuesta,
-      titulo: 'Solicitud Aceptada por Compañero',
-      mensaje: `${visibleResponder} ha aceptado tu solicitud de cambio del ${sol.fechaServicio}. Ha pasado a autorización del administrador.`,
-      destinatarioPersonaId: sol.solicitantePersonaId,
-      linkTab: 'mis-servicios',
-      referenciaId: solicitudId,
-      cuadranteId: sol.cuadranteId,
-      servicioId: sol.servicioId,
-    });
-
-    // 2. Confirmación al destinatario
-    await crearNotificacion({
-      tipo: 'SOLICITUD_ACEPTADA_COMPANERO',
-      tipoServicio: unidadRespuesta,
-      titulo: 'Has Aceptado el Cambio de Servicio',
-      mensaje: `Has aceptado el cambio propuesto por ${sol.solicitanteNombre} para el ${sol.fechaServicio}. El trámite ha sido remitido a Administración para autorización.`,
-      destinatarioPersonaId: sol.destinatarioPersonaId,
-      linkTab: 'mis-servicios',
-      referenciaId: solicitudId,
-      cuadranteId: sol.cuadranteId,
-      servicioId: sol.servicioId,
-    });
-
-    // 3. Notificar a administradores
-    await crearNotificacion({
-      tipo: 'SOLICITUD_PENDIENTE_ADMIN',
-      tipoServicio: unidadRespuesta,
-      titulo: 'Nueva Solicitud de Cambio Acordada (Pendiente de Autorización)',
-      mensaje: `Cambio acordado entre ${adminVisibleLabel(personas, sol.solicitantePersonaId, sol.solicitanteNombre, unidadRespuesta)} y ${adminVisibleLabel(personas, sol.destinatarioPersonaId, sol.destinatarioNombre, unidadRespuesta)} (${sol.fechaServicio}). Pendiente de autorización y firma.`,
-      esParaAdmin: true,
-      linkTab: 'cuadrantes',
-      referenciaId: solicitudId,
-      cuadranteId: sol.cuadranteId,
-      servicioId: sol.servicioId,
-    });
-
-    return {
-      success: true,
-      message: 'Has aceptado la solicitud. Ha sido remitida al administrador para su autorización definitiva.',
-    };
-  } else if (accion === 'CONTRAOFERTA') {
-    if (!contraofertaFecha) {
-      return { success: false, message: 'Debes indicar una fecha para la contraoferta.' };
-    }
-
-    const solicitanteObj = personas.find((p) => p.id === sol!.solicitantePersonaId);
-    const destinatarioObj = personas.find((p) => p.id === sol!.destinatarioPersonaId);
-
-    const tipoDevContra: 'SERVICIO' | 'IMAGINARIA' =
-      contraofertaSlot?.includes('imag') ? 'IMAGINARIA' : 'SERVICIO';
-
-    if (solicitanteObj && destinatarioObj && servicios.length > 0) {
-      const checkContra = validarViabilidadPermuta({
-        solicitante: solicitanteObj,
-        destinatario: destinatarioObj,
-        fechaServicioA: sol.fechaServicio,
-        fechaServicioB: contraofertaFecha,
-        servicios,
-        slotTipoA: sol.slotTipo,
-        slotTipoB: contraofertaSlot,
-        tipoCambioA: sol.tipoCambio,
-        tipoCambioB: tipoDevContra,
-      });
-      if (!checkContra.valido) {
-        return {
-          success: false,
-          message: `La permuta propuesta (${sol.fechaServicio} ↔ ${contraofertaFecha}) no es viable: ${checkContra.motivo}`,
-        };
-      }
-    }
-
-    sol.estado = 'CONTRAOFERTA_COMPAÑERO';
-    sol.esContraoferta = true;
-    sol.servicioDevolucionId = contraofertaServicioId;
-    sol.servicioDevolucionFecha = contraofertaFecha;
-    sol.servicioDevolucionSlot = contraofertaSlot;
-    sol.servicioDevolucionTipo = tipoDevContra;
-    if (firmaDestinatario) {
-      sol.firmaDestinatario = firmaDestinatario;
-      sol.fechaFirmaDestinatario = now;
-    }
-
-    if (!sol.historialContraofertas) sol.historialContraofertas = [];
-    sol.historialContraofertas.push({
-      fecha: now,
-      autorId: personaInfo.id,
-      autorNombre: visibleResponder,
-      propuesta: `Contraoferta: realizar guardia del ${contraofertaFecha}`,
-      servicioDevolucionId: contraofertaServicioId,
-      servicioDevolucionFecha: contraofertaFecha,
-    });
-
-    saveLocalCache();
-
-    try {
-      const docRef = doc(db, SOLICITUDES_COLLECTION, solicitudId);
-      await setDoc(
-        docRef,
-        sanitizeForFirestore({
-          estado: 'CONTRAOFERTA_COMPAÑERO',
-          esContraoferta: true,
-          servicioDevolucionId: contraofertaServicioId || null,
-          servicioDevolucionFecha: contraofertaFecha,
-          servicioDevolucionSlot: contraofertaSlot || null,
-          firmaDestinatario: sol.firmaDestinatario || null,
-          fechaFirmaDestinatario: now,
-          historialContraofertas: sol.historialContraofertas,
-        }),
-        { merge: true }
-      );
-    } catch (err: any) {
-      console.warn('Actualización de contraoferta en Firestore diferida:', err.message || err);
-    }
-
-    // Notificar al solicitante original de la contraoferta
-    await crearNotificacion({
-      tipo: 'NUEVA_SOLICITUD_CAMBIO',
-      tipoServicio: unidadRespuesta,
-      titulo: 'Contraoferta de Cambio de Servicio',
-      mensaje: `${visibleResponder} te ha enviado una contraoferta para el cambio: propone que cubras su ${unidadRespuesta === 'US' ? 'servicio' : 'guardia'} del ${contraofertaFecha}.`,
-      destinatarioPersonaId: sol.solicitantePersonaId,
-      linkTab: 'cambios',
-      referenciaId: solicitudId,
-      cuadranteId: sol.cuadranteId,
-      servicioId: sol.servicioId,
-    });
-
-    return {
-      success: true,
-      message: `Has enviado la contraoferta para la fecha ${contraofertaFecha}. ${sol.solicitanteNombre} debe aceptar la propuesta.`,
-    };
-  } else {
-    // RECHAZAR
-    sol.estado = 'RECHAZADA_COMPAÑERO';
-    sol.motivoRechazoCompanero = motivoRechazo?.trim() || 'Rechazada por el compañero';
-
-    saveLocalCache();
-
-    try {
-      const docRef = doc(db, SOLICITUDES_COLLECTION, solicitudId);
-      await setDoc(
-        docRef,
-        sanitizeForFirestore({
-          estado: 'RECHAZADA_COMPAÑERO',
-          fechaRespuestaCompanero: now,
-          motivoRechazoCompanero: sol.motivoRechazoCompanero,
-        }),
-        { merge: true }
-      );
-    } catch (err: any) {
-      console.warn('Actualización de solicitud en Firestore diferida:', err.message || err);
-    }
-
-    // Notificar rechazo al solicitante
-    await crearNotificacion({
-      tipo: 'SOLICITUD_RECHAZADA_COMPANERO',
-      tipoServicio: unidadRespuesta,
-      titulo: 'Solicitud de Cambio Rechazada',
-      mensaje: `${visibleResponder} ha rechazado tu propuesta de cambio para el ${sol.fechaServicio}. Motivo: ${sol.motivoRechazoCompanero}`,
-      destinatarioPersonaId: sol.solicitantePersonaId,
-      linkTab: 'cambios',
-      referenciaId: solicitudId,
-      cuadranteId: sol.cuadranteId,
-      servicioId: sol.servicioId,
-    });
-
-    return {
-      success: true,
-      message: 'Has rechazado la solicitud de cambio.',
-    };
-  }
-};
-
-/**
- * Helper para responder con una contraoferta
- */
-export const responderContraofertaCompanero = async (params: {
-  solicitudId: string;
   propuestaContraoferta?: string;
-  servicioDevolucionId?: string;
-  servicioDevolucionFecha?: string;
-  servicioDevolucionSlot?: SlotServicioTipo;
   firmaDestinatario?: string;
   personaInfo: { id: string; nombre: string; empleo?: string };
   servicios?: ServicioDia[];
   personas?: Persona[];
-}): Promise<{ success: boolean; message: string }> => {
-  return responderSolicitudCompanero({
-    solicitudId: params.solicitudId,
-    accion: 'CONTRAOFERTA',
-    contraofertaServicioId: params.servicioDevolucionId,
-    contraofertaFecha: params.servicioDevolucionFecha,
-    contraofertaSlot: params.servicioDevolucionSlot,
-    firmaDestinatario: params.firmaDestinatario,
-    personaInfo: params.personaInfo,
-    servicios: params.servicios,
-    personas: params.personas,
-  });
+}, motor: MotorTransicion = transicionarEnFirestore): Promise<{ success: boolean; message: string }> => {
+  assertNotImpersonating('responderSolicitudCompanero');
+  const accion = params.accion || (params.aceptada === false ? 'RECHAZAR' : 'ACEPTAR');
+  const personas = params.personas || [];
+  const servicios = params.servicios || [];
+  const now = new Date().toISOString();
+  return ejecutarTransicion(params.solicitudId, (sol) => {
+    if (sol.destinatarioPersonaId !== params.personaInfo.id) throw new TransicionSolicitudError('Acción no autorizada: únicamente el compañero destinatario puede responder a esta solicitud.');
+    if (sol.estado !== 'PENDIENTE_COMPAÑERO') throw new TransicionSolicitudError(`La solicitud ya no está pendiente de respuesta del compañero (estado actual: ${sol.estado}).`);
+    exigirSolicitudVigente(sol);
+    const tipoServicio = getUnidadSolicitud(sol);
+    const visibleResponder = getCuadranteDisplayAlias(params.personaInfo, tipoServicio);
+    const base = { tipoServicio, referenciaId: sol.id, cuadranteId: sol.cuadranteId, servicioId: sol.servicioId };
+    if (accion === 'ACEPTAR') {
+      if (!params.firmaDestinatario?.trim()) throw new TransicionSolicitudError('Debes confirmar tu aceptación electrónica antes de responder.');
+      return {
+        cambios: { estado: 'PENDIENTE_ADMIN', fechaRespuestaCompanero: now, firmaDestinatario: params.firmaDestinatario, fechaFirmaDestinatario: now },
+        avisos: [
+          { ...base, tipo: 'SOLICITUD_ACEPTADA_COMPANERO', titulo: 'Solicitud Aceptada por Compañero', mensaje: `${visibleResponder} ha aceptado tu solicitud de cambio del ${sol.fechaServicio}. Ha pasado a autorización del administrador.`, destinatarioPersonaId: sol.solicitantePersonaId, linkTab: 'mis-servicios' },
+          { ...base, tipo: 'SOLICITUD_ACEPTADA_COMPANERO', titulo: 'Has Aceptado el Cambio de Servicio', mensaje: `Has aceptado el cambio propuesto por ${sol.solicitanteNombre} para el ${sol.fechaServicio}. El trámite ha sido remitido a Administración para autorización.`, destinatarioPersonaId: sol.destinatarioPersonaId, linkTab: 'mis-servicios' },
+          { ...base, tipo: 'SOLICITUD_PENDIENTE_ADMIN', titulo: 'Nueva Solicitud de Cambio Acordada (Pendiente de Autorización)', mensaje: `Cambio acordado entre ${adminVisibleLabel(personas, sol.solicitantePersonaId, sol.solicitanteNombre, tipoServicio)} y ${adminVisibleLabel(personas, sol.destinatarioPersonaId, sol.destinatarioNombre, tipoServicio)} (${sol.fechaServicio}). Pendiente de autorización y firma.`, esParaAdmin: true, linkTab: 'cuadrantes' },
+        ],
+        message: 'Has aceptado la solicitud. Ha sido remitida al administrador para su autorización definitiva.',
+      };
+    }
+    if (accion === 'CONTRAOFERTA') {
+      if (!params.firmaDestinatario?.trim()) throw new TransicionSolicitudError('Debes confirmar tu propuesta con la firma electrónica.');
+      if (!params.contraofertaFecha) throw new TransicionSolicitudError('Debes indicar una fecha para la contraoferta.');
+      const solicitante = personas.find((p) => p.id === sol.solicitantePersonaId);
+      const destinatario = personas.find((p) => p.id === sol.destinatarioPersonaId);
+      const tipoDev = params.contraofertaSlot?.includes('imag') ? 'IMAGINARIA' : 'SERVICIO';
+      if (solicitante && destinatario && servicios.length > 0) {
+        const check = validarViabilidadPermuta({ solicitante, destinatario, fechaServicioA: sol.fechaServicio,
+          fechaServicioB: params.contraofertaFecha, servicios, slotTipoA: sol.slotTipo,
+          slotTipoB: params.contraofertaSlot, tipoCambioA: sol.tipoCambio, tipoCambioB: tipoDev });
+        if (!check.valido) throw new TransicionSolicitudError(`La permuta propuesta (${sol.fechaServicio} ↔ ${params.contraofertaFecha}) no es viable: ${check.motivo}`);
+      }
+      const historial = [...(sol.historialContraofertas || []), { fecha: now, autorId: params.personaInfo.id,
+        autorNombre: visibleResponder, propuesta: params.propuestaContraoferta?.trim() || `Contraoferta: realizar guardia del ${params.contraofertaFecha}`,
+        servicioDevolucionId: params.contraofertaServicioId, servicioDevolucionFecha: params.contraofertaFecha }];
+      return {
+        cambios: { estado: 'CONTRAOFERTA_COMPAÑERO', esContraoferta: true,
+          servicioDevolucionId: params.contraofertaServicioId || null, servicioDevolucionFecha: params.contraofertaFecha,
+          servicioDevolucionSlot: params.contraofertaSlot || null, servicioDevolucionTipo: tipoDev,
+          firmaDestinatario: params.firmaDestinatario || null,
+          fechaFirmaDestinatario: params.firmaDestinatario ? now : null, historialContraofertas: historial } as any,
+        /* el servidor conserva el tipo de devolución sin inventar una firma */
+        avisos: [{ ...base, tipo: 'NUEVA_SOLICITUD_CAMBIO', titulo: 'Contraoferta de Cambio de Servicio',
+          mensaje: `${visibleResponder} te ha enviado una contraoferta para el cambio: propone que cubras su ${tipoServicio === 'US' ? 'servicio' : 'guardia'} del ${params.contraofertaFecha}.`, destinatarioPersonaId: sol.solicitantePersonaId, linkTab: 'cambios' }],
+        message: `Has enviado la contraoferta para la fecha ${params.contraofertaFecha}. ${sol.solicitanteNombre} debe aceptar la propuesta.`,
+      };
+    }
+    const motivo = params.motivoRechazo?.trim() || 'Rechazada por el compañero';
+    return { cambios: { estado: 'RECHAZADA_COMPAÑERO', fechaRespuestaCompanero: now, motivoRechazoCompanero: motivo },
+      avisos: [{ ...base, tipo: 'SOLICITUD_RECHAZADA_COMPANERO', titulo: 'Solicitud de Cambio Rechazada', mensaje: `${visibleResponder} ha rechazado tu propuesta de cambio para el ${sol.fechaServicio}. Motivo: ${motivo}`, destinatarioPersonaId: sol.solicitantePersonaId, linkTab: 'cambios' }],
+      message: 'Has rechazado la solicitud de cambio.' };
+  }, motor);
 };
 
-/**
- * El solicitante acepta la contraoferta propuesta por el compañero
- */
+export const responderContraofertaCompanero = async (params: {
+  solicitudId: string; propuestaContraoferta?: string; servicioDevolucionId?: string;
+  servicioDevolucionFecha?: string; servicioDevolucionSlot?: SlotServicioTipo; firmaDestinatario?: string;
+  personaInfo: { id: string; nombre: string; empleo?: string }; servicios?: ServicioDia[]; personas?: Persona[];
+}): Promise<{ success: boolean; message: string }> => responderSolicitudCompanero({
+  solicitudId: params.solicitudId, accion: 'CONTRAOFERTA', contraofertaServicioId: params.servicioDevolucionId,
+  contraofertaFecha: params.servicioDevolucionFecha, contraofertaSlot: params.servicioDevolucionSlot, propuestaContraoferta: params.propuestaContraoferta,
+  firmaDestinatario: params.firmaDestinatario, personaInfo: params.personaInfo, servicios: params.servicios, personas: params.personas,
+});
+
 export const aceptarContraofertaSolicitante = async (params: {
-  solicitudId: string;
-  firmaSolicitante?: string;
-  personaInfo: { id: string; nombre: string };
-}): Promise<{ success: boolean; message: string }> => {
+  solicitudId: string; firmaSolicitante?: string; personaInfo: { id: string; nombre: string };
+}, motor: MotorTransicion = transicionarEnFirestore): Promise<{ success: boolean; message: string }> => {
   assertNotImpersonating('aceptarContraofertaSolicitante');
-  const { solicitudId, firmaSolicitante, personaInfo } = params;
-  loadLocalCache();
-  const sol = memorySolicitudesCache.find((s) => s.id === solicitudId);
-  if (!sol) {
-    return { success: false, message: 'Solicitud no encontrada.' };
-  }
-  if (sol.solicitantePersonaId !== personaInfo.id) {
-    return {
-      success: false,
-      message: 'Acción no autorizada: solo el solicitante original puede aceptar la contraoferta.',
-    };
-  }
-  if (sol.estado !== 'CONTRAOFERTA_COMPAÑERO') {
-    return {
-      success: false,
-      message: `No hay una contraoferta activa que aceptar (estado actual: ${sol.estado}).`,
-    };
-  }
-
   const now = new Date().toISOString();
-  sol.estado = 'PENDIENTE_ADMIN';
-  if (firmaSolicitante) {
-    sol.firmaSolicitante = firmaSolicitante;
-    sol.fechaFirmaSolicitante = now;
-  }
-  // Remediación R-16: sincronizar inmediatamente caché local tras mutar estado
-  saveLocalCache();
-
-  try {
-    const docRef = doc(db, SOLICITUDES_COLLECTION, solicitudId);
-    await setDoc(
-      docRef,
-      sanitizeForFirestore({
-        estado: 'PENDIENTE_ADMIN',
-        firmaSolicitante: sol.firmaSolicitante || 'FIRMA_REGISTRADA',
-        fechaFirmaSolicitante: now,
-      }),
-      { merge: true }
-    );
-  } catch (err: any) {
-    console.warn('Actualización de contraoferta aceptada diferida:', err.message || err);
-  }
-
-  // Notificar a administradores (etiquetas admin: alias exacto o dato disponible; fail-closed)
-  let fallbackSolLabel = sol.solicitanteNombre;
-  let fallbackDestLabel = sol.destinatarioNombre;
-  try {
-    const directorio = await getPersonas();
-    const unidadDir = getUnidadSolicitud(sol);
-    fallbackSolLabel = adminVisibleLabel(directorio, sol.solicitantePersonaId, sol.solicitanteNombre, unidadDir);
-    fallbackDestLabel = adminVisibleLabel(directorio, sol.destinatarioPersonaId, sol.destinatarioNombre, unidadDir);
-  } catch {
-    /* sin directorio: el texto almacenado es el único dato disponible */
-  }
-
-  const unidadContra = getUnidadSolicitud(sol);
-  await crearNotificacion({
-    tipo: 'SOLICITUD_PENDIENTE_ADMIN',
-    tipoServicio: unidadContra,
-    titulo: 'Cambio Acordado por Contraoferta (Pendiente Admin)',
-    mensaje: `Contraoferta acordada entre ${fallbackSolLabel} y ${fallbackDestLabel} (${sol.fechaServicio} ↔ ${sol.servicioDevolucionFecha}). Pendiente de autorización y firma.`,
-    esParaAdmin: true,
-    linkTab: 'cuadrantes',
-    referenciaId: solicitudId,
-    cuadranteId: sol.cuadranteId,
-    servicioId: sol.servicioId,
-  });
-
-  return {
-    success: true,
-    message: 'Has aceptado la contraoferta. El cambio acordado ha pasado a la revisión y autorización del administrador.',
-  };
+  return ejecutarTransicion(params.solicitudId, (sol) => {
+    if (sol.solicitantePersonaId !== params.personaInfo.id) throw new TransicionSolicitudError('Acción no autorizada: solo el solicitante original puede aceptar la contraoferta.');
+    if (sol.estado !== 'CONTRAOFERTA_COMPAÑERO') throw new TransicionSolicitudError(`No hay una contraoferta activa que aceptar (estado actual: ${sol.estado}).`);
+    exigirSolicitudVigente(sol);
+    if (!params.firmaSolicitante?.trim()) throw new TransicionSolicitudError('Debes confirmar tu aceptación electrónica antes de responder.');
+    return { cambios: { estado: 'PENDIENTE_ADMIN', firmaSolicitante: params.firmaSolicitante, fechaFirmaSolicitante: now },
+      avisos: [{ tipo: 'SOLICITUD_PENDIENTE_ADMIN', tipoServicio: getUnidadSolicitud(sol), titulo: 'Cambio Acordado por Contraoferta (Pendiente Admin)',
+        mensaje: `Contraoferta acordada entre ${sol.solicitanteNombre} y ${sol.destinatarioNombre} (${sol.fechaServicio} ↔ ${sol.servicioDevolucionFecha}). Pendiente de autorización y firma.`,
+        esParaAdmin: true, linkTab: 'cuadrantes', referenciaId: sol.id, cuadranteId: sol.cuadranteId, servicioId: sol.servicioId }],
+      message: 'Has aceptado la contraoferta. El cambio acordado ha pasado a la revisión y autorización del administrador.' };
+  }, motor);
 };
 
-/**
- * Permite al solicitante cancelar una solicitud todavía pendiente antes de su resolución (R-06).
- */
 export const cancelarSolicitudCambio = async (params: {
-  solicitudId: string;
-  personaInfo: { id: string; nombre: string };
-  motivo?: string;
-}): Promise<{ success: boolean; message: string }> => {
+  solicitudId: string; personaInfo: { id: string; nombre: string }; motivo?: string;
+}, motor: MotorTransicion = transicionarEnFirestore): Promise<{ success: boolean; message: string }> => {
   assertNotImpersonating('cancelarSolicitudCambio');
-  const { solicitudId, personaInfo, motivo } = params;
-  loadLocalCache();
-  let sol = memorySolicitudesCache.find((s) => s.id === solicitudId);
-  if (!sol) {
-    sol = (await getSolicitudCambioById(solicitudId)) || undefined;
-  }
-  if (!sol) {
-    return { success: false, message: 'Solicitud no encontrada.' };
-  }
-  if (sol.solicitantePersonaId !== personaInfo.id) {
-    return {
-      success: false,
-      message: 'Solo el solicitante original puede cancelar su propia solicitud.',
-    };
-  }
-  if (!['PENDIENTE_COMPAÑERO', 'CONTRAOFERTA_COMPAÑERO'].includes(sol.estado)) {
-    return {
-      success: false,
-      message: `No se puede cancelar una solicitud en estado ${sol.estado}.`,
-    };
-  }
-
   const now = new Date().toISOString();
-  sol.estado = 'CANCELADA';
-  sol.motivoCancelacion = motivo?.trim() || 'Cancelada por el solicitante antes de su autorización.';
-  saveLocalCache();
-
-  try {
-    await setDoc(
-      doc(db, SOLICITUDES_COLLECTION, solicitudId),
-      sanitizeForFirestore({
-        estado: 'CANCELADA',
-        motivoCancelacion: sol.motivoCancelacion,
-        fechaRespuestaCompanero: now,
-      }),
-      { merge: true }
-    );
-  } catch (err: any) {
-    console.warn('Cancelación diferida en Firestore:', err?.message || err);
+  const result = await ejecutarTransicion(params.solicitudId, (sol) => {
+    if (sol.solicitantePersonaId !== params.personaInfo.id) throw new TransicionSolicitudError('Solo el solicitante original puede cancelar su propia solicitud.');
+    if (!['PENDIENTE_COMPAÑERO', 'CONTRAOFERTA_COMPAÑERO'].includes(sol.estado)) throw new TransicionSolicitudError(`No se puede cancelar una solicitud en estado ${sol.estado}.`);
+    return { cambios: { estado: 'CANCELADA', motivoCancelacion: params.motivo?.trim() || 'Cancelada por el solicitante antes de su autorización.', fechaRespuestaCompanero: now },
+      avisos: [], message: 'Solicitud cancelada correctamente.' };
+  }, motor);
+  if (result.success && result.solicitud) {
+    const sol = result.solicitud;
+    await registrarAuditLog({ adminUid: params.personaInfo.id, adminNombre: params.personaInfo.nombre,
+      accion: 'CANCELAR_CAMBIO', cuadranteId: sol.cuadranteId, fechaAfectada: sol.fechaServicio,
+      personaId: params.personaInfo.id, personaNombre: params.personaInfo.nombre,
+      detalles: `Solicitud ${params.solicitudId} cancelada por el solicitante (${sol.motivoCancelacion}).` }).catch(() => {});
   }
-
-  await registrarAuditLog({
-    adminUid: personaInfo.id,
-    adminNombre: personaInfo.nombre,
-    accion: 'CANCELAR_CAMBIO',
-    cuadranteId: sol.cuadranteId,
-    fechaAfectada: sol.fechaServicio,
-    personaId: personaInfo.id,
-    personaNombre: personaInfo.nombre,
-    detalles: `Solicitud ${solicitudId} cancelada por el solicitante (${sol.motivoCancelacion}).`,
-  });
-
-  return { success: true, message: 'Solicitud cancelada correctamente.' };
+  return { success: result.success, message: result.message };
 };
 
 /**
@@ -2796,9 +2527,34 @@ export const resolverSolicitudAdmin = async (params: {
   adminInfo: { uid: string; nombre: string };
   personas: Persona[];
   servicios?: ServicioDia[];
-}): Promise<{ success: boolean; message: string; documentoId?: string }> => {
+}, motor: MotorTransicion = transicionarEnFirestore): Promise<{ success: boolean; message: string; documentoId?: string }> => {
   assertNotImpersonating('resolverSolicitudAdmin');
   const { solicitudId, aprobada, motivoRechazo, firmaAdmin, adminInfo, personas, servicios: serviciosProp } = params;
+  if (!aprobada) {
+    const now = new Date().toISOString();
+    const motivo = motivoRechazo?.trim() || 'Rechazada por administración';
+    const resultado = await ejecutarTransicion(solicitudId, (actual) => {
+      if (actual.estado !== 'PENDIENTE_ADMIN') throw new TransicionSolicitudError(`La solicitud ya no está pendiente de autorización (estado actual: ${actual.estado}).`);
+      const base = { tipo: 'SOLICITUD_RECHAZADA_ADMIN' as const, tipoServicio: getUnidadSolicitud(actual),
+        titulo: 'Cambio de Servicio Denegado por Administración', linkTab: 'mis-servicios', referenciaId: solicitudId,
+        cuadranteId: actual.cuadranteId, servicioId: actual.servicioId };
+      return { cambios: { estado: 'RECHAZADA_ADMIN', fechaResolucionAdmin: now, adminResolucionUid: adminInfo.uid,
+        adminResolucionNombre: adminInfo.nombre, motivoRechazoAdmin: motivo },
+        avisos: [
+          { ...base, mensaje: `Tu solicitud de cambio para el ${actual.fechaServicio} fue rechazada por Administración. Motivo: ${motivo}`, destinatarioPersonaId: actual.solicitantePersonaId },
+          { ...base, mensaje: `La solicitud de cambio para el ${actual.fechaServicio} fue rechazada por Administración.`, destinatarioPersonaId: actual.destinatarioPersonaId },
+        ], message: 'La solicitud ha sido rechazada. El cuadrante se mantiene sin alteraciones.' };
+    }, motor);
+    if (resultado.success && resultado.solicitud) {
+      const actual = resultado.solicitud;
+      const unidad = getUnidadSolicitud(actual);
+      const nombre = adminVisibleLabel(personas, actual.solicitantePersonaId, actual.solicitanteNombre, unidad);
+      await registrarAuditLog({ adminUid: adminInfo.uid, adminNombre: adminInfo.nombre, accion: 'RECHAZAR_CAMBIO_ADMIN',
+        cuadranteId: actual.cuadranteId, fechaAfectada: actual.fechaServicio, personaId: actual.solicitantePersonaId,
+        personaNombre: nombre, detalles: `El administrador ${adminInfo.nombre} denegó la solicitud ${solicitudId}. Motivo: ${motivo}` }).catch(() => {});
+    }
+    return { success: resultado.success, message: resultado.message };
+  }
   let sol: SolicitudCambio | undefined;
   if (MAINTENANCE_MODE) {
     try {
@@ -2836,72 +2592,6 @@ export const resolverSolicitudAdmin = async (params: {
   sol.fechaResolucionAdmin = now;
   sol.adminResolucionUid = adminInfo.uid;
   sol.adminResolucionNombre = adminInfo.nombre;
-
-  if (!aprobada) {
-    sol.estado = 'RECHAZADA_ADMIN';
-    sol.motivoRechazoAdmin = motivoRechazo?.trim() || 'Rechazada por administración';
-    saveLocalCache();
-
-    try {
-      const docRef = doc(db, SOLICITUDES_COLLECTION, solicitudId);
-      await setDoc(
-        docRef,
-        sanitizeForFirestore({
-          estado: 'RECHAZADA_ADMIN',
-          fechaResolucionAdmin: now,
-          adminResolucionUid: adminInfo.uid,
-          adminResolucionNombre: adminInfo.nombre,
-          motivoRechazoAdmin: sol.motivoRechazoAdmin,
-        }),
-        { merge: true }
-      );
-    } catch (err: any) {
-      console.warn('Actualización de rechazo en Firestore diferida:', err.message || err);
-    }
-
-    // Registrar en auditoría (ADMIN: alias exacto elegido; en su ausencia, dato disponible)
-    const unidadAudit = getUnidadSolicitud(sol);
-    const nombreCompletoAudit = (personaId?: string, almacenada?: string): string =>
-      adminVisibleLabel(personas, personaId, almacenada, unidadAudit);
-    const solFull = nombreCompletoAudit(sol.solicitantePersonaId, sol.solicitanteNombre);
-    const destFull = nombreCompletoAudit(sol.destinatarioPersonaId, sol.destinatarioNombre);
-    await registrarAuditLog({
-      adminUid: adminInfo.uid,
-      adminNombre: adminInfo.nombre,
-      accion: 'RECHAZAR_CAMBIO_ADMIN',
-      cuadranteId: sol.cuadranteId,
-      fechaAfectada: sol.fechaServicio,
-      personaId: sol.solicitantePersonaId,
-      personaNombre: solFull,
-      detalles: `El administrador ${adminInfo.nombre} denegó la solicitud de cambio del ${sol.fechaServicio} entre ${solFull} y ${destFull}. Motivo: ${sol.motivoRechazoAdmin}`,
-    });
-
-    // Notificar a ambos usuarios (unidad de la solicitud)
-    await crearNotificacion({
-      tipo: 'SOLICITUD_RECHAZADA_ADMIN',
-      tipoServicio: unidadAudit,
-      titulo: 'Cambio de Servicio Denegado por Administración',
-      mensaje: `Tu solicitud de cambio para el ${sol.fechaServicio} fue rechazada por Administración. Motivo: ${sol.motivoRechazoAdmin}`,
-      destinatarioPersonaId: sol.solicitantePersonaId,
-      linkTab: 'mis-servicios',
-      referenciaId: solicitudId,
-      cuadranteId: sol.cuadranteId,
-      servicioId: sol.servicioId,
-    });
-    await crearNotificacion({
-      tipo: 'SOLICITUD_RECHAZADA_ADMIN',
-      tipoServicio: unidadAudit,
-      titulo: 'Cambio de Servicio Denegado por Administración',
-      mensaje: `La solicitud de cambio para el ${sol.fechaServicio} fue rechazada por Administración.`,
-      destinatarioPersonaId: sol.destinatarioPersonaId,
-      linkTab: 'mis-servicios',
-      referenciaId: solicitudId,
-      cuadranteId: sol.cuadranteId,
-      servicioId: sol.servicioId,
-    });
-
-    return { success: true, message: 'La solicitud ha sido rechazada. El cuadrante se mantiene sin alteraciones.' };
-  }
 
   // Si es APROBADA:
   // 1. Obtener personal y servicios actuales para comprobar viabilidad matemática
@@ -3445,7 +3135,7 @@ export const rechazarSolicitudAdmin = async (params: {
   adminInfo: { uid: string; nombre: string };
   motivoRechazo?: string;
   personas?: Persona[];
-}): Promise<{ success: boolean; message: string }> => {
+}, motor: MotorTransicion = transicionarEnFirestore): Promise<{ success: boolean; message: string }> => {
   const personasList = params.personas || (await getPersonas());
   return resolverSolicitudAdmin({
     solicitudId: params.solicitud.id,
@@ -3453,7 +3143,7 @@ export const rechazarSolicitudAdmin = async (params: {
     motivoRechazo: params.motivoRechazo,
     adminInfo: params.adminInfo,
     personas: personasList,
-  });
+  }, motor);
 };
 
 /**

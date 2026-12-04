@@ -131,7 +131,7 @@ export type NuevaNotificacion = {
 
 
 /** Construye el documento sin publicarlo ni escribirlo. */
-const prepararNotificacion = (params: NuevaNotificacion): Notificacion => {
+export const prepararNotificacion = (params: NuevaNotificacion): Notificacion => {
   if (esNotificacionExclusivaChat({ tipo: params.tipo as string, linkTab: params.linkTab })) {
     throw new ChatNotificationRemovedError();
   }
@@ -157,7 +157,7 @@ const prepararNotificacion = (params: NuevaNotificacion): Notificacion => {
   };
 };
 
-const registrarNotificacionLocal = (notificacion: Notificacion) => {
+export const registrarNotificacionLocal = (notificacion: Notificacion) => {
   const idx = memoryNotificacionesCache.findIndex((n) => n.id === notificacion.id);
   if (idx >= 0) memoryNotificacionesCache[idx] = notificacion;
   else memoryNotificacionesCache.unshift(notificacion);

@@ -170,11 +170,19 @@ notificaciones internas se guardan ahora en un único lote de Firestore; la
 interfaz solo confirma después de que el lote se acepte. Si falla la escritura,
 se informa de que no se pudo confirmar y se pide comprobar el estado antes de
 reintentar: una pérdida de conexión puede dejar el resultado incierto. Las
-fases posteriores de respuesta y resolución no quedan cubiertas por esta
-mejora. En particular, las respuestas del compañero, la aceptación de una
-contraoferta y la cancelación aún pueden modificar la caché y devolver éxito
-tras un error de Firestore; deben corregirse y probarse, incluidos conflictos
-concurrentes, antes de considerar el circuito completo seguro.
+respuestas del compañero, aceptación de contraoferta, cancelación y rechazo
+administrativo usan ahora una transacción que vuelve a leer el estado y escribe
+los avisos junto con la solicitud. Las reglas propuestas permiten conservar el
+tipo de devolución y evitan que el solicitante acepte sin contraoferta. Se
+exige firma explícita para aceptación y propuesta, y la caché se actualiza solo
+tras confirmar. La auditoría sigue siendo independiente y puede fallar después
+de una operación confirmada. Hay pruebas sintéticas de fallo y carreras, no de
+producción; las reglas modificadas se deben revisar y publicar coordinadamente
+antes del cliente, pues con las antiguas una contraoferta puede rechazarse.
+La aprobación administrativa sigue siendo **no atómica**: documento firmado,
+cuadrante y estado de solicitud se escriben por separado y algunos errores se
+ignoran. No se debe considerar el circuito completo seguro ni confiar en una
+aprobación sin verificación independiente; no se ha corregido todavía.
 
 El servidor y middleware ya no importan directamente el contexto ni invocan el
 verificador criptográfico del almacén antiguo: la compatibilidad de pruebas está
