@@ -10,6 +10,7 @@ import {
 } from '../services/excelService';
 import { Persona, ExcelValidationResult, TipoServicio } from '../types';
 import { useAuth } from '../firebase/context';
+import { getMaintenanceImportBlock } from '../constants/maintenance';
 import {
   FileSpreadsheet,
   CheckCircle2,
@@ -126,6 +127,11 @@ export const ImportarExcelPage: React.FC<ImportarExcelPageProps> = ({
 
   return (
     <div id="importar-excel-page" className="space-y-6">
+      {getMaintenanceImportBlock() && (
+        <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-semibold text-amber-950">
+          {getMaintenanceImportBlock()}
+        </div>
+      )}
       {/* Header with Unit Selector */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>

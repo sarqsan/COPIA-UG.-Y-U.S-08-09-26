@@ -74,7 +74,7 @@ import {
 } from '../services/cuadranteUSNavidadHelper';
 
 import { useAuth } from '../firebase/context';
-import { MAINTENANCE_MODE, getMaintenancePublicationBlock } from '../constants/maintenance';
+import { MAINTENANCE_MODE, getMaintenanceImportBlock, getMaintenancePublicationBlock } from '../constants/maintenance';
 import {
   CalendarDays,
   Plus,
@@ -412,6 +412,11 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
 
   // Cargar plantilla por defecto (si la unidad no tiene personal registrado)
   const handleCargarPlantillaDefecto = async () => {
+    const maintenanceBlock = getMaintenanceImportBlock();
+    if (maintenanceBlock) {
+      alert(maintenanceBlock);
+      return;
+    }
     try {
       setLoading(true);
       const allMock = generateInitialMockPersonas();

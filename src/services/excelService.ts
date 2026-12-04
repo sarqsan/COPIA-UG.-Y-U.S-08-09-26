@@ -95,6 +95,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
+import { getMaintenanceImportBlock } from '../constants/maintenance';
 import { registrarAuditLog } from './auditService';
 import { setMemoryPersonasCache, getPersonas, guardarPersonasMemoriaYLocal } from './personasService';
 import { asegurarCuentasParaPersonas } from './cuentasService';
@@ -603,6 +604,8 @@ export const ejecutarImportacionConfirmada = async (
   nombreCiclo: string = 'Ciclo Importado'
 ): Promise<{ success: boolean; message: string; count: number }> => {
   assertNotImpersonating('ejecutarImportacionConfirmada');
+  const maintenanceBlock = getMaintenanceImportBlock();
+  if (maintenanceBlock) return { success: false, message: maintenanceBlock, count: 0 };
   try {
     const batch = writeBatch(db);
     const now = new Date().toISOString();
@@ -1073,6 +1076,8 @@ export const ejecutarImportacionConfirmadaUS = async (
   nombreCiclo: string = 'Ciclo U.S. 2026'
 ): Promise<{ success: boolean; message: string; count: number }> => {
   assertNotImpersonating('ejecutarImportacionConfirmadaUS');
+  const maintenanceBlock = getMaintenanceImportBlock();
+  if (maintenanceBlock) return { success: false, message: maintenanceBlock, count: 0 };
   try {
     const batch = writeBatch(db);
     const now = new Date().toISOString();

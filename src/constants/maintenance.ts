@@ -66,6 +66,13 @@ export function getMaintenancePublicationBlock(enabled = MAINTENANCE_MODE): stri
   return enabled ? MAINTENANCE_PUBLICATION_BLOCK_MESSAGE : null;
 }
 
+export const MAINTENANCE_IMPORT_BLOCK_MESSAGE =
+  'La importación de personal y la carga de plantillas de ejemplo están temporalmente suspendidas durante el mantenimiento mientras se revisa la conservación de identidades y datos. No se ha aplicado ningún cambio.';
+
+export function getMaintenanceImportBlock(enabled = MAINTENANCE_MODE): string | null {
+  return enabled ? MAINTENANCE_IMPORT_BLOCK_MESSAGE : null;
+}
+
 export const MAINTENANCE_STATUS_PATH = '/api/maintenance/status';
 
 /** Rutas API que deben seguir disponibles sin sesión durante el mantenimiento. */
