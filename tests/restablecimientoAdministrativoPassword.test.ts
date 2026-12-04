@@ -2390,6 +2390,41 @@ async function run() {
       assert.equal(invalid.json.code, 'WEAK_PASSWORD');
     });
 
+    await test('T-26: mantenimiento permite reset ADMIN y falla cerrado sin privilegios ni credenciales', async () => {
+      const previous = process.env.MAINTENANCE_MODE;
+      process.env.MAINTENANCE_MODE = 'true';
+      const uid = 'user-maint-reset-29';
+      const email = 'mantenimientoreset@grupo.local';
+      const initial = 'Inicial#Mantenimiento29!';
+      const account = { ...mockFs.docs.get('cuentas/admin-2-uid')!, id: uid, uid, personaId: null,
+        username: 'mantenimientoreset', email, nombre: 'TEST MANTENIMIENTO', rol: 'USUARIO',
+        activo: true, accesoSuspendido: false, requiereCambioCredenciales: false, tokenValidAfter: null };
+      mockFs.docs.set(`cuentas/${uid}`, account);
+      mockAuth.seed(email, initial, uid);
+      const userToken = signTestFirebaseIdToken({ uid, email, signInProvider: 'password' });
+      const payload = { cuentaUid: uid, mode: 'MANUAL', temporaryPassword: 'Temporal#Mantenimiento29!', confirm: true };
+      const beforeLinks = JSON.stringify([...mockFs.docs.entries()].filter(([k]) => k.startsWith('auth_links/')));
+      try {
+        const forbidden = await postJson(apiBase, '/api/admin/cuentas/restablecer-password', userToken, payload);
+        assert.equal(forbidden.status, 403, JSON.stringify(forbidden.json));
+        assert.equal(mockAuth.usersByEmail.get(email)!.password, initial);
+        const unavailable = await postJson(failBase, '/api/admin/cuentas/restablecer-password', adminDirectToken, payload);
+        assert.equal(unavailable.status, 503, JSON.stringify(unavailable.json));
+        assert.equal(mockAuth.usersByEmail.get(email)!.password, initial);
+        assert.equal(mockFs.docs.get(`cuentas/${uid}`)!.requiereCambioCredenciales, false);
+        const reset = await postJson(apiBase, '/api/admin/cuentas/restablecer-password', adminDirectToken, payload);
+        assert.equal(reset.status, 200, JSON.stringify(reset.json));
+        assert.equal(reset.json.authUid, uid);
+        assert.equal(mockAuth.usersByEmail.get(email)!.password, payload.temporaryPassword);
+        assert.equal(mockFs.docs.get(`cuentas/${uid}`)!.requiereCambioCredenciales, true);
+        assert.equal(JSON.stringify([...mockFs.docs.entries()].filter(([k]) => k.startsWith('auth_links/'))), beforeLinks);
+        assert.equal(mockFs.docs.get(`cuentas/${uid}`)!.uid, uid);
+      } finally {
+        if (previous === undefined) delete process.env.MAINTENANCE_MODE;
+        else process.env.MAINTENANCE_MODE = previous;
+      }
+    });
+
     // T-15 (extra) — Identidad sin correspondencia → MISMATCH sin tocar nada
     await test('T-15: identidad Auth existente que corresponde a OTRO uid → MISMATCH, nada se modifica', async () => {
       // Blanco: la identidad preexistente 'fb-blanco-preexistente' pertenece a otra persona.
