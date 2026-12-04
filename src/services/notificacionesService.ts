@@ -113,7 +113,7 @@ export const esNotificacionExclusivaChat = (params: {
 /**
  * Crea y envía una notificación operativa independiente en el sistema
  */
-export const crearNotificacion = async (params: {
+export type NuevaNotificacion = {
   tipo: TipoNotificacion;
   titulo: string;
   mensaje: string;
@@ -127,13 +127,16 @@ export const crearNotificacion = async (params: {
   cuadranteId?: string;
   servicioId?: string;
   tipoServicio?: TipoServicio;
-}): Promise<Notificacion> => {
-  assertNotImpersonating('crearNotificacion');
+};
+
+
+/** Construye el documento sin publicarlo ni escribirlo. */
+const prepararNotificacion = (params: NuevaNotificacion): Notificacion => {
   if (esNotificacionExclusivaChat({ tipo: params.tipo as string, linkTab: params.linkTab })) {
     throw new ChatNotificationRemovedError();
   }
   const notifId = `notif-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-  const notificacion: Notificacion = {
+  return {
     id: notifId,
     tipo: params.tipo,
     titulo: params.titulo,
@@ -152,15 +155,39 @@ export const crearNotificacion = async (params: {
     servicioId: params.servicioId,
     tipoServicio: params.tipoServicio || 'GUARDIA',
   };
+};
 
-  // Guardar en memoria y persistencia local sin sobreescritura
-  const idx = memoryNotificacionesCache.findIndex((n) => n.id === notifId);
-  if (idx >= 0) {
-    memoryNotificacionesCache[idx] = notificacion;
-  } else {
-    memoryNotificacionesCache.unshift(notificacion);
-  }
+const registrarNotificacionLocal = (notificacion: Notificacion) => {
+  const idx = memoryNotificacionesCache.findIndex((n) => n.id === notificacion.id);
+  if (idx >= 0) memoryNotificacionesCache[idx] = notificacion;
+  else memoryNotificacionesCache.unshift(notificacion);
   saveNotifStorage();
+};
+
+/** Solicitud y avisos se guardan juntos; no hay éxito parcial ni caché anticipada. */
+export const guardarSolicitudConNotificaciones = async (solicitud: Record<string, any>, avisos: NuevaNotificacion[]): Promise<void> => {
+  assertNotImpersonating('crearSolicitudCambio');
+  const notificaciones = avisos.map(prepararNotificacion);
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'solicitudes_cambio', solicitud.id), sanitizeForFirestore(solicitud));
+  for (const notificacion of notificaciones) {
+    batch.set(doc(db, NOTIFICACIONES_COLLECTION, notificacion.id), sanitizeForFirestore(notificacion));
+  }
+  await batch.commit();
+  try {
+    notificaciones.forEach(registrarNotificacionLocal);
+  } catch (err) {
+    // El lote ya está confirmado: nunca convertir un fallo de caché en un
+    // supuesto fallo de envío que induzca al usuario a duplicar la solicitud.
+    console.warn('No se pudo actualizar la caché local de notificaciones.', err);
+  }
+};
+
+export const crearNotificacion = async (params: NuevaNotificacion): Promise<Notificacion> => {
+  assertNotImpersonating('crearNotificacion');
+  const notificacion = prepararNotificacion(params);
+  const notifId = notificacion.id;
+  registrarNotificacionLocal(notificacion);
 
   // Persistir en Firestore directamente
   try {

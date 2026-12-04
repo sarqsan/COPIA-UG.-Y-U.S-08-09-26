@@ -36,7 +36,7 @@ const mockStorage: Record<string, string> = {};
 };
 
 import {
-  crearSolicitudCambio,
+  crearSolicitudCambio as crearSolicitudCambioReal,
   responderSolicitudCompanero,
   aceptarContraofertaSolicitante,
   cancelarSolicitudCambio,
@@ -54,7 +54,13 @@ import {
   getServiciosByCuadranteId,
   getCuadrantes,
 } from '../src/services/cuadranteService';
-import { getNotificaciones } from '../src/services/notificacionesService';
+import { getNotificaciones, crearNotificacion } from '../src/services/notificacionesService';
+
+// Simulación explícita en memoria; el envío real está cubierto en Firestore Emulator.
+const crearSolicitudCambio = (params: Parameters<typeof crearSolicitudCambioReal>[0]) =>
+  crearSolicitudCambioReal(params, async (_solicitud, avisos) => {
+    for (const aviso of avisos) await crearNotificacion(aviso);
+  });
 import type { Persona, SolicitudCambio } from '../src/types';
 
 let total = 0;

@@ -160,3 +160,14 @@ aplicación usa ahora exclusivamente Admin contra el emulador; la verificación
 de tokens sintéticos se inyecta solo en el servidor de pruebas. Las reglas aún
 se prueban con las proyecciones antiguas, que no se borran ni se sincronizan.
 La supresión del almacén antiguo y de sus pruebas/dependencias sigue pendiente.
+
+### Confirmación del envío de cambios
+
+Se detectó que, fuera de mantenimiento, una solicitud podía anunciarse como
+enviada aunque Firestore rechazara la escritura. La solicitud y las dos
+notificaciones internas se guardan ahora en un único lote de Firestore; la
+interfaz solo confirma después de que el lote se acepte. Si falla la escritura,
+se informa de que no se pudo confirmar y se pide comprobar el estado antes de
+reintentar: una pérdida de conexión puede dejar el resultado incierto. Las
+fases posteriores de respuesta y resolución no quedan cubiertas por esta
+mejora y siguen pendientes de revisar para evitar confirmaciones falsas.

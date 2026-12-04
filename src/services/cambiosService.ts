@@ -16,7 +16,6 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { MAINTENANCE_MODE } from '../constants/maintenance';
-import { publicarTrasPersistencia } from '../utils/persistenciaConfirmada';
 import { sanitizeForFirestore } from '../utils/firestoreSanitizer';
 import {
   SolicitudCambio,
@@ -29,7 +28,7 @@ import {
 import { registrarAuditLog } from './auditService';
 import { reportDataAccessIssue, clearDataAccessIssue } from './dataAccessDiagnostics';
 import { recordFirestoreRead } from './firestoreReadUsage';
-import { crearNotificacion } from './notificacionesService';
+import { crearNotificacion, guardarSolicitudConNotificaciones, type NuevaNotificacion } from './notificacionesService';
 import { getServiciosByCuadranteId, aplicarCambioServiciosAutorizado, getCuadrantes } from './cuadranteService';
 import { getPersonas } from './personasService';
 import { assertNotImpersonating } from '../utils/impersonationGuard';
@@ -1808,7 +1807,7 @@ export const crearSolicitudCambio = async (params: {
   firmaSolicitante?: string;
   motivo?: string;
   servicios: ServicioDia[];
-}): Promise<{ success: boolean; solicitud?: SolicitudCambio; message: string }> => {
+}, persistirEnvio: (solicitud: SolicitudCambio, avisos: NuevaNotificacion[]) => Promise<void> = guardarSolicitudConNotificaciones): Promise<{ success: boolean; solicitud?: SolicitudCambio; message: string }> => {
   const {
     cuadranteId,
     servicioId,
@@ -1951,30 +1950,7 @@ export const crearSolicitudCambio = async (params: {
 
   assertNotImpersonating('crearSolicitudCambio');
 
-  const publicarLocalmente = () => {
-    memorySolicitudesCache.unshift(nuevaSolicitud);
-    saveLocalCache();
-  };
-  const persistir = () => setDoc(doc(db, SOLICITUDES_COLLECTION, solicitudId), sanitizeForFirestore(nuevaSolicitud));
-  if (MAINTENANCE_MODE) {
-    try {
-      await publicarTrasPersistencia(persistir, publicarLocalmente);
-    } catch (err: any) {
-      reportDataAccessIssue('solicitudes_cambio', err);
-      return { success: false, message: 'No se ha podido confirmar la solicitud en el servidor. No se ha enviado ninguna notificación.' };
-    }
-  } else {
-    // Mantener compatibilidad con el flujo fuera de mantenimiento.
-    publicarLocalmente();
-    try {
-      await persistir();
-    } catch (err: any) {
-      console.warn('Persistencia de solicitud en Firestore diferida:', err.message || err);
-    }
-  }
-
-  // 1. Notificar al compañero destinatario
-  await crearNotificacion({
+  const avisos: NuevaNotificacion[] = [{
     tipo: 'NUEVA_SOLICITUD_CAMBIO',
     tipoServicio: esSolicitudUS ? 'US' : 'GUARDIA',
     titulo: `Nueva Solicitud de Cambio de ${tipoCambio === 'IMAGINARIA' ? 'Imaginaria' : 'Servicio'}`,
@@ -1985,10 +1961,7 @@ export const crearSolicitudCambio = async (params: {
     referenciaId: solicitudId,
     cuadranteId,
     servicioId,
-  });
-
-  // 2. Notificación de confirmación para el solicitante
-  await crearNotificacion({
+  }, {
     tipo: 'NUEVA_SOLICITUD_CAMBIO',
     tipoServicio: esSolicitudUS ? 'US' : 'GUARDIA',
     titulo: 'Solicitud de Cambio Enviada',
@@ -1998,7 +1971,24 @@ export const crearSolicitudCambio = async (params: {
     referenciaId: solicitudId,
     cuadranteId,
     servicioId,
-  });
+  }];
+
+  // Una confirmación solo es válida cuando Firestore acepta la solicitud y sus
+  // dos avisos en el mismo lote. Un fallo no publica en caché ni anuncia envío.
+  try {
+    await persistirEnvio(nuevaSolicitud, avisos);
+  } catch (err: any) {
+    reportDataAccessIssue('solicitudes_cambio', err);
+    return { success: false, message: 'No se ha podido confirmar la solicitud en el servidor. Comprueba su estado antes de volver a intentarlo.' };
+  }
+  memorySolicitudesCache.unshift(nuevaSolicitud);
+  try {
+    saveLocalCache();
+  } catch (err) {
+    // El servidor ya confirmó el lote: no presentar el fallo de caché como
+    // fallo de envío ni fomentar una nueva solicitud duplicada.
+    console.warn('No se pudo actualizar la caché local de solicitudes.', err);
+  }
 
   return {
     success: true,

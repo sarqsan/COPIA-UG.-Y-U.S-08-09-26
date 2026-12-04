@@ -212,7 +212,7 @@ async function expectMockNamesAbsent(page) {
 }
 
 // Datos temporales exclusivamente para el recorrido interactivo de cambios.
-async function withSyntheticChangeSchedule(unit: 'GUARDIA' | 'US', action: () => Promise<void>) {
+async function withSyntheticChangeSchedule(unit: 'GUARDIA' | 'US', action: (db: import('firebase-admin/firestore').Firestore) => Promise<void>) {
   if (!/^(127\.0\.0\.1|localhost):\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST || '')) {
     throw new Error('La prueba de cambios requiere el emulador local.');
   }
@@ -242,8 +242,12 @@ async function withSyntheticChangeSchedule(unit: 'GUARDIA' | 'US', action: () =>
       : { titulares: { rol1: [slot], rol2: [] }, imaginarias: {} }),
     tieneModificacionesManuales: false, ultimaActualizacion: new Date().toISOString() });
   await batch.commit();
-  try { await action(); } finally {
+  try { await action(db); } finally {
     const clean = db.batch();
+    for (const collection of ['solicitudes_cambio', 'notificaciones']) {
+      const docs = await db.collection(collection).where('cuadranteId', '==', cuadranteId).get();
+      docs.forEach((item) => clean.delete(item.ref));
+    }
     clean.delete(service); clean.delete(cuadrante); clean.delete(persona);
     await clean.commit();
     await deleteApp(app);
@@ -279,7 +283,7 @@ test.describe('E2E sintético (emulador) — incidencia acceso U.G./U.S.', () =>
     ['US', 'e2euspe1', 'Lin*****', 'e2e-change-candidate-us'],
   ] as const) {
     test(`solicitud interactiva ${unit}: compañero identificable y seleccionable`, async ({ page }) => {
-      await withSyntheticChangeSchedule(unit, async () => {
+      await withSyntheticChangeSchedule(unit, async (db) => {
         await login(page, loginName, TOKENS[loginName].password);
         await expect(page.getByRole('button', { name: /Solicitar Permuta/i }).first()).toBeVisible({ timeout: 30000 });
         await page.getByRole('button', { name: /Solicitar Permuta/i }).first().click();
@@ -300,6 +304,19 @@ test.describe('E2E sintético (emulador) — incidencia acceso U.G./U.S.', () =>
         const content = await page.locator('body').innerText();
         expect(content).not.toContain(unit === 'US' ? 'Leonor Sintetica Privada' : 'Mariana Sintetica Privada');
         expect(content).not.toContain(unit === 'US' ? 'LinceUSX' : 'FaroUnoX');
+        await page.getByPlaceholder(/Asuntos propios/).fill('Petición exclusivamente sintética');
+        await page.getByText(/Firmar electrónicamente como/).click();
+        await page.getByRole('button', { name: 'Firmar y Enviar Solicitud' }).click();
+        await expect(page.getByText('¡Solicitud de Cambio Enviada Correctamente!')).toBeVisible({ timeout: 30000 });
+        const cuadranteId = `e2e-change-${unit.toLowerCase()}`;
+        const solicitudes = await db.collection('solicitudes_cambio').where('cuadranteId', '==', cuadranteId).get();
+        expect(solicitudes.size).toBe(1);
+        expect(solicitudes.docs[0].data().destinatarioPersonaId).toBe(candidateId);
+        const avisos = await db.collection('notificaciones').where('cuadranteId', '==', cuadranteId).get();
+        const enviados = avisos.docs.map((d) => d.data()).filter((n) => n.referenciaId === solicitudes.docs[0].id);
+        expect(enviados).toHaveLength(2);
+        expect(enviados.some((n) => n.destinatarioPersonaId === candidateId)).toBe(true);
+
       });
     });
   }

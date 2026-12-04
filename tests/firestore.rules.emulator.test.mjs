@@ -434,6 +434,35 @@ async function main() {
         esParaTodos: true,
       })
     );
+    // Si se rechaza uno de los avisos, el lote de solicitud y avisos debe
+    // rechazarse íntegro: no puede aparecer una solicitud sin notificación.
+    section('6. solicitud y avisos atómicos ante rechazo');
+    for (const [db, unit, self, other] of [
+      [ugDb, 'GUARDIA', 'pers-ug-1', 'pers-ug-2'],
+      [usDb, 'US', 'pers-us-1', 'pers-us-2'],
+    ]) {
+      const id = `atomic-rejected-${unit}`;
+      const batch = db.batch();
+      batch.set(db.doc(`solicitudes_cambio/${id}`), {
+        id, tipoServicio: unit, solicitantePersonaId: self,
+        destinatarioPersonaId: other, estado: 'PENDIENTE_COMPAÑERO',
+      });
+      batch.set(db.doc(`notificaciones/${id}-ok`), {
+        id: `${id}-ok`, tipo: 'NUEVA_SOLICITUD_CAMBIO', tipoServicio: unit,
+        esParaTodos: false, linkTab: 'cambios',
+      });
+      batch.set(db.doc(`notificaciones/${id}-blocked`), {
+        id: `${id}-blocked`, tipo: 'MENSAJE_CHAT', tipoServicio: unit,
+        esParaTodos: false, linkTab: 'chat',
+      });
+      await assertFails(batch.commit());
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        for (const path of [`solicitudes_cambio/${id}`, `notificaciones/${id}-ok`, `notificaciones/${id}-blocked`]) {
+          if ((await ctx.firestore().doc(path).get()).exists) throw new Error(`Lote rechazado guardó ${path}`);
+        }
+      });
+    }
+    section('6. notificaciones-chat-fcm');
     // Refuerzo notificaciones: bloqueo creación de notificaciones heredadas del chat para todos los perfiles
     for (const [label, ctxDb] of [
       ['ug', ugDb],
