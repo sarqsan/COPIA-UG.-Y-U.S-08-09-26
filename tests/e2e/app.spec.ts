@@ -507,6 +507,27 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     expect(backupWriteWarnings).toEqual([]);
   });
 
+  test('si se pierde la conexión no presenta la caché como cuadrante verificado', async ({ page, context }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('cuadrantes_maestros_cache_v9', JSON.stringify([{
+        id: 'e2e-local-sin-red', nombre: 'ZZ E2E Caché sin conexión', tipoServicio: 'GUARDIA',
+        fechaInicio: '2026-01-01', fechaFin: '2026-01-01', fechaCreacion: '2026-01-01T00:00:00Z',
+        totalDias: 1, totalPersonas: 1, totalRol1: 1, totalRol2: 0, estado: 'ACTIVO',
+      }]));
+    });
+    await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
+    await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
+    await page.getByRole('button', { name: /Cuadrante Maestro/i }).click();
+    await expect(page.getByRole('heading', { name: 'ZZ E2E Cuadrante actualizado' })).toBeVisible({ timeout: 30000 });
+    await page.getByRole('button', { name: /Cuentas de Acceso/i }).click();
+    await context.setOffline(true);
+    await page.getByRole('button', { name: /Cuadrante Maestro/i }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'No se han podido consultar los documentos' })).toBeVisible({ timeout: 45000 });
+    await expect(page.getByRole('heading', { name: 'ZZ E2E Caché sin conexión' })).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'ZZ E2E Cuadrante actualizado' })).toHaveCount(0);
+    await context.setOffline(false);
+  });
+
   test('reglas rechazan escrituras operativas incluso con sesión ADMIN o usuario antigua', async ({ request }) => {
     const docUrl = `${EMULATOR_REST}/personas/e2e-p-gu1`;
     const admin = TOKENS['e2eadmin'].idToken;
