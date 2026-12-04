@@ -14,10 +14,6 @@ import { BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO } from '../src/constants
 import { requiresInitialCredentialChange } from '../src/utils/initialCredentialPolicy.js';
 
 import {
-  runWithZeroIamAuthContext,
-  type ZeroIamRequestAuthContext,
-} from './firebaseRequestContext.js';
-import {
   FirebaseIdTokenVerificationError,
   getConfiguredFirebaseProjectId,
   verifyFirebaseIdTokenZeroIam,
@@ -152,9 +148,20 @@ export function extractBearerToken(req: Request): string | null {
   return null;
 }
 
+interface RequestAuthContext {
+  firebaseIdToken: string;
+  firebaseUid: string;
+  cuentaUid?: string;
+  rol?: 'ADMIN' | 'USUARIO';
+  personaId?: string | null;
+  tipoServicio?: 'GUARDIA' | 'US';
+}
+
 export interface AuthMiddlewareDeps {
   /** Activa el modo Zero-IAM estricto: exige exclusivamente Firebase ID Token RS256 (sin JWT propio/cookies) */
   zeroIamMode?: boolean;
+  /** Adaptador de compatibilidad del almacén legado; Admin no lo necesita. */
+  runWithRequestAuthContext?: <T>(ctx: RequestAuthContext, fn: () => T) => T;
   zeroIamVerifyOptions?: VerifyFirebaseIdTokenOptions;
   verifyNativeFirebaseIdToken?: (token: string) => Promise<VerifiedFirebaseIdToken>;
   /** Restringe la identidad verificada antes de cualquier lectura de cuenta. */
@@ -254,12 +261,13 @@ export function createRequireAuthMiddleware(deps: AuthMiddlewareDeps = {}) {
         });
       }
 
-      const initialCtx: ZeroIamRequestAuthContext = {
+      const initialCtx: RequestAuthContext = {
         firebaseIdToken: token,
         firebaseUid: verified.uid,
       };
 
-      return runWithZeroIamAuthContext(initialCtx, async () => {
+      const run = deps.runWithRequestAuthContext ?? (<T>(_ctx: RequestAuthContext, fn: () => T): T => fn());
+      return run(initialCtx, async () => {
         try {
           const account = await deps.resolveZeroIamAccount!(verified.uid);
           if (!account) {

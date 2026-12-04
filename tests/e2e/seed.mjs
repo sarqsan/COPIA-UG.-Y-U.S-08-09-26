@@ -38,7 +38,8 @@ export async function seedSyntheticData() {
       fechaCreacion: ts,
       fechaActualizacion: ts,
     });
-    // Proyección minimizada que lee el directorio operativo de usuarios ordinarios
+    // Proyección heredada sin identidad: solo para las pruebas de reglas y regresión.
+    // El servidor Admin debe obtener la identidad de la ficha original, sin sincronizarla.
     batch.set(db.collection('directorio_operativo').doc(p.id), {
       id: p.id,
       empleo: p.empleo,

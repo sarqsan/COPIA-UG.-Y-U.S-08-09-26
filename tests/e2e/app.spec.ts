@@ -211,8 +211,99 @@ async function expectMockNamesAbsent(page) {
   }
 }
 
+// Datos temporales exclusivamente para el recorrido interactivo de cambios.
+async function withSyntheticChangeSchedule(unit: 'GUARDIA' | 'US', action: () => Promise<void>) {
+  if (!/^(127\.0\.0\.1|localhost):\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST || '')) {
+    throw new Error('La prueba de cambios requiere el emulador local.');
+  }
+  const { initializeApp, deleteApp } = await import('firebase-admin/app');
+  const { getFirestore } = await import('firebase-admin/firestore');
+  const app = initializeApp({ projectId: PROJECT_ID }, `e2e-changes-${unit}`);
+  const db = getFirestore(app);
+  const cuadranteId = `e2e-change-${unit.toLowerCase()}`;
+  const candidateId = `e2e-change-candidate-${unit.toLowerCase()}`;
+  const candidateName = unit === 'US' ? 'Leonor Sintetica Privada' : 'Mariana Sintetica Privada';
+  const alias = unit === 'US' ? 'LinceUSX' : 'FaroUnoX';
+  const ownId = unit === 'US' ? 'e2e-p-us1' : 'e2e-p-gu1';
+  const day = (offset: number) => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
+  const slot = { personaIdOriginal: ownId, personaIdReal: ownId, empleoRequerido: 'ROL 1', estadoAsignacion: 'PROGRAMADO', tipoOrigen: 'GENERADO' };
+  const cuadrante = db.collection('cuadrantes').doc(cuadranteId);
+  const persona = db.collection('personas').doc(candidateId);
+  const service = cuadrante.collection('servicios').doc('e2e-change-own');
+  const batch = db.batch();
+  batch.set(persona, { id: candidateId, nombre: candidateName, alias, empleo: 'ROL 1',
+    grupo: unit === 'US' ? 'US_SEGURIDAD' : 'U.G.', tipoServicio: unit, activo: true, cicloId: 'E2E-2026-A' });
+  batch.set(cuadrante, { id: cuadranteId, cicloId: 'E2E-2026-A', nombre: 'ZZ E2E Cuadrante para cambios',
+    tipoServicio: unit, grupo: unit === 'US' ? 'US_SEGURIDAD' : 'U.G.', fechaInicio: day(0), fechaFin: day(45),
+    totalDias: 46, totalPersonas: 2, totalRol1: 2, totalRol2: 0, estado: 'CONFIRMADO', metricasEquilibrio: {},
+    fechaCreacion: new Date().toISOString(), creadoPorUid: 'e2e-uid-admin' });
+  batch.set(service, { id: 'e2e-change-own', cuadranteId, fecha: day(10), diaSemana: 1, esFinDeSemana: false,
+    ...(unit === 'US' ? { diurno: { titulares: [slot] }, nocturno: { titulares: [] }, imaginaria: null }
+      : { titulares: { rol1: [slot], rol2: [] }, imaginarias: {} }),
+    tieneModificacionesManuales: false, ultimaActualizacion: new Date().toISOString() });
+  await batch.commit();
+  try { await action(); } finally {
+    const clean = db.batch();
+    clean.delete(service); clean.delete(cuadrante); clean.delete(persona);
+    await clean.commit();
+    await deleteApp(app);
+  }
+}
+
 test.describe('E2E sintético (emulador) — incidencia acceso U.G./U.S.', () => {
   test.skip(MAINTENANCE_E2E, 'Esta suite comprueba el modo normal.');
+  test('el directorio Admin identifica compañeros desde las fichas aunque las proyecciones antiguas no tengan nombres', async ({ request }) => {
+    for (const [login, unit, expectedId, unexpectedId, realName] of [
+      ['e2euguno', 'GUARDIA', 'e2e-p-gu2', 'e2e-p-us2', 'ZZ E2E Guardia Dos'],
+      ['e2euspe1', 'US', 'e2e-p-us2', 'e2e-p-gu2', 'ZZ E2E Uso Dos'],
+    ]) {
+      const response = await request.get('/api/personas/directorio-operativo', {
+        headers: { Authorization: `Bearer ${TOKENS[login].idToken}` },
+      });
+      expect(response.status()).toBe(200);
+      const body = await response.json();
+      expect(body.directorioDegradadoCount).toBe(0);
+      expect(body.personas.every((p) => p.tipoServicio === unit)).toBe(true);
+      const companion = body.personas.find((p) => p.id === expectedId);
+      expect(companion).toBeTruthy();
+      expect(companion.nombre).toContain('*');
+      expect(companion.nombre).not.toMatch(/^Usuario U\.[GS]\.$/i);
+      expect(JSON.stringify(body)).not.toContain(realName);
+      expect(body.personas.find((p) => p.id === unexpectedId)).toBeUndefined();
+      expect(companion.telefono || '').toBe('');
+    }
+  });
+
+  for (const [unit, loginName, masked, candidateId] of [
+    ['GUARDIA', 'e2euguno', 'Far*****', 'e2e-change-candidate-guardia'],
+    ['US', 'e2euspe1', 'Lin*****', 'e2e-change-candidate-us'],
+  ] as const) {
+    test(`solicitud interactiva ${unit}: compañero identificable y seleccionable`, async ({ page }) => {
+      await withSyntheticChangeSchedule(unit, async () => {
+        await login(page, loginName, TOKENS[loginName].password);
+        await expect(page.getByRole('button', { name: /Solicitar Permuta/i }).first()).toBeVisible({ timeout: 30000 });
+        await page.getByRole('button', { name: /Solicitar Permuta/i }).first().click();
+        await expect(page.getByRole('button', { name: /Cambio Individual/i })).toBeVisible({ timeout: 30000 });
+        await page.getByRole('button', { name: /Cambio Individual/i }).click();
+        if (unit === 'GUARDIA') {
+          const selector = page.locator(`select:has(option[value="${candidateId}"])`);
+          await expect(selector).toBeVisible({ timeout: 30000 });
+          await expect(selector.locator(`option[value="${candidateId}"]`)).toContainText(masked);
+          await selector.selectOption(candidateId);
+          await expect(selector).toHaveValue(candidateId);
+        } else {
+          const label = page.getByText(masked, { exact: true });
+          await expect(label).toBeVisible({ timeout: 30000 });
+          await label.click();
+          await expect(label.locator('xpath=../../..').locator('input[type=radio]')).toBeChecked();
+        }
+        const content = await page.locator('body').innerText();
+        expect(content).not.toContain(unit === 'US' ? 'Leonor Sintetica Privada' : 'Mariana Sintetica Privada');
+        expect(content).not.toContain(unit === 'US' ? 'LinceUSX' : 'FaroUnoX');
+      });
+    });
+  }
+
   test('ADMIN inicia sesión, ve cuentas sintéticas de U.G. y U.S. (aisladas por pestaña) y nunca ficticias', async ({ page, request }) => {
     await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
 

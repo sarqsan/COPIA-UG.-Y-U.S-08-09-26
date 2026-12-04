@@ -117,7 +117,7 @@ jobs:
           VITE_FIRESTORE_EMULATOR_PORT: '8080'
           VITE_AUTH_EMULATOR_HOST: '127.0.0.1:9099'
 
-      - name: E2E sintético contra Emulador Oficial (datos ficticios «ZZ E2E»)
+      - name: E2E sintético Admin contra Emulador Oficial (datos ficticios «ZZ E2E»)
         run: |
           set +e
           npm run test:e2e 2>&1 | tee /tmp/e2e-test.log
@@ -137,21 +137,6 @@ jobs:
           SUMMARY=$(grep -E 'passed|✓' /tmp/e2e-test.log | tail -n 12 | tr '\n' ' | ')
           echo "::notice title=E2E Summary::$SUMMARY"
 
-      - name: Ensayo de acceso normal con Firebase Admin SDK (sin almacén Zero-IAM)
-        run: |
-          set +e
-          npm run test:e2e 2>&1 | tee /tmp/e2e-admin-sdk-normal.log
-          EC=${PIPESTATUS[0]}
-          if [ "$EC" -ne 0 ]; then
-            DIAG=$(grep -E '✘|failed|Error:|Expected:|Received:|Call log:|waiting for|\[e2e\] (TEXTO|volcado|FALL)|\[browser-console\]' /tmp/e2e-admin-sdk-normal.log | tail -n 50 | tr '\n' '~' | head -c 12000 | sed 's/%/%25/g')
-            echo "::error title=E2E Admin SDK normal failure::$DIAG"
-            SERVER_DIAG=$(grep '\[e2e\] SERVER-LOG:' /tmp/e2e-admin-sdk-normal.log | tail -1 | head -c 12000 | sed 's/%/%25/g')
-            echo "::error title=E2E Admin SDK normal server::$SERVER_DIAG"
-            exit "$EC"
-          fi
-        env:
-          E2E_ADMIN_SDK: 'true'
-
       - name: Compilación de mantenimiento para emulador
         run: npm run build
         env:
@@ -161,7 +146,7 @@ jobs:
           VITE_FIRESTORE_EMULATOR_PORT: '8080'
           VITE_AUTH_EMULATOR_HOST: '127.0.0.1:9099'
 
-      - name: E2E de mantenimiento (reglas y datos sintéticos)
+      - name: E2E de mantenimiento Admin (reglas y datos sintéticos)
         run: |
           set +e
           npm run test:e2e:maintenance 2>&1 | tee /tmp/e2e-maintenance.log
@@ -176,23 +161,6 @@ jobs:
           SUMMARY=$(grep -E 'passed|✓' /tmp/e2e-maintenance.log | tail -n 12 | tr '\n' ' | ')
           echo "::notice title=E2E Mantenimiento Summary::$SUMMARY"
         env:
-          E2E_MAINTENANCE: 'true'
-          MAINTENANCE_MODE: 'true'
-
-      - name: Ensayo de mantenimiento con Firebase Admin SDK (sin almacén Zero-IAM)
-        run: |
-          set +e
-          npm run test:e2e:maintenance 2>&1 | tee /tmp/e2e-admin-sdk.log
-          EC=${PIPESTATUS[0]}
-          if [ "$EC" -ne 0 ]; then
-            DIAG=$(grep -E '✘|failed|Error:|Expected:|Received:|Call log:|waiting for|\[e2e\] (TEXTO|volcado|FALL)|\[browser-console\]' /tmp/e2e-admin-sdk.log | tail -n 50 | tr '\n' '~' | head -c 12000 | sed 's/%/%25/g')
-            echo "::error title=E2E Admin SDK Failure::$DIAG"
-            SERVER_DIAG=$(grep '\[e2e\] SERVER-LOG:' /tmp/e2e-admin-sdk.log | tail -1 | head -c 12000 | sed 's/%/%25/g')
-            echo "::error title=E2E Admin SDK Server::$SERVER_DIAG"
-            exit "$EC"
-          fi
-        env:
-          E2E_ADMIN_SDK: 'true'
           E2E_MAINTENANCE: 'true'
           MAINTENANCE_MODE: 'true'
 

@@ -20,7 +20,7 @@ import { generateTestKeyPair, buildTokenSet } from './tokenFactory.mjs';
 import { seedSyntheticData } from './seed.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const PORT = process.env.E2E_ADMIN_SDK === 'true' ? 3101 : 3100;
+const PORT = 3101;
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 
 const fail = (msg, code = 1) => {
@@ -125,7 +125,7 @@ if (!up) {
   console.error('[e2e] Log del servidor:\n' + serverLog.split('\n').slice(-40).join('\n'));
   shutdown(3);
 }
-// Diagnóstico previo (node, mismo emulador): estado de la resolución Zero-IAM con RS256.
+// Diagnóstico previo de reglas y autenticación con claves sintéticas.
 try {
   const base = `http://127.0.0.1:8080/v1/projects/${E2E_PROJECT_ID}/databases/(default)/documents`;
   const adminToken = manifest.tokens['e2eadmin'].idToken;

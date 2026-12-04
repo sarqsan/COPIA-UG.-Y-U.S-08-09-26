@@ -150,3 +150,13 @@ Firestore Emulator en CI. Estas pruebas no verifican las cuentas ni la interfaz
 real de producción y no acreditan todavía la retirada total de Zero-IAM. Siguen
 pendientes el recorrido interactivo completo de solicitud y la comprobación de
 los datos y permisos reales antes de declarar resuelto el problema.
+
+### Aislamiento del contexto legado (fase intermedia)
+
+El inicio de sesión y middleware con Firebase Admin resuelven la cuenta sin
+crear el contexto de token del almacén legado. Se conserva un adaptador temporal
+solo para las pruebas y el almacén antiguo, aún no eliminado. El E2E de
+aplicación usa ahora exclusivamente Admin contra el emulador; la verificación
+de tokens sintéticos se inyecta solo en el servidor de pruebas. Las reglas aún
+se prueban con las proyecciones antiguas, que no se borran ni se sincronizan.
+La supresión del almacén antiguo y de sus pruebas/dependencias sigue pendiente.

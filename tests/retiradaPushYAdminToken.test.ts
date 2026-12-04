@@ -4,6 +4,7 @@ import { verifyFirebaseIdTokenWithAdmin } from '../server/firebaseAdminTokenVeri
 import { FirebaseIdTokenVerificationError } from '../server/firebaseIdTokenVerifier';
 import { createInMemoryServerStore } from '../server/firebaseAdminStore';
 import { createServerApp } from '../server';
+import { getZeroIamAuthContext } from '../server/firebaseRequestContext';
 import { retirarServiceWorkerPush } from '../src/services/retirarPush';
 
 async function main() {
@@ -33,6 +34,13 @@ async function main() {
   process.env.CSV_HMAC_SECRET = 'test-admin-token-csv-0123456789abcdef';
   const store = createInMemoryServerStore({ accounts: [{ uid: 'fb-admin', id: 'fb-admin', personaId: null, rol: 'ADMIN', activo: true, username: 'admin', email: 'admin@example.test', nombre: 'Admin', tipoServicio: 'GUARDIA', requiereCambioCredenciales: false } as any] });
   store.isFirebaseAdminReady = true;
+  let accountReads = 0;
+  const resolveAccount = store.resolveAuthenticatedAccountByFirebaseUid!;
+  store.resolveAuthenticatedAccountByFirebaseUid = async (uid) => {
+    accountReads++;
+    assert.equal(getZeroIamAuthContext(), undefined, 'Admin no transmite el token al contexto del almacén legado');
+    return resolveAccount(uid);
+  };
   let verifiedCount = 0;
   store.verifyNativeFirebaseIdToken = async (token) => {
     verifiedCount++;
@@ -50,6 +58,7 @@ async function main() {
     const me = await fetch(`${base}/api/auth/me`, { headers: { Authorization: 'Bearer signed-token' } });
     assert.equal(me.status, 200, await me.text());
     assert.equal(verifiedCount, 2, 'login y middleware deben usar Admin');
+    assert.equal(accountReads, 2, 'login y middleware resuelven la cuenta sin el contexto legado');
     const bad = await fetch(`${base}/api/auth/me`, { headers: { Authorization: 'Bearer invalid' } });
     assert.equal(bad.status, 401);
     const outage = await fetch(`${base}/api/auth/me`, { headers: { Authorization: 'Bearer unavailable' } });

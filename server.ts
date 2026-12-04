@@ -534,6 +534,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
   const requireAuth = createRequireAuthMiddleware({
     zeroIamMode: firebaseClientAuth,
+    ...(isZeroIamMode ? { runWithRequestAuthContext: runWithZeroIamAuthContext } : {}),
     zeroIamVerifyOptions: options.zeroIamVerifyOptions,
     verifyNativeFirebaseIdToken: nativeTokenVerifier,
     allowVerifiedFirebaseUid: (uid) => !isServerMaintenanceModeEnabled() || uid === configuredMaintenanceOwnerUid(),
@@ -1052,7 +1053,10 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           firebaseUid: verified.uid,
         };
 
-        return await runWithZeroIamAuthContext(loginCtx, async () => {
+        const runLogin = isZeroIamMode
+          ? runWithZeroIamAuthContext
+          : <T>(_ctx: ZeroIamRequestAuthContext, fn: () => T): T => fn();
+        return await runLogin(loginCtx, async () => {
             let account;
             try {
               account = await store.resolveAuthenticatedAccountByFirebaseUid!(verified.uid);
