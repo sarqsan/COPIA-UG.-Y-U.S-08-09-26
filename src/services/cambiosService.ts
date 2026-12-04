@@ -2605,6 +2605,9 @@ export const resolverSolicitudAdmin = async (params: {
   if (!sol) {
     return { success: false, message: 'Solicitud no encontrada.' };
   }
+  // Los preparativos no deben modificar la instancia compartida en caché
+  // cuando la validación posterior rechace la aprobación.
+  sol = { ...sol };
 
   // Control estricto de máquina de estados (R-06): impedir re-resolver estados terminales
   if (['APROBADA_ADMIN', 'RECHAZADA_ADMIN', 'CANCELADA', 'RECHAZADA_COMPAÑERO'].includes(sol.estado)) {
@@ -2927,6 +2930,9 @@ export const resolverSolicitudAdmin = async (params: {
   sol.firmaAdmin = firmaAdmin || 'FIRMA_ADMIN_REGISTRADA';
   sol.fechaFirmaAdmin = now;
   sol.documentoFirmadoId = documentoId;
+  const cachedIndex = memorySolicitudesCache.findIndex(item => item.id === sol!.id);
+  if (cachedIndex >= 0) memorySolicitudesCache[cachedIndex] = sol;
+  else memorySolicitudesCache.unshift(sol);
   saveLocalCache();
 
   try {

@@ -219,3 +219,7 @@ Si falta el puesto de devolución o hay varios candidatos se detiene y se pide
 revisión. Esta comprobación utiliza los servicios cargados, que pueden quedar
 obsoletos: no elimina la carrera con otras ediciones ni corrige los éxitos
 falsos del resto de la aprobación.
+La preparación de una aprobación opera ahora sobre una copia de la solicitud,
+de modo que una validación rechazada no deja por adelantado datos de resolución
+en la caché compartida. Esto tampoco corrige la confirmación anticipada al final
+del flujo heredado: la aprobación continúa pendiente de rediseño transaccional.
