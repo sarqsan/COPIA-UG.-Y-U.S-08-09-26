@@ -170,7 +170,7 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
       id="modal-cuenta-form"
       isOpen={isOpen}
       onClose={onClose}
-      title={isEditing ? 'Modificar Cuenta de Acceso' : 'Crear Nueva Cuenta de Acceso (Zero-IAM)'}
+      title={isEditing ? 'Modificar Cuenta de Acceso' : 'Crear Nueva Cuenta de Acceso'}
       subtitle={
         isEditing
           ? `Editando metadatos de ${maskPersonalLabel(cuentaToEdit?.nombre) || 'la cuenta'} (sin alterar el UID histórico)`
@@ -341,7 +341,7 @@ export const CuentaModal: React.FC<CuentaModalProps> = ({
           <div className="rounded-xl border border-blue-200 bg-blue-50/70 dark:border-blue-900 dark:bg-blue-950/30 p-3 text-[11px] text-blue-900 dark:text-blue-200 flex items-start gap-2">
             <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
             <span>
-              En arquitectura Zero-IAM, las contraseñas no se editan directamente en Firestore. Para
+              Las contraseñas no se editan directamente en Firestore. Para
               activar o recuperar el acceso de esta cuenta utiliza el botón{' '}
               <strong>«Activar acceso»</strong> o <strong>«Recuperación»</strong> en la tabla de cuentas.
             </span>

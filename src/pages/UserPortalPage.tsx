@@ -33,7 +33,6 @@ import { VerDocumentoCambioModal } from '../components/cambios/VerDocumentoCambi
 import { DocumentosCambioSection } from '../components/cambios/DocumentosCambioSection';
 import { ComunicarAusenciaModal } from '../components/ausencias/ComunicarAusenciaModal';
 import { NotificacionesModal } from '../components/notificaciones/NotificacionesModal';
-import { PushNotificationPrompt } from '../components/notificaciones/PushNotificationPrompt';
 import { DataAccessIssueBanner } from '../components/layout/DataAccessIssueBanner';
 import { CambiarPasswordModal } from '../components/auth/CambiarPasswordModal';
 import { MiPerfilAliasModal } from '../components/auth/MiPerfilAliasModal';
@@ -531,22 +530,6 @@ export const UserPortalPage: React.FC = () => {
       }
     };
 
-    // Navegación automática al pulsar notificación push (segundo plano o ventana abierta)
-    const handleFcmMessage = (event: MessageEvent) => {
-      if (event.data && event.data.type === 'FCM_NAVIGATE') {
-        const targetTab = event.data.linkTab;
-        if (targetTab && ['proximos', 'imaginarias', 'solicitudes', 'documentos', 'bajas', 'calendario', 'cuadranteGeneral', 'ausenciasUS', 'patrullas'].includes(targetTab)) {
-          setActiveTab(targetTab as any);
-        } else if (targetTab === 'cuadrantes') {
-          setActiveTab('calendario');
-        }
-      }
-    };
-
-    if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
-      navigator.serviceWorker.addEventListener('message', handleFcmMessage);
-    }
-
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const urlTab = params.get('tab');
@@ -564,9 +547,6 @@ export const UserPortalPage: React.FC = () => {
       unsubscribeSolicitudes();
       unsubscribeAusenciasUS();
       window.removeEventListener('patrullas_updated', handlePatrullasUpdate);
-      if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
-        navigator.serviceWorker.removeEventListener('message', handleFcmMessage);
-      }
     };
   }, [currentPersona?.id, currentCuenta?.uid, userTipoServicio]);
 
@@ -1198,7 +1178,6 @@ export const UserPortalPage: React.FC = () => {
         </div>
 
         {/* Banner no intrusivo para activar Notificaciones Push en móvil/web */}
-        <PushNotificationPrompt uid={currentCuenta?.uid} />
 
         {/* ALERTA URGENTE DE COBERTURA: Si el usuario es imaginaria de una incidencia */}
         {alertasCoberturaPendientes.length > 0 && (

@@ -14,8 +14,6 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { Notificacion, TipoNotificacion, Empleo, TipoServicio } from '../types';
-import { enviarPushParaNotificacion } from './pushNotificationService';
-import { registrarDispositivoFCM } from './fcmTokenService';
 import { sanitizeForFirestore } from '../utils/firestoreSanitizer';
 import { assertNotImpersonating, isImpersonating } from '../utils/impersonationGuard';
 import { recordFirestoreRead } from './firestoreReadUsage';
@@ -171,18 +169,6 @@ export const crearNotificacion = async (params: {
   } catch (err: any) {
     console.warn('Persistencia de notificación en Firestore diferida:', err.message || err);
   }
-
-  // Despacho de notificación Push FCM móvil/web de forma completamente aislada y asíncrona
-  // (Sin alterar en absoluto el flujo ni el retorno de crearNotificacion)
-  enviarPushParaNotificacion({
-    notificacion,
-    destinatarioPersonaId: params.destinatarioPersonaId,
-    destinatarioUid: params.destinatarioUid,
-    esParaAdmin: params.esParaAdmin,
-    esParaTodos: params.esParaTodos,
-  }).catch((err) => {
-    console.warn('[Push Dispatcher] Notificación push diferida sin bloqueo:', err);
-  });
 
   return notificacion;
 };
@@ -736,12 +722,4 @@ export const marcarTodasNotificacionesLeidas = async (
   } catch (err: any) {
     console.warn('Batch marcar todas leídas en Firestore diferido:', err.message || err);
   }
-};
-
-/**
- * Registra el token FCM para notificaciones Push
- * Delega en fcmTokenService para soportar múltiples dispositivos y revocación por usuario
- */
-export const registrarTokenFCM = async (uid: string, token: string): Promise<boolean> => {
-  return registrarDispositivoFCM(uid, token);
 };

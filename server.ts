@@ -86,11 +86,6 @@ import {
   type VerifyFirebaseIdTokenOptions,
 } from './server/firebaseIdTokenVerifier.js';
 import {
-  getVapidConfig,
-  validateWebPushSubscription,
-  type WebPushSubscriptionInput,
-} from './server/webPushVapidService.js';
-import {
   runWithZeroIamAuthContext,
   type ZeroIamRequestAuthContext,
 } from './server/firebaseRequestContext.js';
@@ -521,6 +516,14 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
   const firebaseClientAuth = isZeroIamMode || Boolean(
     store.isFirebaseAdminReady && (options.firebaseClientAuth === true || !options.store)
   );
+  // Producción siempre verifica mediante Admin SDK. El verificador sintético
+  // inyectado solo se admite con un almacén explícito de pruebas.
+  const nativeTokenVerifier = store.isFirebaseAdminReady && !(options.store && options.zeroIamVerifyOptions)
+    ? store.verifyNativeFirebaseIdToken
+    : undefined;
+  if (firebaseClientAuth && store.isFirebaseAdminReady && !nativeTokenVerifier && !(options.store && options.zeroIamVerifyOptions)) {
+    throw new Error('El almacén Firebase Admin no implementa verificación de ID tokens.');
+  }
   const allowedOrigins = (options.allowedOrigins ?? getAllowedCorsOrigins()).map((o) =>
     normalizeOriginUrl(o)
   );
@@ -531,6 +534,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
   const requireAuth = createRequireAuthMiddleware({
     zeroIamMode: firebaseClientAuth,
     zeroIamVerifyOptions: options.zeroIamVerifyOptions,
+    verifyNativeFirebaseIdToken: nativeTokenVerifier,
     allowVerifiedFirebaseUid: (uid) => !isServerMaintenanceModeEnabled() || uid === configuredMaintenanceOwnerUid(),
     resolveZeroIamAccount: store.resolveAuthenticatedAccountByFirebaseUid
       ? (firebaseUid) => store.resolveAuthenticatedAccountByFirebaseUid!(firebaseUid)
@@ -996,10 +1000,12 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
         let verified;
         try {
-          verified = await verifyFirebaseIdTokenZeroIam(rawIdToken, {
-            projectId: getConfiguredFirebaseProjectId(),
-            ...(options.zeroIamVerifyOptions || {}),
-          });
+          verified = nativeTokenVerifier
+            ? await nativeTokenVerifier(rawIdToken)
+            : await verifyFirebaseIdTokenZeroIam(rawIdToken, {
+                projectId: getConfiguredFirebaseProjectId(),
+                ...(options.zeroIamVerifyOptions || {}),
+              });
         } catch (verifyErr: any) {
           const vCode =
             verifyErr instanceof FirebaseIdTokenVerificationError ? verifyErr.code : 'INVALID_SIGNATURE';
@@ -1241,7 +1247,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
                 actorRol: account.rol,
                 outcome: 'SUCCESS',
                 detail:
-                  'Inicio de sesión verificado con Firebase ID Token RS256 emitido en cliente (Zero-IAM).',
+                  'Inicio de sesión verificado con Firebase Authentication.',
               },
               persistAudit
             );
@@ -7506,384 +7512,10 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     }
   );
 
-  // =========================================================================
-  // 8. NOTIFICACIONES PUSH — WEB PUSH VAPID (ZERO-IAM 0 €) + COMPATIBILIDAD FCM v1
-  //    (I-03: RESOLUCIÓN AUTORITATIVA EN SERVIDOR Y CIFRADO AES-256-GCM DE SUSCRIPCIONES)
-  // =========================================================================
-
-  app.get('/api/push/vapid-public-key', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
-    const vapid = getVapidConfig();
-    if (!vapid) {
-      return res.status(200).json({
-        success: true,
-        configured: false,
-        publicKey: null,
-      });
-    }
-    return res.status(200).json({
-      success: true,
-      configured: true,
-      publicKey: vapid.publicKey,
-    });
+  // Clientes antiguos reciben una respuesta explícita; no se accede a suscripciones históricas.
+  app.use('/api/push', (_req, res) => {
+    res.status(410).json({ success: false, code: 'PUSH_REMOVED', error: 'Las notificaciones push se han retirado.' });
   });
-
-  app.post(
-    '/api/push/subscribe',
-    requireAuth,
-    requireDataProtection,
-    rejectIfImpersonating,
-    async (req: AuthenticatedRequest, res: Response) => {
-      try {
-        const validation = validateWebPushSubscription(req.body?.subscription ?? req.body);
-        if (!validation.valid || !validation.subscription) {
-          return res.status(400).json({
-            success: false,
-            error: validation.error || 'Suscripción Web Push inválida.',
-          });
-        }
-        if (!store.registerWebPushSubscription) {
-          return res.status(501).json({
-            success: false,
-            error: 'Registro Web Push VAPID no disponible en este modo de almacén.',
-          });
-        }
-        const registered = await store.registerWebPushSubscription({
-          uid: req.authUser!.uid,
-          personaId: req.authUser!.personaId ?? null,
-          rol: req.authUser!.rol === 'ADMIN' ? 'ADMIN' : 'USUARIO',
-          tipoServicio: req.authUser!.tipoServicio === 'US' ? 'US' : 'GUARDIA',
-          activo: true,
-          subscription: validation.subscription,
-        });
-        recordSecurityAudit(
-          req,
-          {
-            event: 'REGISTRO_WEB_PUSH_VAPID',
-            actorUid: req.authUser!.uid,
-            actorRol: req.authUser!.rol,
-            outcome: 'SUCCESS',
-            detail: `Suscripción Web Push VAPID cifrada y registrada (${registered.subscriptionId}).`,
-          },
-          persistAudit
-        );
-        return res.status(201).json({
-          success: true,
-          subscriptionId: registered.subscriptionId,
-          totalActive: registered.totalActive,
-        });
-      } catch (err: any) {
-        return res.status(500).json({
-          success: false,
-          error: 'No se pudo registrar la suscripción Web Push.',
-        });
-      }
-    }
-  );
-
-  app.post(
-    '/api/push/unsubscribe',
-    requireAuth,
-    rejectIfImpersonating,
-    async (req: AuthenticatedRequest, res: Response) => {
-      try {
-        const subscriptionId = String(req.body?.subscriptionId || '').trim();
-        if (!subscriptionId) {
-          return res.status(400).json({ success: false, error: 'Se requiere subscriptionId.' });
-        }
-        if (!store.unregisterWebPushSubscription) {
-          return res.status(200).json({ success: true, removed: false });
-        }
-        const removed = await store.unregisterWebPushSubscription(
-          req.authUser!.uid,
-          subscriptionId
-        );
-        return res.status(200).json({ success: true, removed });
-      } catch {
-        return res.status(500).json({
-          success: false,
-          error: 'No se pudo revocar la suscripción Web Push.',
-        });
-      }
-    }
-  );
-
-  app.post(
-    '/api/push/send',
-    requireAuth,
-    requireDataProtection,
-    rejectIfImpersonating,
-    emailPushLimiter,
-    async (req: AuthenticatedRequest, res: Response) => {
-      try {
-        const {
-          tokens,
-          subscriptions: rawSubscriptions,
-          payload,
-          destinatarioUid,
-          destinatarioPersonaId,
-          esParaAdmin,
-          esParaTodos,
-          tipoServicio,
-        } = req.body || {};
-
-        // 1. Retirada definitiva del chat interno (prioridad máxima para todos los roles -> HTTP 410)
-        const requestedTab = String(payload?.linkTab || '').trim().toLowerCase();
-        const requestedTipo = String(payload?.tipo || '').trim().toUpperCase();
-        if (
-          requestedTab === 'chat' ||
-          requestedTipo === 'MENSAJE_ADMINISTRATIVO' ||
-          requestedTipo === 'MENSAJE_CHAT'
-        ) {
-          recordSecurityAudit(
-            req,
-            {
-              event: 'DEPRECATED_CHAT_PUSH_BLOCKED',
-              outcome: 'DENIED',
-              detail: `Intento bloqueado de enviar notificación push exclusiva de chat interno (tipo=${requestedTipo || 'N/A'}, linkTab=${requestedTab || 'N/A'}).`,
-            },
-            persistAudit
-          );
-          return res.status(410).json({
-            success: false,
-            code: 'CHAT_NOTIFICATIONS_REMOVED',
-            error: 'Las notificaciones exclusivas del chat interno han sido retiradas definitivamente.',
-          });
-        }
-
-        const isAdminSender = req.authUser!.rol === 'ADMIN';
-        const senderUnit: 'GUARDIA' | 'US' =
-          req.authUser!.tipoServicio === 'US' ? 'US' : 'GUARDIA';
-
-        const safePayload = {
-          titulo: String(payload?.titulo || 'Gestor Operativo').slice(0, 120),
-          mensaje: String(payload?.mensaje || 'Tienes una nueva actualización operativa.').slice(0, 240),
-          linkTab: String(payload?.linkTab || 'cuadrantes').slice(0, 40),
-          referenciaId: String(payload?.referenciaId || '').slice(0, 80),
-          notificacionId: String(payload?.notificacionId || '').slice(0, 80),
-          tipo: String(payload?.tipo || 'AVISO_IMPORTANTE').slice(0, 60),
-        };
-
-        let resolvedRawTokens: string[] = [];
-        let resolvedWebPushSubs: Array<{ id: string; subscription: WebPushSubscriptionInput }> = [];
-
-        if (!isAdminSender) {
-          // I-03: Los usuarios ordinarios NUNCA pueden suministrar tokens FCM ni suscripciones arbitrarias
-          if (tokens !== undefined || rawSubscriptions !== undefined) {
-            recordSecurityAudit(
-              req,
-              {
-                event: 'PUSH_ARBITRARY_TOKENS_BLOCKED',
-                actorUid: req.authUser!.uid,
-                actorRol: req.authUser!.rol,
-                outcome: 'DENIED',
-                detail: 'Usuario ordinario intentó suministrar destinos push arbitrarios en /api/push/send.',
-              },
-              persistAudit
-            );
-            return res.status(403).json({
-              success: false,
-              code: 'ARBITRARY_TOKENS_FORBIDDEN',
-              error:
-                'Los usuarios ordinarios no pueden indicar tokens ni suscripciones push directamente; el servidor resuelve los destinatarios autorizados.',
-            });
-          }
-
-          if (esParaTodos === true) {
-            recordSecurityAudit(
-              req,
-              {
-                event: 'PUSH_BROADCAST_FORBIDDEN',
-                actorUid: req.authUser!.uid,
-                actorRol: req.authUser!.rol,
-                outcome: 'DENIED',
-                detail: 'Usuario ordinario intentó enviar una notificación push masiva (esParaTodos).',
-              },
-              persistAudit
-            );
-            return res.status(403).json({
-              success: false,
-              code: 'BROADCAST_PUSH_FORBIDDEN',
-              error: 'Solo un administrador puede enviar notificaciones masivas.',
-            });
-          }
-
-          const hasTarget = Boolean(
-            esParaAdmin === true ||
-              (typeof destinatarioUid === 'string' && destinatarioUid.trim()) ||
-              (typeof destinatarioPersonaId === 'string' && destinatarioPersonaId.trim())
-          );
-          if (!hasTarget) {
-            return res.status(400).json({
-              success: false,
-              error:
-                'Debes indicar un destinatario operativo válido (esParaAdmin, destinatarioUid o destinatarioPersonaId).',
-            });
-          }
-
-          const targetQuery = {
-            destinatarioUid: typeof destinatarioUid === 'string' ? destinatarioUid.trim() : null,
-            destinatarioPersonaId:
-              typeof destinatarioPersonaId === 'string' ? destinatarioPersonaId.trim() : null,
-            esParaAdmin: esParaAdmin === true,
-            esParaTodos: false,
-          };
-
-          // En modo Zero-IAM resuelve exclusivamente en /push_buzones cifrados;
-          // en modo Admin SDK / memoria resuelve tanto FCM como Web Push VAPID
-          const fcmResolution = !isZeroIamMode
-            ? await store.resolvePushTargetTokens(targetQuery)
-            : { found: false, targetAccount: null, tokens: [] };
-          const vapidResolution = store.resolveWebPushTargetSubscriptions
-            ? await store.resolveWebPushTargetSubscriptions(targetQuery)
-            : { found: false, targetAccount: null, subscriptions: [] };
-
-          const resolvedFound = fcmResolution.found || vapidResolution.found;
-          const resolvedTargetAccount =
-            fcmResolution.targetAccount || vapidResolution.targetAccount;
-
-          if (!esParaAdmin) {
-            const unifiedUnavailableResponse = {
-              success: false,
-              code: 'PUSH_TARGET_UNAVAILABLE_OR_FORBIDDEN',
-              error: 'No está permitido o no es posible enviar la notificación al destinatario indicado.',
-            };
-
-            if (!resolvedFound || !resolvedTargetAccount || !resolvedTargetAccount.activo) {
-              recordSecurityAudit(
-                req,
-                {
-                  event: 'PUSH_TARGET_NOT_FOUND',
-                  actorUid: req.authUser!.uid,
-                  actorRol: req.authUser!.rol,
-                  outcome: 'DENIED',
-                  detail: 'Destinatario de notificación push inexistente o inactivo.',
-                },
-                persistAudit
-              );
-              return res.status(403).json(unifiedUnavailableResponse);
-            }
-
-            const targetIsAdmin = resolvedTargetAccount.rol === 'ADMIN';
-            if (!targetIsAdmin && resolvedTargetAccount.tipoServicio !== senderUnit) {
-              recordSecurityAudit(
-                req,
-                {
-                  event: 'PUSH_CROSS_UNIT_BLOCKED',
-                  actorUid: req.authUser!.uid,
-                  actorRol: req.authUser!.rol,
-                  outcome: 'DENIED',
-                  detail: `Intento bloqueado de notificación push hacia otra unidad (${senderUnit} -> ${resolvedTargetAccount.tipoServicio}).`,
-                },
-                persistAudit
-              );
-              return res.status(403).json(unifiedUnavailableResponse);
-            }
-          }
-
-          resolvedRawTokens = fcmResolution.tokens;
-          resolvedWebPushSubs = vapidResolution.subscriptions;
-        } else {
-          // ADMIN: admite resolución estructurada en servidor o lista explícita de tokens administrativos
-          const hasStructuredTarget = Boolean(
-            esParaTodos === true ||
-              esParaAdmin === true ||
-              (typeof destinatarioUid === 'string' && destinatarioUid.trim()) ||
-              (typeof destinatarioPersonaId === 'string' && destinatarioPersonaId.trim())
-          );
-
-          if (hasStructuredTarget && tokens === undefined) {
-            const unitFilter: 'GUARDIA' | 'US' | undefined =
-              tipoServicio === 'US' ? 'US' : tipoServicio === 'GUARDIA' ? 'GUARDIA' : undefined;
-            const targetQuery = {
-              destinatarioUid: typeof destinatarioUid === 'string' ? destinatarioUid.trim() : null,
-              destinatarioPersonaId:
-                typeof destinatarioPersonaId === 'string' ? destinatarioPersonaId.trim() : null,
-              esParaAdmin: esParaAdmin === true,
-              esParaTodos: esParaTodos === true,
-              tipoServicio: unitFilter,
-            };
-            if (!isZeroIamMode) {
-              const fcmRes = await store.resolvePushTargetTokens(targetQuery);
-              resolvedRawTokens = fcmRes.tokens;
-            }
-            if (store.resolveWebPushTargetSubscriptions) {
-              const vapidRes = await store.resolveWebPushTargetSubscriptions(targetQuery);
-              resolvedWebPushSubs = vapidRes.subscriptions;
-            }
-          } else {
-            if (!Array.isArray(tokens) || tokens.length === 0 || tokens.length > 500) {
-              return res.status(400).json({
-                success: false,
-                error: 'Se requiere una lista válida de entre 1 y 500 tokens o un destinatario estructurado.',
-              });
-            }
-            resolvedRawTokens = tokens;
-          }
-        }
-
-        // 2. Priorizar Web Push VAPID cuando existen suscripciones Web Push registradas (Zero-IAM 0 €)
-        if (resolvedWebPushSubs.length > 0 && store.sendWebPushVapid) {
-          const vapidRes = await store.sendWebPushVapid(resolvedWebPushSubs, safePayload);
-          if (vapidRes.mode === 'web-push-vapid') {
-            return res.status(200).json({
-              success: true,
-              mode: 'web-push-vapid',
-              sentCount: vapidRes.sentCount,
-              failureCount: vapidRes.failureCount,
-              expiredSubscriptionIds: vapidRes.expiredSubscriptionIds,
-            });
-          }
-          if (isZeroIamMode && vapidRes.mode === 'unconfigured') {
-            return res.status(503).json({
-              success: false,
-              mode: 'web-push-vapid-unconfigured',
-              sentCount: 0,
-              error:
-                'Web Push VAPID requiere configurar VAPID_PUBLIC_KEY y VAPID_PRIVATE_KEY en Vercel.',
-            });
-          }
-        }
-
-        const safeTokens = resolvedRawTokens
-          .filter((t): t is string => typeof t === 'string' && t.trim().length > 0 && !t.startsWith('dev-'))
-          .slice(0, 500);
-
-        if (safeTokens.length === 0) {
-          return res.status(200).json({
-            success: true,
-            mode: isZeroIamMode ? 'no-web-push-subscriptions' : 'no-fcm-tokens',
-            sentCount: 0,
-            failureCount: 0,
-          });
-        }
-
-        const fcmResult = await store.sendFcmV1Multicast(safeTokens, safePayload);
-        if (fcmResult.mode === 'unconfigured') {
-          return res.status(503).json({
-            success: false,
-            mode: 'fcm-v1-unconfigured',
-            sentCount: 0,
-            error:
-              'FCM HTTP v1 requiere cuenta de servicio; usa Web Push VAPID en modo Zero-IAM configurando VAPID_PUBLIC_KEY y VAPID_PRIVATE_KEY.',
-          });
-        }
-
-        return res.status(200).json({
-          success: true,
-          mode: fcmResult.mode,
-          sentCount: fcmResult.sentCount,
-          failureCount: fcmResult.failureCount,
-          invalidTokens: fcmResult.invalidTokens,
-        });
-      } catch (err: any) {
-        console.error('[Push Delivery] Error controlado:', err?.message || err);
-        return res.status(502).json({
-          success: false,
-          error: 'No se pudo enviar la notificación push.',
-        });
-      }
-    }
-  );
 
   // =========================================================================
   // 9. ENVÍO DE DOCUMENTO EXCEL POR GMAIL (ADMIN + BLOQUE 4 + SIN CORREO HARDCODEADO)

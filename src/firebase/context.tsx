@@ -13,11 +13,7 @@ import { Cuenta, Notificacion, Persona, RolUsuario } from '../types';
 import { getCuentaByUid, registrarAccesoCuenta } from '../services/cuentasService';
 import { getPersonas, getPersonasLoadState } from '../services/personasService';
 import { DataLoadState } from '../services/dataLoadState';
-import {
-  initFCMClient,
-  desregistrarSuscripcionWebPushVapid,
-} from '../services/pushNotificationService';
-import { desregistrarDispositivoFCM } from '../services/fcmTokenService';
+import { retirarServiceWorkerPush } from '../services/retirarPush';
 import {
   getNotificaciones as subscribeNotificacionesRefresh,
   subscribeNotificaciones,
@@ -332,13 +328,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           dataProtectionStatus.versionVigente === PROTECCION_DATOS_AVISO_VERSION
       );
 
-  // Inicializar FCM solo cuando el usuario está autenticado, ha aceptado el aviso y no está simulando
-  useEffect(() => {
-    if (currentCuenta?.uid && dataProtectionAccepted && !impersonationState.active &&
-        (!MAINTENANCE_MODE || currentCuenta.rol === 'ADMIN')) {
-      initFCMClient(currentCuenta.uid).catch(() => {});
-    }
-  }, [currentCuenta?.uid, currentCuenta?.rol, dataProtectionAccepted, impersonationState.active]);
+  useEffect(() => { void retirarServiceWorkerPush(); }, []);
 
   // Receptor centralizado de notificaciones de navegador/Chrome del lado DESTINATARIO:
   // solo proyecta notificaciones cuya sesión autenticada coincida exactamente con el destinatario
@@ -731,8 +721,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = async () => {
     setLoading(true);
     try {
-      const uidActual = realAdminCuenta?.uid || currentCuenta?.uid || null;
-
       // 1. Inspeccionar cachés locales antes de limpiar (sin declarar sincronización inexistente)
       const resumenLocal = await rescatarDatosNoSincronizadosLocalStorage();
       if (resumenLocal.keysWithData.length > 0 && !resumenLocal.syncedToServer) {
@@ -741,13 +729,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
       }
 
-      // 2. NC-14: Desregistrar dispositivo FCM y suscripción Web Push VAPID antes de revocar la sesión
-      if (uidActual) {
-        await desregistrarDispositivoFCM(uidActual).catch(() => {});
-      }
-      await desregistrarSuscripcionWebPushVapid().catch(() => {});
-
-      // 3. Limpiar simulación, desconectar Gmail OAuth en memoria y revocar sesión en servidor
+      // 2. Limpiar simulación, desconectar Gmail OAuth en memoria y revocar sesión en servidor
       clearImpersonationMode();
       setRealAdminCuenta(null);
       desconectarGmailOAuth();

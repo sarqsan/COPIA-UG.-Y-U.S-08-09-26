@@ -704,23 +704,7 @@ export interface Notificacion {
 }
 
 // ----------------------------------------------------
-// TIPOS PARA PUSH NOTIFICATIONS / FIREBASE CLOUD MESSAGING
-// ----------------------------------------------------
-
-export type EstadoTokenFCM = 'ACTIVO' | 'REVOCADO' | 'EXPIRADO';
-export type PlataformaDispositivo = 'android' | 'ios' | 'mobile_web' | 'desktop_web';
-
-export interface FCMTokenDoc {
-  id: string; // Hash único o ID de dispositivo
-  uid: string; // UID de Firebase Auth
-  token: string; // Token de FCM proporcionado por Firebase
-  plataforma: PlataformaDispositivo;
-  dispositivo: string; // Navegador / SO amigable (sin datos sensibles)
-  fechaRegistro: string; // ISO timestamp
-  ultimaActividad: string; // ISO timestamp
-  estado: EstadoTokenFCM;
-}
-
+// Datos para avisos locales del navegador.
 export interface PushNotificationPayload {
   titulo: string;
   mensaje: string;

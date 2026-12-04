@@ -520,7 +520,6 @@ async function runSuite() {
     await test('R-04.3 Todos los endpoints sensibles rechazan peticiones sin autenticar (HTTP 401)', async () => {
       for (const ep of [
         '/api/email/enviar-documento-cambio',
-        '/api/push/send',
         '/api/documentos/sellar',
       ]) {
         const res = await httpRequest(baseUrl, 'POST', ep, { body: {} });
@@ -932,10 +931,9 @@ async function runSuite() {
       assert.ok(!src.includes('rol === undefined'), 'No debe existir bypass de administrador por rol === undefined');
     });
 
-    await test('R-15.3 Servicios cliente de correo y push adjuntan buildAuthenticatedHeaders()', () => {
+    await test('R-15.3 Servicio cliente de correo adjunta buildAuthenticatedHeaders()', () => {
       for (const rel of [
         'src/services/emailCambioEnvioService.ts',
-        'src/services/pushNotificationService.ts',
       ]) {
         const src = readRepoFile(rel);
         assert.ok(src.includes('buildAuthenticatedHeaders'), `${rel} debe usar buildAuthenticatedHeaders`);

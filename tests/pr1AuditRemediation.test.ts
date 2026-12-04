@@ -245,7 +245,6 @@ async function runSuite() {
 
   const { hash: passHash, salt: passSalt } = hashPasswordScrypt('ClaveSegura#2026!');
 
-  const capturedFcm: Array<{ tokens: string[]; titulo: string }> = [];
   const store = createInMemoryServerStore({
     accounts: [
       {
@@ -375,23 +374,6 @@ async function runSuite() {
         alias: 'BravoUS',
       } as any,
     ],
-    fcmTokensByUid: {
-      'admin-1': ['fcm-admin-device-1'],
-      'ug-1': ['fcm-ug1-device-1'],
-      'ug-2': ['fcm-ug2-device-1'],
-      'us-1': ['fcm-us1-device-1'],
-      'us-2': ['fcm-us2-device-1'],
-    },
-    sendFcmMock: async (tokens, payload) => {
-      capturedFcm.push({ tokens, titulo: payload.titulo });
-      return {
-        delivered: true,
-        mode: 'fcm-http-v1',
-        sentCount: tokens.length,
-        failureCount: 0,
-        invalidTokens: [],
-      };
-    },
     ausenciasUS: [
       {
         id: 'aus-own-1',
@@ -537,106 +519,14 @@ async function runSuite() {
       assert.ok(ausSrc.includes("getCuadrantes({ tipoServicio: 'US' })"));
     });
 
-    // -----------------------------------------------------------------------
-    // I-03: Endurecimiento de POST /api/push/send
-    // -----------------------------------------------------------------------
-    await test('I-03.1: Usuario ordinario bloqueado al inyectar tokens arbitrarios (403) o broadcast esParaTodos (403)', async () => {
-      const rTokens = await httpJson(baseUrl, 'POST', '/api/push/send', {
-        headers: { Authorization: `Bearer ${ug1Token}` },
-        body: {
-          tokens: ['fcm-us1-device-1'],
-          payload: { titulo: 'Test', mensaje: 'Hola', linkTab: 'solicitudes', tipo: 'SOLICITUD_COBERTURA' },
-        },
-      });
-      assert.equal(rTokens.status, 403);
-      assert.equal(rTokens.json.code, 'ARBITRARY_TOKENS_FORBIDDEN');
-
-      const rBroadcast = await httpJson(baseUrl, 'POST', '/api/push/send', {
-        headers: { Authorization: `Bearer ${ug1Token}` },
-        body: {
-          esParaTodos: true,
-          payload: { titulo: 'Spam', mensaje: 'A todos', linkTab: 'solicitudes', tipo: 'AVISO_IMPORTANTE' },
-        },
-      });
-      assert.equal(rBroadcast.status, 403);
-      assert.equal(rBroadcast.json.code, 'BROADCAST_PUSH_FORBIDDEN');
-    });
-
-    await test('I-03.2 + 3.I: Usuario U.G. bloqueado con respuesta 403 homogénea ante destinatario U.S. o inexistente (anti-enumeración)', async () => {
-      const rCross = await httpJson(baseUrl, 'POST', '/api/push/send', {
-        headers: { Authorization: `Bearer ${ug1Token}` },
-        body: {
-          destinatarioPersonaId: 'pers-us-1',
-          payload: { titulo: 'Cruce', mensaje: 'Intento cruzado', linkTab: 'solicitudes', tipo: 'NUEVA_SOLICITUD_CAMBIO' },
-        },
-      });
-      assert.equal(rCross.status, 403);
-      assert.equal(rCross.json.code, 'PUSH_TARGET_UNAVAILABLE_OR_FORBIDDEN');
-
-      const rInvalid = await httpJson(baseUrl, 'POST', '/api/push/send', {
-        headers: { Authorization: `Bearer ${ug1Token}` },
-        body: {
-          destinatarioUid: 'uid-que-no-existe',
-          payload: { titulo: 'Inexistente', mensaje: 'Test', linkTab: 'solicitudes', tipo: 'NUEVA_SOLICITUD_CAMBIO' },
-        },
-      });
-      assert.equal(rInvalid.status, 403);
-      assert.equal(rInvalid.json.code, 'PUSH_TARGET_UNAVAILABLE_OR_FORBIDDEN');
-      assert.equal(
-        rCross.json.error,
-        rInvalid.json.error,
-        'Cross-unit e inexistente deben responder idéntico status, code y mensaje para evitar enumeración'
-      );
-    });
-
-    await test('I-03.3: Usuario U.G. envía push a compañero de su misma unidad o a ADMIN -> servidor resuelve tokens legítimos', async () => {
-      capturedFcm.length = 0;
-
-      const rPeer = await httpJson(baseUrl, 'POST', '/api/push/send', {
-        headers: { Authorization: `Bearer ${ug1Token}` },
-        body: {
-          destinatarioPersonaId: 'pers-ug-2',
-          payload: { titulo: 'Permuta UG', mensaje: 'Propuesta de cambio', linkTab: 'solicitudes', tipo: 'NUEVA_SOLICITUD_CAMBIO' },
-        },
-      });
-      assert.equal(rPeer.status, 200);
-      assert.equal(rPeer.json.sentCount, 1);
-      assert.deepEqual(capturedFcm[0].tokens, ['fcm-ug2-device-1']);
-
-      const rToAdmin = await httpJson(baseUrl, 'POST', '/api/push/send', {
-        headers: { Authorization: `Bearer ${us1Token}` },
-        body: {
-          esParaAdmin: true,
-          payload: { titulo: 'Ausencia US', mensaje: 'Pendiente revisión', linkTab: 'ausenciasUS', tipo: 'AUSENCIA_US' },
-        },
-      });
-      assert.equal(rToAdmin.status, 200);
-      assert.equal(rToAdmin.json.sentCount, 1);
-      assert.deepEqual(capturedFcm[1].tokens, ['fcm-admin-device-1']);
-
-      // ADMIN conserva capacidad de broadcast legítima
-      const rAdminAll = await httpJson(baseUrl, 'POST', '/api/push/send', {
-        headers: { Authorization: `Bearer ${adminToken}` },
-        body: {
-          esParaTodos: true,
-          tipoServicio: 'US',
-          payload: { titulo: 'Aviso US', mensaje: 'Cuadrante publicado', linkTab: 'cuadranteGeneral', tipo: 'CUADRANTE_PUBLICADO' },
-        },
-      });
-      assert.equal(rAdminAll.status, 200);
-      assert.equal(rAdminAll.json.sentCount, 2);
-      assert.deepEqual(capturedFcm[2].tokens.sort(), ['fcm-us1-device-1', 'fcm-us2-device-1']);
-
-      // Chat sigue bloqueado con 410 para todos incluso con destino estructurado válido
-      const rChat = await httpJson(baseUrl, 'POST', '/api/push/send', {
-        headers: { Authorization: `Bearer ${adminToken}` },
-        body: {
-          esParaTodos: true,
-          payload: { titulo: 'Chat', mensaje: 'Hola', linkTab: 'chat', tipo: 'MENSAJE_CHAT' },
-        },
-      });
-      assert.equal(rChat.status, 410);
-      assert.equal(rChat.json.code, 'CHAT_NOTIFICATIONS_REMOVED');
+    await test('I-03: canal push retirado para todos los perfiles', async () => {
+      for (const token of [ug1Token, adminToken]) {
+        const response = await httpJson(baseUrl, 'POST', '/api/push/send', {
+          headers: { Authorization: `Bearer ${token}` }, body: { esParaTodos: true },
+        });
+        assert.equal(response.status, 410);
+        assert.equal(response.json.code, 'PUSH_REMOVED');
+      }
     });
 
     // -----------------------------------------------------------------------

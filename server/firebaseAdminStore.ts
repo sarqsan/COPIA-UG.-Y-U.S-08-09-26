@@ -1,3 +1,5 @@
+import { verifyFirebaseIdTokenWithAdmin } from './firebaseAdminTokenVerifier.js';
+import { getConfiguredFirebaseProjectId, type VerifiedFirebaseIdToken } from './firebaseIdTokenVerifier.js';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
@@ -518,28 +520,6 @@ export interface AdminBackupRestoreResult {
   mensaje: string;
 }
 
-export interface PushTargetResolutionResult {
-  found: boolean;
-  targetAccount: {
-    uid: string;
-    personaId: string | null;
-    rol: 'ADMIN' | 'USUARIO';
-    tipoServicio: 'GUARDIA' | 'US';
-    activo: boolean;
-  } | null;
-  tokens: string[];
-}
-
-import type {
-  WebPushDispatchPayload,
-  WebPushMulticastResult,
-  WebPushSubscriptionInput,
-} from './webPushVapidService.js';
-import {
-  computeSubscriptionId,
-  sendWebPushVapidMulticast,
-} from './webPushVapidService.js';
-
 export type AuthLinkMethod =
   | 'PASSWORD_LOCAL'
   | 'GOOGLE_RECOVERY'
@@ -580,6 +560,7 @@ export class AuthLinkConflictError extends Error {
 
 export interface ServerDataStore extends PersistentLockoutStore {
   isFirebaseAdminReady: boolean;
+  verifyNativeFirebaseIdToken?(token: string): Promise<VerifiedFirebaseIdToken>;
   isZeroIamMode?: boolean;
   storeMode?: 'firebase-admin' | 'zero-iam-firestore-rest' | 'memory-local';
   resolveAuthenticatedAccountByFirebaseUid?(
@@ -609,30 +590,6 @@ export interface ServerDataStore extends PersistentLockoutStore {
   listAccountsAdmin?(): Promise<StoredAccountRecord[]>;
   /** Lectura dirigida: cuentas vinculadas a una persona (detección de duplicados). */
   listAccountsByPersonaId?(personaId: string): Promise<StoredAccountRecord[]>;
-  registerWebPushSubscription?(params: {
-    uid: string;
-    personaId: string | null;
-    rol: 'ADMIN' | 'USUARIO';
-    tipoServicio: 'GUARDIA' | 'US';
-    activo: boolean;
-    subscription: WebPushSubscriptionInput;
-  }): Promise<{ subscriptionId: string; totalActive: number }>;
-  unregisterWebPushSubscription?(uid: string, subscriptionId: string): Promise<boolean>;
-  resolveWebPushTargetSubscriptions?(params: {
-    destinatarioUid?: string | null;
-    destinatarioPersonaId?: string | null;
-    esParaAdmin?: boolean;
-    esParaTodos?: boolean;
-    tipoServicio?: 'GUARDIA' | 'US';
-  }): Promise<{
-    found: boolean;
-    targetAccount: PushTargetResolutionResult['targetAccount'];
-    subscriptions: Array<{ id: string; subscription: WebPushSubscriptionInput }>;
-  }>;
-  sendWebPushVapid?(
-    subscriptions: Array<{ id: string; subscription: WebPushSubscriptionInput }>,
-    payload: WebPushDispatchPayload
-  ): Promise<WebPushMulticastResult>;
   syncOperationalProjectionsAdmin?(): Promise<{
     directorioCount: number;
     directorioActualizadosCount?: number;
@@ -729,14 +686,6 @@ export interface ServerDataStore extends PersistentLockoutStore {
   }): Promise<{ scanned: number; deleted: number; skippedActive: number }>;
   // C-02: Lectura proyectada de ausencias U.S. para validación de cupo sin exponer datos de terceros
   listAusenciasUSOperativas(): Promise<Record<string, any>[]>;
-  // I-03: Resolución autoritativa de tokens FCM en servidor (impide tokens arbitrarios desde cliente)
-  resolvePushTargetTokens(params: {
-    destinatarioUid?: string | null;
-    destinatarioPersonaId?: string | null;
-    esParaAdmin?: boolean;
-    esParaTodos?: boolean;
-    tipoServicio?: 'GUARDIA' | 'US';
-  }): Promise<PushTargetResolutionResult>;
   createFirebaseCustomToken(
     uid: string,
     claims: {
@@ -762,23 +711,6 @@ export interface ServerDataStore extends PersistentLockoutStore {
     exp: number;
     authTime?: number;
   } | null>;
-  sendFcmV1Multicast(
-    tokens: string[],
-    payload: {
-      titulo: string;
-      mensaje: string;
-      linkTab?: string;
-      referenciaId?: string;
-      notificacionId?: string;
-      tipo?: string;
-    }
-  ): Promise<{
-    delivered: boolean;
-    mode: 'fcm-http-v1' | 'unconfigured';
-    sentCount: number;
-    failureCount: number;
-    invalidTokens: string[];
-  }>;
 }
 
 export function sanitizeAccountForClient(account: StoredAccountRecord): Omit<
@@ -859,8 +791,6 @@ export function createInMemoryServerStore(initial?: {
   serviciosPorCuadrante?: Record<string, any[]>;
   compensacionesImaginarias?: Record<string, any>[];
   compensacionesImaginariasLegacy?: Record<string, any>[];
-  fcmTokensByUid?: Record<string, string[]>;
-  sendFcmMock?: ServerDataStore['sendFcmV1Multicast'];
 }): ServerDataStore & {
   __inspectMemoryState?: () => {
     cuadrantes: Map<string, Record<string, any>>;
@@ -901,8 +831,6 @@ export function createInMemoryServerStore(initial?: {
   const serviciosPorCuadrante = new Map<string, Map<string, Record<string, any>>>();
   const compensacionesImaginarias = new Map<string, Record<string, any>>();
   const compensacionesImaginariasLegacy = new Map<string, Record<string, any>>();
-  const fcmTokensByUid = new Map<string, string[]>();
-  const webPushByUid = new Map<string, Map<string, WebPushSubscriptionInput>>();
   const authLinksByFirebaseUid = new Map<string, AuthLinkRecord>();
   const auditLogs: SecurityAuditEntry[] = [];
 
@@ -946,9 +874,6 @@ export function createInMemoryServerStore(initial?: {
   });
   (initial?.compensacionesImaginariasLegacy || []).forEach((comp) => {
     if (comp?.id) compensacionesImaginariasLegacy.set(String(comp.id), { ...comp });
-  });
-  Object.entries(initial?.fcmTokensByUid || {}).forEach(([uid, toks]) => {
-    fcmTokensByUid.set(uid, Array.from(new Set((toks || []).filter(Boolean))));
   });
 
   const normalize = (v?: string) => (v || '').trim().toLowerCase();
@@ -1836,58 +1761,6 @@ export function createInMemoryServerStore(initial?: {
       return Array.from(ausenciasUS.values()).filter((a) => !a.eliminadoLogico);
     },
 
-    async resolvePushTargetTokens(params) {
-      const collectForAccounts = (list: StoredAccountRecord[]) => {
-        const tokens: string[] = [];
-        for (const acc of list) {
-          if (!acc.activo) continue;
-          const toks = fcmTokensByUid.get(acc.uid) || [];
-          tokens.push(...toks);
-        }
-        return Array.from(new Set(tokens.filter(Boolean)));
-      };
-
-      if (params.esParaAdmin) {
-        const admins = Array.from(accounts.values()).filter((a) => a.activo && a.rol === 'ADMIN');
-        return { found: admins.length > 0, targetAccount: null, tokens: collectForAccounts(admins) };
-      }
-
-      if (params.esParaTodos) {
-        const all = Array.from(accounts.values()).filter((a) => {
-          if (!a.activo) return false;
-          if (!params.tipoServicio) return true;
-          const u = a.tipoServicio === 'US' ? 'US' : 'GUARDIA';
-          return u === params.tipoServicio;
-        });
-        return { found: all.length > 0, targetAccount: null, tokens: collectForAccounts(all) };
-      }
-
-      let target: StoredAccountRecord | null = null;
-      if (params.destinatarioUid) {
-        target = accounts.get(params.destinatarioUid) || null;
-      } else if (params.destinatarioPersonaId) {
-        target =
-          Array.from(accounts.values()).find((a) => a.personaId === params.destinatarioPersonaId) ||
-          null;
-      }
-
-      if (!target || !target.activo) {
-        return { found: false, targetAccount: null, tokens: [] };
-      }
-
-      return {
-        found: true,
-        targetAccount: {
-          uid: target.uid,
-          personaId: target.personaId ?? null,
-          rol: target.rol === 'ADMIN' ? 'ADMIN' : 'USUARIO',
-          tipoServicio: target.tipoServicio === 'US' ? 'US' : 'GUARDIA',
-          activo: Boolean(target.activo),
-        },
-        tokens: Array.from(new Set((fcmTokensByUid.get(target.uid) || []).filter(Boolean))),
-      };
-    },
-
     async resolveAuthenticatedAccountByFirebaseUid(firebaseUid: string) {
       const direct = accounts.get(firebaseUid);
       if (direct) return { ...direct };
@@ -1932,97 +1805,12 @@ export function createInMemoryServerStore(initial?: {
       };
     },
 
-    async registerWebPushSubscription(params) {
-      const subId = computeSubscriptionId(params.subscription.endpoint);
-      let userMap = webPushByUid.get(params.uid);
-      if (!userMap) {
-        userMap = new Map();
-        webPushByUid.set(params.uid, userMap);
-      }
-      userMap.set(subId, params.subscription);
-      return { subscriptionId: subId, totalActive: userMap.size };
-    },
-
-    async unregisterWebPushSubscription(uid: string, subscriptionId: string) {
-      const userMap = webPushByUid.get(uid);
-      if (!userMap) return false;
-      return userMap.delete(subscriptionId);
-    },
-
-    async resolveWebPushTargetSubscriptions(params) {
-      const collectFor = (list: StoredAccountRecord[]) => {
-        const out: Array<{ id: string; subscription: WebPushSubscriptionInput }> = [];
-        for (const acc of list) {
-          if (!acc.activo) continue;
-          const m = webPushByUid.get(acc.uid);
-          if (!m) continue;
-          for (const [id, subscription] of m.entries()) {
-            out.push({ id, subscription });
-          }
-        }
-        return out;
-      };
-
-      if (params.esParaAdmin) {
-        const admins = Array.from(accounts.values()).filter((a) => a.activo && a.rol === 'ADMIN');
-        return { found: admins.length > 0, targetAccount: null, subscriptions: collectFor(admins) };
-      }
-      if (params.esParaTodos) {
-        const all = Array.from(accounts.values()).filter((a) => {
-          if (!a.activo) return false;
-          if (!params.tipoServicio) return true;
-          return (a.tipoServicio === 'US' ? 'US' : 'GUARDIA') === params.tipoServicio;
-        });
-        return { found: all.length > 0, targetAccount: null, subscriptions: collectFor(all) };
-      }
-
-      let target: StoredAccountRecord | null = null;
-      if (params.destinatarioUid) {
-        target = accounts.get(params.destinatarioUid) || null;
-      } else if (params.destinatarioPersonaId) {
-        target =
-          Array.from(accounts.values()).find((a) => a.personaId === params.destinatarioPersonaId) ||
-          null;
-      }
-      if (!target || !target.activo) {
-        return { found: false, targetAccount: null, subscriptions: [] };
-      }
-      return {
-        found: true,
-        targetAccount: {
-          uid: target.uid,
-          personaId: target.personaId ?? null,
-          rol: target.rol === 'ADMIN' ? 'ADMIN' : 'USUARIO',
-          tipoServicio: target.tipoServicio === 'US' ? 'US' : 'GUARDIA',
-          activo: Boolean(target.activo),
-        },
-        subscriptions: collectFor([target]),
-      };
-    },
-
-    async sendWebPushVapid(subscriptions, payload) {
-      return sendWebPushVapidMulticast(subscriptions, payload);
-    },
-
     async createFirebaseCustomToken() {
       return null;
     },
 
     async verifyFirebaseIdToken() {
       return null;
-    },
-
-    async sendFcmV1Multicast(tokens, payload) {
-      if (initial?.sendFcmMock) {
-        return initial.sendFcmMock(tokens, payload);
-      }
-      return {
-        delivered: false,
-        mode: 'unconfigured',
-        sentCount: 0,
-        failureCount: 0,
-        invalidTokens: [],
-      };
     },
 
     __inspectMemoryState() {
@@ -2082,7 +1870,6 @@ export async function createFirebaseAdminServerStore(
   const adminMod = await import('firebase-admin/app');
   const firestoreMod = await import('firebase-admin/firestore');
   const authMod = await import('firebase-admin/auth');
-  const messagingMod = await import('firebase-admin/messaging');
 
   let adminApp;
   const appName = adminOptions?.appName;
@@ -2123,7 +1910,6 @@ export async function createFirebaseAdminServerStore(
       ? firestoreMod.getFirestore(adminApp, dbId)
       : firestoreMod.getFirestore(adminApp);
   const adminAuth = authMod.getAuth(adminApp);
-  const adminMessaging = messagingMod.getMessaging(adminApp);
   let lastRateLimitCleanupMs = 0;
 
   const normalize = (v?: string) => (v || '').trim().toLowerCase();
@@ -2236,6 +2022,9 @@ export async function createFirebaseAdminServerStore(
   return {
     isFirebaseAdminReady: true,
     isZeroIamMode: false,
+    verifyNativeFirebaseIdToken(token) {
+      return verifyFirebaseIdTokenWithAdmin(token, adminAuth, getConfiguredFirebaseProjectId());
+    },
     storeMode: 'firebase-admin',
 
     async findAccountByIdentifier(identifier: string) {
@@ -3377,109 +3166,6 @@ export async function createFirebaseAdminServerStore(
           .filter((a: any) => !a.eliminadoLogico);
       },
 
-      async resolvePushTargetTokens(params) {
-        const collectTokensForUids = async (uids: string[]): Promise<string[]> => {
-          const tokens: string[] = [];
-          for (const uid of uids) {
-            try {
-              const subSnap = await adminDb
-                .collection('cuentas')
-                .doc(uid)
-                .collection('fcmTokens')
-                .get();
-              subSnap.forEach((d) => {
-                const data = d.data();
-                if (data?.activo !== false && typeof data?.token === 'string' && data.token.trim()) {
-                  tokens.push(data.token.trim());
-                }
-              });
-            } catch {
-              // Continuar si subcolección no existe
-            }
-            try {
-              const rootSnap = await adminDb
-                .collection('fcmTokens')
-                .where('uid', '==', uid)
-                .get();
-              rootSnap.forEach((d) => {
-                const data = d.data();
-                if (data?.activo !== false && typeof data?.token === 'string' && data.token.trim()) {
-                  tokens.push(data.token.trim());
-                }
-              });
-            } catch {
-              // Continuar
-            }
-          }
-          return Array.from(new Set(tokens));
-        };
-
-        if (params.esParaAdmin) {
-          const adminsSnap = await adminDb
-            .collection('cuentas')
-            .where('rol', '==', 'ADMIN')
-            .where('activo', '==', true)
-            .get();
-          const uids = adminsSnap.docs.map((d) => String(d.data()?.uid || d.id));
-          return {
-            found: uids.length > 0,
-            targetAccount: null,
-            tokens: await collectTokensForUids(uids),
-          };
-        }
-
-        if (params.esParaTodos) {
-          const allSnap = await adminDb.collection('cuentas').where('activo', '==', true).get();
-          const uids = allSnap.docs
-            .filter((d) => {
-              if (!params.tipoServicio) return true;
-              const u = d.data()?.tipoServicio === 'US' ? 'US' : 'GUARDIA';
-              return u === params.tipoServicio;
-            })
-            .map((d) => String(d.data()?.uid || d.id));
-          return {
-            found: uids.length > 0,
-            targetAccount: null,
-            tokens: await collectTokensForUids(uids),
-          };
-        }
-
-        let targetAcc: StoredAccountRecord | null = null;
-        if (params.destinatarioUid) {
-          const docSnap = await adminDb.collection('cuentas').doc(params.destinatarioUid).get();
-          if (docSnap.exists) {
-            const d = docSnap.data() as StoredAccountRecord;
-            targetAcc = { ...d, id: docSnap.id, uid: d.uid || docSnap.id };
-          }
-        } else if (params.destinatarioPersonaId) {
-          const qSnap = await adminDb
-            .collection('cuentas')
-            .where('personaId', '==', params.destinatarioPersonaId)
-            .limit(1)
-            .get();
-          if (!qSnap.empty) {
-            const d = qSnap.docs[0].data() as StoredAccountRecord;
-            targetAcc = { ...d, id: qSnap.docs[0].id, uid: d.uid || qSnap.docs[0].id };
-          }
-        }
-
-        if (!targetAcc || !targetAcc.activo) {
-          return { found: false, targetAccount: null, tokens: [] };
-        }
-
-        return {
-          found: true,
-          targetAccount: {
-            uid: targetAcc.uid,
-            personaId: targetAcc.personaId ?? null,
-            rol: targetAcc.rol === 'ADMIN' ? 'ADMIN' : 'USUARIO',
-            tipoServicio: targetAcc.tipoServicio === 'US' ? 'US' : 'GUARDIA',
-            activo: Boolean(targetAcc.activo),
-          },
-          tokens: await collectTokensForUids([targetAcc.uid]),
-        };
-      },
-
       async createFirebaseCustomToken(uid, claims) {
         if (useEmulator && !process.env.FIREBASE_AUTH_EMULATOR_HOST) {
           return null;
@@ -3507,40 +3193,6 @@ export async function createFirebaseAdminServerStore(
         }
       },
 
-      async sendFcmV1Multicast(tokens, payload) {
-        const res = await adminMessaging.sendEachForMulticast({
-          tokens,
-          notification: {
-            title: payload.titulo,
-            body: payload.mensaje,
-          },
-          data: {
-            linkTab: payload.linkTab || 'cuadrantes',
-            referenciaId: payload.referenciaId || '',
-            notificacionId: payload.notificacionId || '',
-            tipo: payload.tipo || 'AVISO_IMPORTANTE',
-          },
-        });
-        const invalidTokens: string[] = [];
-        res.responses.forEach((r, idx) => {
-          if (!r.success) {
-            const code = r.error?.code || '';
-            if (
-              code === 'messaging/registration-token-not-registered' ||
-              code === 'messaging/invalid-registration-token'
-            ) {
-              invalidTokens.push(tokens[idx]);
-            }
-          }
-        });
-        return {
-          delivered: res.successCount > 0,
-          mode: 'fcm-http-v1',
-          sentCount: res.successCount,
-          failureCount: res.failureCount,
-          invalidTokens,
-        };
-      },
     };
 }
 
