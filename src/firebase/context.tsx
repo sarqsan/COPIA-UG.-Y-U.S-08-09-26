@@ -334,10 +334,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Inicializar FCM solo cuando el usuario está autenticado, ha aceptado el aviso y no está simulando
   useEffect(() => {
-    if (currentCuenta?.uid && dataProtectionAccepted && !impersonationState.active) {
+    if (currentCuenta?.uid && dataProtectionAccepted && !impersonationState.active &&
+        (!MAINTENANCE_MODE || currentCuenta.rol === 'ADMIN')) {
       initFCMClient(currentCuenta.uid).catch(() => {});
     }
-  }, [currentCuenta?.uid, dataProtectionAccepted, impersonationState.active]);
+  }, [currentCuenta?.uid, currentCuenta?.rol, dataProtectionAccepted, impersonationState.active]);
 
   // Receptor centralizado de notificaciones de navegador/Chrome del lado DESTINATARIO:
   // solo proyecta notificaciones cuya sesión autenticada coincida exactamente con el destinatario
@@ -349,7 +350,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       : 'GUARDIA';
 
   useEffect(() => {
-    if (!currentCuenta?.uid || !dataProtectionAccepted || impersonationState.active) {
+    if (!currentCuenta?.uid || !dataProtectionAccepted || impersonationState.active ||
+        (MAINTENANCE_MODE && currentCuenta.rol !== 'ADMIN')) {
       return;
     }
 
