@@ -17,6 +17,7 @@ import { hashPasswordScrypt } from '../server/securityConfig';
 import {
   ALL_SYSTEM_COLLECTIONS,
   KNOWN_LOCAL_STORAGE_DATA_KEYS,
+  rescatarDatosNoSincronizadosLocalStorage,
   purgeSensitiveBrowserStorage,
 } from '../src/services/dataIntegrityInventoryService';
 import {
@@ -180,7 +181,7 @@ async function run() {
   // -------------------------------------------------------------------------
   // RG-02: Eliminación total de archivos, dependencias y referencias de matrículas/OCR
   // -------------------------------------------------------------------------
-  await test('RG-02: Archivos, componentes, servicios, tipos y dependencias de OCR/matrículas eliminados al 100%', () => {
+  await test('RG-02: Archivos, componentes, servicios, tipos y dependencias de OCR/matrículas eliminados al 100%', async () => {
     for (const removedPath of [
       'src/components/matriculas',
       'src/services/matriculas',
@@ -237,10 +238,11 @@ async function run() {
     // Colecciones activas ya no incluyen matrículas; clave localStorage histórica se purga al cerrar sesión
     assert.equal((ALL_SYSTEM_COLLECTIONS as readonly string[]).includes('matriculas_autorizadas'), false);
     assert.equal((ALL_SYSTEM_COLLECTIONS as readonly string[]).includes('matriculas_auditoria'), false);
-    assert.ok(KNOWN_LOCAL_STORAGE_DATA_KEYS.includes('app_cached_matriculas_autorizadas'));
+    assert.ok(!KNOWN_LOCAL_STORAGE_DATA_KEYS.includes('app_cached_modulo_antiguo' as any));
 
     const mockMap = new Map<string, string>([
-      ['app_cached_matriculas_autorizadas', '[{"plate":"1234BCD"}]'],
+      ['app_cached_modulo_antiguo', '[{"id":"historico"}]'],
+      ['app_cached_personas', '[{"id":"p1"}]'],
       ['theme', 'dark'],
     ]);
     (globalThis as any).localStorage = {
@@ -252,9 +254,18 @@ async function run() {
       setItem: (k: string, v: string) => mockMap.set(k, v),
       removeItem: (k: string) => mockMap.delete(k),
     };
+    let enviado: Record<string, unknown> = {};
+    const rescue = await rescatarDatosNoSincronizadosLocalStorage(async (payload) => {
+      enviado = payload;
+      return true;
+    });
+    assert.deepEqual(rescue.rescuedPayload.app_cached_modulo_antiguo, [{ id: 'historico' }]);
+    assert.ok(!Object.hasOwn(enviado, 'app_cached_modulo_antiguo'));
+    assert.deepEqual(enviado.app_cached_personas, [{ id: 'p1' }]);
+    assert.equal(rescue.syncedToServer, false, 'no declarar sincronizadas las cachés desconocidas');
     const purged = purgeSensitiveBrowserStorage();
-    assert.ok(purged.removedKeys.includes('app_cached_matriculas_autorizadas'));
-    assert.equal(mockMap.has('app_cached_matriculas_autorizadas'), false);
+    assert.ok(purged.removedKeys.includes('app_cached_modulo_antiguo'));
+    assert.equal(mockMap.has('app_cached_modulo_antiguo'), false);
     assert.equal(mockMap.get('theme'), 'dark');
   });
 
