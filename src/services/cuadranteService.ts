@@ -5,6 +5,7 @@ import {
   getDoc,
   setDoc,
   writeBatch,
+  runTransaction,
   updateDoc,
   query,
   where,
@@ -821,6 +822,33 @@ export const confirmarCuadrante = async (
   const cuadranteId = cuadranteConfirmado.id;
   const servicios = simulacion.serviciosUS || simulacion.servicios || simulacion.serviciosStandard || [];
 
+  // En mantenimiento la publicación debe ser totalmente confirmada, sin
+  // escrituras parciales ni éxito ficticio cuando falla Firestore.
+  if (MAINTENANCE_MODE) {
+    if (servicios.length > 400) {
+      return { success: false, message: 'El cuadrante supera el límite seguro de publicación atómica (400 servicios). No se ha publicado.' };
+    }
+    try {
+      const ref = doc(db, CUADRANTES_COLLECTION, cuadranteId);
+      await runTransaction(db, async (transaction) => {
+        const existing = await transaction.get(ref);
+        if (existing.exists()) {
+          throw Object.assign(new Error('Ya existe un cuadrante con este identificador.'), { code: 'cuadrante-existente' });
+        }
+        transaction.set(ref, sanitizeForFirestore(cuadranteConfirmado));
+        for (const srv of servicios) {
+          transaction.set(doc(db, CUADRANTES_COLLECTION, cuadranteId, 'servicios', srv.id), sanitizeForFirestore(srv));
+        }
+      });
+    } catch (err: any) {
+      if (err?.code === 'cuadrante-existente') {
+        return { success: false, message: 'Ya existe un cuadrante con este identificador. No se ha sobrescrito.' };
+      }
+      reportDataAccessIssue('cuadrantes', err);
+      return { success: false, message: 'No se pudo publicar el cuadrante en el servidor. No se ha confirmado la operación.' };
+    }
+  }
+
   // Actualizar caché en memoria preservando cuadrantes de ambas unidades
   const idx = memoryCuadrantesCache.findIndex((c) => c.id === cuadranteId);
   if (idx >= 0) {
@@ -830,8 +858,8 @@ export const confirmarCuadrante = async (
   }
   memoryServiciosCache.set(cuadranteId, [...servicios]);
 
-  // Persistir en Firestore
-  try {
+  // La operación en mantenimiento ya se confirmó atómicamente arriba.
+  if (!MAINTENANCE_MODE) try {
     // 1. Guardar documento maestro
     const batch = writeBatch(db);
     const docRef = doc(db, CUADRANTES_COLLECTION, cuadranteId);
@@ -897,7 +925,24 @@ export const eliminarCuadrante = async (
   adminInfo: { uid: string; nombre: string }
 ): Promise<{ success: boolean; message: string }> => {
   assertNotImpersonating('eliminarCuadrante');
-  const target = memoryCuadrantesCache.find((c) => c.id === cuadranteId);
+  let target = memoryCuadrantesCache.find((c) => c.id === cuadranteId);
+  if (MAINTENANCE_MODE) {
+    try {
+      const ref = doc(db, CUADRANTES_COLLECTION, cuadranteId);
+      target = await runTransaction(db, async (transaction) => {
+        const snap = await transaction.get(ref);
+        if (!snap.exists()) throw Object.assign(new Error('Cuadrante inexistente.'), { code: 'cuadrante-inexistente' });
+        transaction.update(ref, {
+          eliminadoLogico: true, estado: 'ARCHIVADO',
+          eliminadoEn: new Date().toISOString(), eliminadoPorUid: adminInfo.uid,
+        });
+        return normalizeCuadrante(snap.data());
+      });
+    } catch (err: any) {
+      if (err?.code !== 'cuadrante-inexistente') reportDataAccessIssue('cuadrantes', err);
+      return { success: false, message: 'No se ha podido confirmar la baja del cuadrante en el servidor.' };
+    }
+  }
   const nombre = target?.nombre || cuadranteId;
 
   // 1. Quitar de caché en memoria y mapa de servicios
@@ -906,8 +951,8 @@ export const eliminarCuadrante = async (
   localStorage.setItem('cuadrantes_manually_cleared', 'true');
   saveLocalCache();
 
-  // 2. NC-10: Baja lógica en Firestore (alineada con allow delete: if false)
-  try {
+  // 2. En mantenimiento la baja ya se confirmó mediante transacción.
+  if (!MAINTENANCE_MODE) try {
     const docRef = doc(db, CUADRANTES_COLLECTION, cuadranteId);
     await setDoc(
       docRef,
@@ -946,6 +991,47 @@ export const eliminarTodosCuadrantes = async (
   tipoServicio?: TipoServicio
 ): Promise<{ success: boolean; message: string }> => {
   assertNotImpersonating('eliminarTodosCuadrantes');
+  if (MAINTENANCE_MODE) {
+    try {
+      const snap = await getDocs(collection(db, CUADRANTES_COLLECTION));
+      if (snap.metadata.fromCache || snap.metadata.hasPendingWrites) {
+        throw Object.assign(new Error('Listado sin confirmar.'), { code: 'unavailable' });
+      }
+      const docs = snap.docs.filter((d) => {
+        const data = d.data();
+        return !data.eliminadoLogico && (!tipoServicio || (data.tipoServicio || 'GUARDIA') === tipoServicio);
+      });
+      if (docs.length > 400) {
+        return { success: false, message: 'La baja supera el límite seguro de 400 cuadrantes; no se ha aplicado ningún cambio.' };
+      }
+      if (docs.length) {
+        await runTransaction(db, async (transaction) => {
+          const current = await Promise.all(docs.map((d) => transaction.get(d.ref)));
+          if (current.some((d) => !d.exists() || d.data()?.eliminadoLogico ||
+            (tipoServicio && (d.data()?.tipoServicio || 'GUARDIA') !== tipoServicio))) {
+            throw new Error('El listado ha cambiado. Vuelve a intentarlo.');
+          }
+          const now = new Date().toISOString();
+          for (const d of docs) transaction.update(d.ref, {
+            eliminadoLogico: true, estado: 'ARCHIVADO', eliminadoEn: now, eliminadoPorUid: adminInfo.uid,
+          });
+        });
+      }
+      const removed = new Set(docs.map((d) => d.id));
+      memoryCuadrantesCache = memoryCuadrantesCache.filter((c) => !removed.has(c.id));
+      removed.forEach((id) => memoryServiciosCache.delete(id));
+      saveLocalCache();
+      const unidad = tipoServicio === 'US' ? 'U.S.' : tipoServicio === 'GUARDIA' ? 'U.G.' : 'todas las unidades';
+      await registrarAuditLog({
+        adminUid: adminInfo.uid, adminNombre: adminInfo.nombre, accion: 'ELIMINAR_CUADRANTE' as any,
+        detalles: `Se eliminaron los cuadrantes de ${unidad} (${docs.length} en total).`,
+      });
+      return { success: true, message: `Se han eliminado los cuadrantes de ${unidad}.` };
+    } catch (err: any) {
+      reportDataAccessIssue('cuadrantes', err);
+      return { success: false, message: 'No se ha podido confirmar la baja de los cuadrantes en el servidor.' };
+    }
+  }
   let cuadrantesAEliminar: CuadranteMaestro[] = [];
   if (tipoServicio) {
     cuadrantesAEliminar = memoryCuadrantesCache.filter(

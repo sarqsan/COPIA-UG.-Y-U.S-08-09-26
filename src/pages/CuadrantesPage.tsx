@@ -738,7 +738,8 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
     if (!cuadranteToDelete) return;
     setDeleting(true);
     try {
-      await eliminarCuadrante(cuadranteToDelete.id, adminInfo);
+      const resultado = await eliminarCuadrante(cuadranteToDelete.id, adminInfo);
+      if (!resultado.success) throw new Error(resultado.message);
       setCuadranteToDelete(null);
       if (selectedCuadrante?.id === cuadranteToDelete.id) {
         setSelectedCuadrante(null);
@@ -756,7 +757,8 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
   const handleEliminarTodosCuadrantes = async () => {
     setDeleting(true);
     try {
-      await eliminarTodosCuadrantes(adminInfo, tipoServicio);
+      const resultado = await eliminarTodosCuadrantes(adminInfo, tipoServicio);
+      if (!resultado.success) throw new Error(resultado.message);
       setShowDeleteAllModal(false);
       setSelectedCuadrante(null);
       setActiveView('lista');

@@ -653,4 +653,20 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     expect((await apiWrite.json()).success).toBe(true);
     expect((await request.post('/api/admin/indices/sincronizar', { headers: headers(user), data: {} })).status()).toBe(403);
   });
+
+  test('ADMIN archiva un cuadrante desde la interfaz sin borrar sus servicios', async ({ page, request }) => {
+    await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
+    await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
+    await page.getByRole('button', { name: /Cuadrante Maestro/i }).click();
+    await expect(page.getByRole('heading', { name: 'ZZ E2E Cuadrante actualizado' })).toBeVisible({ timeout: 30000 });
+    await page.getByTitle('Eliminar este cuadrante').first().click();
+    await expect(page.getByRole('heading', { name: '¿Eliminar este Cuadrante?' })).toBeVisible();
+    await page.getByRole('button', { name: 'Eliminar Cuadrante', exact: true }).click();
+    await expect(page.getByRole('heading', { name: '¿Eliminar este Cuadrante?' })).toHaveCount(0, { timeout: 30000 });
+    const headers = { Authorization: `Bearer ${TOKENS['e2eadmin'].idToken}` };
+    const doc = await request.get(`${EMULATOR_REST}/cuadrantes/e2e-maint-cuadrante`, { headers });
+    expect(doc.status()).toBe(200);
+    expect((await doc.json()).fields.eliminadoLogico.booleanValue).toBe(true);
+    expect((await request.get(`${EMULATOR_REST}/cuadrantes/e2e-maint-cuadrante/servicios/e2e-servicio`, { headers })).status()).toBe(200);
+  });
 });
