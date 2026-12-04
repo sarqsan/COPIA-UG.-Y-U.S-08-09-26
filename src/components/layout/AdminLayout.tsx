@@ -199,6 +199,9 @@ export const AdminLayout: React.FC = () => {
   };
 
   const ensureAdminSessionMaintenance = () => {
+    // No iniciar sincronizaciones ni copias automáticas mientras la aplicación
+    // está en modo de sólo lectura. No marcar como completada ninguna tarea.
+    if (MAINTENANCE_MODE) return;
     if (currentCuenta?.rol === 'ADMIN' && !isImpersonating) {
       // Sincronización idempotente y exclusiva de ADMIN de /directorio_operativo y cupos Zero-IAM.
       // Una vez por sesión de pestaña y cuenta administradora, no una por remontaje.
