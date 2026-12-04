@@ -596,6 +596,42 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     expect(result.filter((row) => row.document?.fields?.observaciones?.stringValue === 'ZZ E2E creada desde interfaz')).toHaveLength(1);
   });
 
+  test('ADMIN permuta servicio e imaginaria desde la interfaz y queda confirmado', async ({ page, request }) => {
+    const url = `${EMULATOR_REST}/cuadrantes/e2e-maint-cuadrante/servicios/e2e-servicio`;
+    const headers = { Authorization: `Bearer ${TOKENS['e2eadmin'].idToken}` };
+    const before = await request.get(url, { headers });
+    expect(before.status()).toBe(200);
+    const doc = await before.json();
+    const fields = doc.fields;
+    const rol2 = fields.titulares.mapValue.fields.rol2.arrayValue.values[0].mapValue.fields;
+    const imag = fields.imaginarias.mapValue.fields.rol2.mapValue.fields;
+    for (const [target, id] of [[rol2, 'e2e-p-admin'], [imag, 'e2e-p-gu2']] as const) {
+      target.personaIdOriginal = { stringValue: id };
+      target.personaIdReal = { stringValue: id };
+    }
+    const seeded = await request.patch(url, { headers, data: { fields } });
+    expect(seeded.status()).toBe(200);
+    await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
+    await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
+    await page.getByRole('button', { name: /Cuadrante Maestro/i }).click();
+    await expect(page.getByRole('heading', { name: 'ZZ E2E Cuadrante actualizado' })).toBeVisible({ timeout: 30000 });
+    await page.getByRole('button', { name: 'Consultar Cuadrante' }).click();
+    await page.getByRole('button', { name: 'Permutar Servicio ↔ Imaginaria', exact: true }).click();
+    const modal = page.locator('form').filter({ hasText: 'Permuta Directa Administrativa' });
+    await expect(modal).toBeVisible();
+    const submit = modal.getByRole('button', { name: 'Permutar Servicio ↔ Imaginaria', exact: true });
+    await expect(submit).toBeEnabled();
+    await submit.click();
+    await expect(modal).toHaveCount(0, { timeout: 30000 });
+    const res = await request.get(`${EMULATOR_REST}/cuadrantes/e2e-maint-cuadrante/servicios/e2e-servicio`, {
+      headers: { Authorization: `Bearer ${TOKENS['e2eadmin'].idToken}` },
+    });
+    expect(res.status()).toBe(200);
+    const data = await res.json();
+    expect(data.fields.titulares.mapValue.fields.rol2.arrayValue.values[0].mapValue.fields.personaIdReal.stringValue).toBe('e2e-p-gu2');
+    expect(data.fields.imaginarias.mapValue.fields.rol2.mapValue.fields.personaIdReal.stringValue).toBe('e2e-p-admin');
+  });
+
   test('ADMIN modifica cuadrantes y patrullas; usuario y anónimo no acceden', async ({ request }) => {
     const admin = TOKENS['e2eadmin'].idToken;
     const user = TOKENS['e2euguno'].idToken;
