@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import type { ExcelRowParsed, Persona } from '../src/types';
+import { normalizeGrupo } from '../src/utils/validators';
 import { aplicarConciliacionRevisada, proponerConciliacionPlantilla } from '../src/services/conciliacionPlantillaMantenimiento';
 
 const person = (id: string, nombre: string, extra: Partial<Persona> = {}): Persona => ({
@@ -42,3 +43,10 @@ assert.deepEqual(proponerConciliacionPlantilla([{ ...filas[0], valid: false }], 
 assert.deepEqual(proponerConciliacionPlantilla(filas, [person('repetido', 'García Uno'), person('repetido', 'García Uno')], 'GUARDIA')[0].candidatos, []);
 assert.throws(() => aplicarConciliacionRevisada([], personas, 'GUARDIA', {}), /vacía/);
 console.log('[PASS] Conciliación conservadora: revisión expresa, homónimos, unidad, rol e identidad sin escrituras.');
+
+// Denominaciones admitidas por la base histórica sin retirar la variante posterior.
+for (const label of ['SEGURIDAD', 'seguridad  12h', 'U.S.', 'US 12H']) {
+  assert.equal(normalizeGrupo(label), 'US_SEGURIDAD', `unidad histórica ${label}`);
+}
+assert.equal(normalizeGrupo('GUARDIA 24H'), 'U.G.');
+console.log('[PASS] Denominaciones históricas U.S. se normalizan sin escrituras.');
