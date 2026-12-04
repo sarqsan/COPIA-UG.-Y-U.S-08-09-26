@@ -243,6 +243,23 @@ async function main() {
         assert.equal(res.json?.success, true);
       });
 
+      await test('M-10B usuario restaura el cartel sin leer alias; un fallo ADMIN no derriba el servidor', async () => {
+        const original = store.getLatestAliasDecision;
+        store.getLatestAliasDecision = async () => { throw new Error('fallo sintético'); };
+        try {
+          const userSession = await request(baseUrl, 'GET', '/api/auth/me', undefined, userToken);
+          assert.equal(userSession.status, 200);
+          assert.equal(userSession.json?.cuenta?.rol, 'USUARIO');
+          assert.equal(userSession.json?.persona, null);
+          const adminSession = await request(baseUrl, 'GET', '/api/auth/me', undefined, adminToken);
+          assert.equal(adminSession.status, 500);
+          const health = await request(baseUrl, 'GET', '/api/health');
+          assert.equal(health.status, 200);
+        } finally {
+          store.getLatestAliasDecision = original;
+        }
+      });
+
       await test('M-11 ADMIN puede realizar escrituras operativas en API, usuario no', async () => {
         const post = await request(
           baseUrl,

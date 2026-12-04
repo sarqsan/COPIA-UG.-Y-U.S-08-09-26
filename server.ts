@@ -195,6 +195,7 @@ import type { Grupo, Persona, TipoServicio } from './src/types/index.js';
 import {
   buildMaintenanceStatus,
   createMaintenanceMiddleware,
+  isServerMaintenanceModeEnabled,
 } from './server/maintenanceMode.js';
 import { MAINTENANCE_STATUS_PATH } from './src/constants/maintenance.js';
 
@@ -1546,6 +1547,19 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       if (!account) {
         return res.status(404).json({ success: false, error: 'Cuenta no encontrada.' });
       }
+      // Una sesión ordinaria sólo necesita su identidad para mostrar el cartel.
+      // No intentar cargar ficha, decisiones o propuestas: las reglas de
+      // mantenimiento las bloquean y no son necesarias para restaurar sesión.
+      if (isServerMaintenanceModeEnabled() && account.rol !== 'ADMIN') {
+        return res.status(200).json({
+          success: true,
+          cuenta: sanitizeAccountForClient(account),
+          persona: null,
+          proteccionDatos: buildDataProtectionStatus(null),
+          perfilAlias: null,
+          firebaseCustomToken: null,
+        });
+      }
       const acceptance = await store.getDataProtectionAcceptance(account.uid);
       const proteccionDatos = buildDataProtectionStatus(acceptance);
       const tipoServicio: TipoServicio = account.tipoServicio === 'US' ? 'US' : 'GUARDIA';
@@ -1606,7 +1620,11 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           error: FIRESTORE_QUOTA_EXHAUSTED_PUBLIC_MESSAGE,
         });
       }
-      throw err;
+      console.error('[Auth Me] No se pudo cargar la sesión:', err?.message || err);
+      return res.status(500).json({
+        success: false,
+        error: 'No se pudo cargar la sesión. Vuelve a intentarlo.',
+      });
     }
   });
 
