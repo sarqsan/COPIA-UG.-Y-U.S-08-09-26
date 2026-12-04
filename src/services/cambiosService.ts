@@ -2122,8 +2122,8 @@ export const getSolicitudesCambio = async (
         } else {
           if (getStatusRank(local.estado) > getStatusRank(f.estado)) {
             mergedMap.set(f.id, local);
-            // Re-sincronizar con Firestore en segundo plano
-            setDoc(doc(db, SOLICITUDES_COLLECTION, f.id), sanitizeForFirestore(local), { merge: true }).catch(() => {});
+            // No resincronizar desde caché durante una lectura: un estado local
+            // antiguo no es prueba de que deba sobrescribirse el servidor.
           } else {
             mergedMap.set(f.id, f);
           }
