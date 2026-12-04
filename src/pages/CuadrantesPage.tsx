@@ -30,6 +30,7 @@ import {
   parseExcelFileUS,
   descargarPlantillaExcelEjemplo,
   descargarPlantillaExcelUS,
+  validarRolesExplicitosMantenimiento,
 } from '../services/excelService';
 import { generateInitialMockPersonas } from '../services/seedService';
 import { getCuadranteDisplayAlias, getPersonaUnit } from '../utils/cuadranteDisplayHelper';
@@ -303,6 +304,8 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
       if (MAINTENANCE_MODE) {
         // Nunca crear identificadores para sustituir fichas existentes. La
         // coincidencia por nombre es solo una propuesta pendiente de revisión.
+        await validarRolesExplicitosMantenimiento(file);
+        if (generation !== excelLoadGeneration.current) return;
         const result = isUS ? await parseExcelFileUS(file, []) : await parseExcelFile(file, []);
         if (generation !== excelLoadGeneration.current) return;
         setExcelResult(result);
@@ -1106,7 +1109,9 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
                       Carga de Personal mediante Excel ({isUS ? 'U.S. 12h' : 'U.G. 24h'})
                     </h3>
                     <p className="text-[11px] text-slate-500">
-                      {isUS
+                      {MAINTENANCE_MODE
+                        ? 'En mantenimiento se exige una columna ROL y otra APELLIDO o NOMBRE, con rol explícito en cada fila. La publicación sigue suspendida.'
+                        : isUS
                         ? 'Formato de 2 columnas: ROL y APELLIDO. Dotación flexible sin datos personales requeridos.'
                         : 'Formato de 2 columnas: ROL 1 y ROL 2 con 11 personas por columna.'}
                     </p>

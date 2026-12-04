@@ -1,11 +1,25 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { File } from 'node:buffer';
+import ExcelJS from 'exceljs';
 
 // Este proceso es aislado y se importa el servicio solo después de fijar el modo.
 process.env.VITE_MAINTENANCE_MODE = 'true';
 const maintenance = await import('../src/constants/maintenance');
 const { confirmarCuadrante } = await import('../src/services/cuadranteService');
-const { ejecutarImportacionConfirmada, ejecutarImportacionConfirmadaUS } = await import('../src/services/excelService');
+const { ejecutarImportacionConfirmada, ejecutarImportacionConfirmadaUS, validarRolesExplicitosMantenimiento } = await import('../src/services/excelService');
+
+const workbookFile = async (rows: string[][]) => {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Plantilla');
+  rows.forEach((r) => ws.addRow(r));
+  return new File([Buffer.from(await wb.xlsx.writeBuffer())], 'synthetic.xlsx') as unknown as globalThis.File;
+};
+await validarRolesExplicitosMantenimiento(await workbookFile([['ROL', 'APELLIDO'], ['ROL 1', 'PRUEBA']]));
+await assert.rejects(validarRolesExplicitosMantenimiento(await workbookFile([['ROL', 'APELLIDO'], ['', 'PRUEBA']])), /rol válido/);
+await assert.rejects(validarRolesExplicitosMantenimiento(await workbookFile([['ROL', 'APELLIDO'], ['OTRO', 'PRUEBA']])), /rol válido/);
+await assert.rejects(validarRolesExplicitosMantenimiento(await workbookFile([['APELLIDO'], ['PRUEBA']])), /columna ROL/);
+await assert.rejects(validarRolesExplicitosMantenimiento(await workbookFile([['ROL', 'ROL', 'APELLIDO'], ['ROL 1', 'ROL 2', 'PRUEBA']])), /columna ROL/);
 
 assert.equal(maintenance.getMaintenancePublicationBlock(false), null);
 assert.equal(maintenance.getMaintenancePublicationBlock(true), maintenance.MAINTENANCE_PUBLICATION_BLOCK_MESSAGE);
