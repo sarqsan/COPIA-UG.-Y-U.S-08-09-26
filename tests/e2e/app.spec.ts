@@ -780,5 +780,20 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     await expect(page.getByText(/La publicación de cuadrantes está temporalmente suspendida/)).toBeVisible();
     const after = await Promise.all(['personas', 'cuentas', 'cuadrantes'].map(snapshot));
     expect(after).toEqual(before);
+
+    // La importación histórica también queda contenida y muestra el motivo en UI.
+    await page.getByRole('button', { name: /Importar Personal Excel/i }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'La importación de personal' })).toBeVisible();
+    await page.locator('input[type=file]').setInputFiles({
+      name: 'plantilla-sintetica.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      buffer: Buffer.from(await workbook.xlsx.writeBuffer()),
+    });
+    const importButton = page.locator('#btn-confirm-excel-import');
+    await expect(importButton).toBeEnabled({ timeout: 30000 });
+    const beforeImport = await Promise.all(['personas', 'cuentas', 'cuadrantes', 'solicitudes_cambio', 'ausencias_us'].map(snapshot));
+    await importButton.click();
+    await expect(page.getByText('Error en la Importación')).toBeVisible();
+    const afterImport = await Promise.all(['personas', 'cuentas', 'cuadrantes', 'solicitudes_cambio', 'ausencias_us'].map(snapshot));
+    expect(afterImport).toEqual(beforeImport);
   });
 });
