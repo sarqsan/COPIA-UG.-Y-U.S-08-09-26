@@ -1186,36 +1186,44 @@ export const modificarServicioManual = async (params: {
   // 4. Recalcular métricas
   const nuevasMetricas = calcularMetricasCuadrante(copiaServicios, personas);
 
-  // 5. Persistir actualización (sin regeneración global)
-  servicios[srvIndex] = srvActual;
-  memoryServiciosCache.set(cuadranteId, servicios);
-
-  const cuadrante = memoryCuadrantesCache.find((c) => c.id === cuadranteId);
-  if (cuadrante) {
-    cuadrante.metricasEquilibrio = nuevasMetricas;
-    cuadrante.fechaModificacion = new Date().toISOString();
-    cuadrante.modificadoPorUid = adminInfo.uid;
-  }
-  saveLocalCache();
-
-  try {
-    const srvRef = doc(
-      db,
-      CUADRANTES_COLLECTION,
-      cuadranteId,
-      'servicios',
-      servicioId
-    );
-    await updateDoc(srvRef, sanitizeForFirestore({ ...srvActual }));
-
-    const cuadranteRef = doc(db, CUADRANTES_COLLECTION, cuadranteId);
-    await updateDoc(cuadranteRef, sanitizeForFirestore({
-      metricasEquilibrio: nuevasMetricas,
-      fechaModificacion: new Date().toISOString(),
-      modificadoPorUid: adminInfo.uid,
-    }));
-  } catch (err: any) {
-    console.warn('Actualización Firestore diferida (usando memoria):', err.message || err);
+  // En mantenimiento ambos documentos se confirman en una sola operación:
+  // un fallo nunca se presenta como cambio guardado sólo en caché.
+  if (MAINTENANCE_MODE) {
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, CUADRANTES_COLLECTION, cuadranteId, 'servicios', servicioId), sanitizeForFirestore({ ...srvActual }));
+      batch.update(doc(db, CUADRANTES_COLLECTION, cuadranteId), sanitizeForFirestore({
+        metricasEquilibrio: nuevasMetricas,
+        fechaModificacion: new Date().toISOString(),
+        modificadoPorUid: adminInfo.uid,
+      }));
+      await batch.commit();
+    } catch (err: any) {
+      reportDataAccessIssue('cuadrantes', err);
+      return { success: false, message: 'No se pudo guardar el cambio en el servidor. No se ha confirmado la modificación.' };
+    }
+    servicios[srvIndex] = srvActual;
+    memoryServiciosCache.set(cuadranteId, servicios);
+  } else {
+    servicios[srvIndex] = srvActual;
+    memoryServiciosCache.set(cuadranteId, servicios);
+    const cuadrante = memoryCuadrantesCache.find((c) => c.id === cuadranteId);
+    if (cuadrante) {
+      cuadrante.metricasEquilibrio = nuevasMetricas;
+      cuadrante.fechaModificacion = new Date().toISOString();
+      cuadrante.modificadoPorUid = adminInfo.uid;
+    }
+    saveLocalCache();
+    try {
+      await updateDoc(doc(db, CUADRANTES_COLLECTION, cuadranteId, 'servicios', servicioId), sanitizeForFirestore({ ...srvActual }));
+      await updateDoc(doc(db, CUADRANTES_COLLECTION, cuadranteId), sanitizeForFirestore({
+        metricasEquilibrio: nuevasMetricas,
+        fechaModificacion: new Date().toISOString(),
+        modificadoPorUid: adminInfo.uid,
+      }));
+    } catch (err: any) {
+      console.warn('Actualización Firestore diferida (usando memoria):', err.message || err);
+    }
   }
 
   const personaAnteriorObj = personas.find((p) => p.id === personaIdAnterior);
@@ -1599,65 +1607,69 @@ export const modificarServicioUSManual = async (params: {
     };
   }
 
-  let servicios = memoryServiciosCache.get(cuadranteId);
-  if (!servicios || servicios.length === 0) {
+  let servicios = MAINTENANCE_MODE
+    ? await getServiciosByCuadranteId(cuadranteId)
+    : memoryServiciosCache.get(cuadranteId);
+  if (!servicios || (!MAINTENANCE_MODE && servicios.length === 0)) {
     servicios = await getServiciosByCuadranteId(cuadranteId);
+  }
+  if (MAINTENANCE_MODE && getServiciosLoadState(cuadranteId).status !== 'success') {
+    return { success: false, message: 'No se han podido verificar los servicios en el servidor.', servicioActualizado: null };
   }
 
   const srvIndex = servicios.findIndex((s) => s.id === servicioActualizado.id || s.fecha === servicioActualizado.fecha);
-  if (srvIndex !== -1) {
-    servicios[srvIndex] = servicioActualizado;
-  } else {
-    servicios.push(servicioActualizado);
+  if (MAINTENANCE_MODE && srvIndex === -1) {
+    return { success: false, message: 'El servicio no existe en el servidor; no se ha modificado nada.', servicioActualizado: null };
   }
-  memoryServiciosCache.set(cuadranteId, servicios);
+  const serviciosActualizados = [...servicios];
+  if (srvIndex !== -1) serviciosActualizados[srvIndex] = servicioActualizado;
+  else serviciosActualizados.push(servicioActualizado);
 
-  // Recalcular métricas US si aplica
   let nuevasMetricasUS: any = null;
   if (personasUS && personasUS.length > 0) {
     try {
-      nuevasMetricasUS = calcularMetricasCuadranteUS(servicios as any, personasUS);
+      nuevasMetricasUS = calcularMetricasCuadranteUS(serviciosActualizados as any, personasUS);
     } catch (e) {
       console.warn('Error recalculando métricas US:', e);
     }
   }
 
   const cuadrante = memoryCuadrantesCache.find((c) => c.id === cuadranteId);
-  if (cuadrante) {
-    if (nuevasMetricasUS) {
-      cuadrante.metricasEquilibrioUS = nuevasMetricasUS;
-      cuadrante.metricasEquilibrio = nuevasMetricasUS as any;
-      (cuadrante as any).metricasUS = nuevasMetricasUS;
+  const metadata = sanitizeForFirestore({
+    fechaModificacion: new Date().toISOString(), modificadoPorUid: adminInfo.uid,
+    ...(nuevasMetricasUS ? {
+      metricasEquilibrioUS: nuevasMetricasUS, metricasEquilibrio: nuevasMetricasUS, metricasUS: nuevasMetricasUS,
+    } : {}),
+  });
+  if (MAINTENANCE_MODE) {
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, CUADRANTES_COLLECTION, cuadranteId, 'servicios', servicioActualizado.id), sanitizeForFirestore(servicioActualizado));
+      batch.update(doc(db, CUADRANTES_COLLECTION, cuadranteId), metadata);
+      await batch.commit();
+    } catch (err: any) {
+      reportDataAccessIssue('cuadrantes', err);
+      return { success: false, message: 'No se pudo guardar el cambio en el servidor. No se ha confirmado la modificación.', servicioActualizado: null };
     }
-    cuadrante.fechaModificacion = new Date().toISOString();
-    cuadrante.modificadoPorUid = adminInfo.uid;
-  }
-  saveLocalCache();
-
-  try {
-    const srvRef = doc(db, CUADRANTES_COLLECTION, cuadranteId, 'servicios', servicioActualizado.id);
-    await setDoc(srvRef, sanitizeForFirestore(servicioActualizado), { merge: true });
-
+    memoryServiciosCache.set(cuadranteId, serviciosActualizados);
+  } else {
+    memoryServiciosCache.set(cuadranteId, serviciosActualizados);
     if (cuadrante) {
-      const cuadranteRef = doc(db, CUADRANTES_COLLECTION, cuadranteId);
-      await setDoc(
-        cuadranteRef,
-        sanitizeForFirestore({
-          fechaModificacion: new Date().toISOString(),
-          modificadoPorUid: adminInfo.uid,
-          ...(nuevasMetricasUS
-            ? {
-                metricasEquilibrioUS: nuevasMetricasUS,
-                metricasEquilibrio: nuevasMetricasUS,
-                metricasUS: nuevasMetricasUS,
-              }
-            : {}),
-        }),
-        { merge: true }
-      );
+      if (nuevasMetricasUS) {
+        cuadrante.metricasEquilibrioUS = nuevasMetricasUS;
+        cuadrante.metricasEquilibrio = nuevasMetricasUS as any;
+        (cuadrante as any).metricasUS = nuevasMetricasUS;
+      }
+      cuadrante.fechaModificacion = new Date().toISOString();
+      cuadrante.modificadoPorUid = adminInfo.uid;
     }
-  } catch (err: any) {
-    console.warn('Actualización Firestore diferida (usando memoria y caché local):', err.message || err);
+    saveLocalCache();
+    try {
+      await setDoc(doc(db, CUADRANTES_COLLECTION, cuadranteId, 'servicios', servicioActualizado.id), sanitizeForFirestore(servicioActualizado), { merge: true });
+      if (cuadrante) await setDoc(doc(db, CUADRANTES_COLLECTION, cuadranteId), metadata, { merge: true });
+    } catch (err: any) {
+      console.warn('Actualización Firestore diferida (usando memoria y caché local):', err.message || err);
+    }
   }
 
   try {

@@ -551,6 +551,28 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     await context.setOffline(false);
   });
 
+  test('ADMIN edita un servicio del cuadrante desde la interfaz y confirma su persistencia', async ({ page, request }) => {
+    await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
+    await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
+    await page.getByRole('button', { name: /Cuadrante Maestro/i }).click();
+    await expect(page.getByRole('heading', { name: 'ZZ E2E Cuadrante actualizado' })).toBeVisible({ timeout: 30000 });
+    await page.getByRole('button', { name: 'Consultar Cuadrante' }).click();
+    const slot = page.getByTitle(/GUARDIA TITULAR 24h.*Clic para editar asignación/i).first();
+    await expect(slot).toBeVisible({ timeout: 30000 });
+    await slot.click();
+    const select = page.locator('select').filter({ has: page.locator('option[value="e2e-p-sus"]') });
+    await select.selectOption('e2e-p-sus');
+    await page.getByPlaceholder(/Permuta manual autorizada/).fill('Cambio sintético para verificar persistencia');
+    await page.getByRole('button', { name: 'Aplicar Modificación' }).click();
+    await expect(page.getByRole('button', { name: 'Aplicar Modificación' })).toHaveCount(0, { timeout: 30000 });
+    const res = await request.get(`${EMULATOR_REST}/cuadrantes/e2e-maint-cuadrante/servicios/e2e-servicio`, {
+      headers: { Authorization: `Bearer ${TOKENS['e2eadmin'].idToken}` },
+    });
+    expect(res.status()).toBe(200);
+    const data = await res.json();
+    expect(data.fields.titulares.mapValue.fields.rol1.arrayValue.values[0].mapValue.fields.personaIdReal.stringValue).toBe('e2e-p-sus');
+  });
+
   test('ADMIN programa una patrulla desde la interfaz y queda guardada en servidor', async ({ page, request }) => {
     await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
     await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });

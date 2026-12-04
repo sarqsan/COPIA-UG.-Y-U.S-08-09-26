@@ -95,6 +95,19 @@ export async function seedSyntheticData() {
       totalRol1: 1, totalRol2: 0, estado: 'ACTIVO', metricasEquilibrio: {},
       fechaCreacion: ts, creadoPorUid: 'e2e-uid-admin',
     });
+    const asignacion = (id, empleo) => ({
+      personaIdOriginal: id, personaIdReal: id, empleoRequerido: empleo,
+      estadoAsignacion: 'PROGRAMADO', tipoOrigen: 'GENERADO',
+    });
+    batch.set(db.collection('cuadrantes').doc('e2e-maint-cuadrante').collection('servicios').doc('e2e-servicio'), {
+      id: 'e2e-servicio', cuadranteId: 'e2e-maint-cuadrante', fecha,
+      diaSemana: new Date(fecha).getUTCDay(), esFinDeSemana: false,
+      horaInicio: '09:00', horaFin: '09:00',
+      titulares: { rol1: [asignacion('e2e-p-gu1', 'ROL 1'), asignacion('', 'ROL 1')],
+        rol2: [asignacion('', 'ROL 2'), asignacion('', 'ROL 2')] },
+      imaginarias: { rol1: asignacion('', 'ROL 1'), rol2: asignacion('', 'ROL 2') },
+      tieneModificacionesManuales: false, ultimaActualizacion: ts,
+    });
     batch.set(db.collection('patrullas').doc('e2e-maint-patrulla'), {
       id: 'e2e-maint-patrulla', numeroSecuencial: 12345, fecha,
       hora: '17:00', tipoJornada: 'NOCHE', horasComputables: 0,
