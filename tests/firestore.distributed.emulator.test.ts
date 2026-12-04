@@ -210,6 +210,15 @@ async function runSuite(): Promise<void> {
     assert.deepEqual((await directRef.get()).data(), directData);
     assert.deepEqual((await linkedRef.get()).data(), linkedData);
     assert.deepEqual((await linkRef.get()).data(), linkData);
+    // Operación explícita de vínculo: atómica, idempotente y sin tocar la cuenta.
+    const newLink = await storeA.linkLegacyAccountToFirebaseAuth!({ firebaseUid: 'firebase-nuevo-sintetico', cuentaUid: 'cuenta-historica-sintetica', linkedByAdminUid: 'admin-sintetico' });
+    assert.equal(newLink.personaId, 'persona-historica');
+    const linkCreated = await rawDb.doc('auth_links/firebase-nuevo-sintetico').get();
+    await storeA.linkLegacyAccountToFirebaseAuth!({ firebaseUid: 'firebase-nuevo-sintetico', cuentaUid: 'cuenta-historica-sintetica', linkedByAdminUid: 'otro-admin' });
+    assert.deepEqual((await rawDb.doc('auth_links/firebase-nuevo-sintetico').get()).data(), linkCreated.data());
+    await assert.rejects(storeB.linkLegacyAccountToFirebaseAuth!({ firebaseUid: 'firebase-nuevo-sintetico', cuentaUid: 'cuenta-firebase-sintetica', linkedByAdminUid: 'otro-admin' }), { code: 'LINK_CONFLICT_OTHER_ACCOUNT' });
+    assert.deepEqual((await rawDb.doc('auth_links/firebase-nuevo-sintetico').get()).data(), linkCreated.data());
+    assert.deepEqual((await linkedRef.get()).data(), linkedData);
     await rawDb.doc('auth_links/firebase-vinculo-invalido').set({ cuentaUid: '../invalida' });
     await assert.rejects(storeA.resolveAuthenticatedAccountByFirebaseUid!('firebase-vinculo-invalido'), { code: 'AUTH_LINK_INVALID' });
 

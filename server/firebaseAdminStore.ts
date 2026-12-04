@@ -2311,6 +2311,37 @@ export async function createFirebaseAdminServerStore(
         return { ...data, id: data.id || snap.id, uid: data.uid || snap.id };
       },
 
+      async linkLegacyAccountToFirebaseAuth(params) {
+        const accountRef = adminDb.collection('cuentas').doc(params.cuentaUid);
+        const linkRef = adminDb.collection('auth_links').doc(params.firebaseUid);
+        return adminDb.runTransaction(async (tx) => {
+          const [accountSnap, linkSnap] = await Promise.all([tx.get(accountRef), tx.get(linkRef)]);
+          if (!accountSnap.exists) throw new Error('Cuenta histórica no encontrada.');
+          const existing = linkSnap.data();
+          if (existing) {
+            if (existing.activo === false || existing.cuentaUid !== params.cuentaUid) {
+              throw new AuthLinkConflictError({
+                firebaseUid: params.firebaseUid,
+                existingCuentaUid: String(existing.cuentaUid || ''),
+                requestedCuentaUid: params.cuentaUid,
+              });
+            }
+            // No reescribir un vínculo existente ni alterar su historial.
+            return normalizeAdminAuthLink(linkSnap.id, existing);
+          }
+          const personaId = typeof accountSnap.data()?.personaId === 'string'
+            ? accountSnap.data()!.personaId : null;
+          const entry = {
+            firebaseUid: params.firebaseUid, cuentaUid: params.cuentaUid, personaId,
+            vinculadoPorAdminUid: params.linkedByAdminUid, fechaVinculacion: new Date().toISOString(),
+            ...(params.authMethod ? { authMethod: params.authMethod } : {}),
+            ...(params.technicalEmail ? { technicalEmail: params.technicalEmail.trim().toLowerCase() } : {}),
+          };
+          tx.create(linkRef, entry);
+          return normalizeAdminAuthLink(linkRef.id, entry);
+        });
+      },
+
       async getAuthLinkByFirebaseUid(firebaseUid: string) {
         const snap = await adminDb.collection('auth_links').doc(firebaseUid).get();
         if (!snap.exists) return null;

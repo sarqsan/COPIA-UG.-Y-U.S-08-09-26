@@ -6871,6 +6871,10 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     async (req: AuthenticatedRequest, res: Response) => {
       setNoStoreSensitiveHeaders(res);
       try {
+        if (!store.linkLegacyAccountToFirebaseAuth) {
+          return res.status(503).json({ success: false, code: 'AUTH_LINK_UNAVAILABLE', error: 'Alta detenida: no se puede guardar el vínculo de acceso.' });
+        }
+
         const body = (req.body || {}) as Record<string, unknown>;
         const grupoRaw = String(body.grupo || 'U.G.').trim();
         const validGrupo: Grupo =
@@ -7103,7 +7107,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
         const nowIso = new Date().toISOString();
         let firebaseUid: string;
-        if (isZeroIamMode) {
+        if (firebaseClientAuth) {
           const createdAuth = await signUpWithEmailPasswordRest(cleanEmail, rawPassword, {
             fetchImpl: options.authRestFetchImpl,
           });
@@ -7112,7 +7116,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           firebaseUid = `admin-${cleanUsername}-${crypto.randomBytes(4).toString('hex')}`;
         }
 
-        const scryptCreds = isZeroIamMode ? null : hashPasswordScrypt(rawPassword);
+        const scryptCreds = firebaseClientAuth ? null : hashPasswordScrypt(rawPassword);
         const newAdminAccount: StoredAccountRecord = {
           id: firebaseUid,
           uid: firebaseUid,
