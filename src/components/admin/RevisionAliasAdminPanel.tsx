@@ -13,7 +13,6 @@ import {
   approveAliasProposalViaServer,
   fetchAdminAliasProposalsViaServer,
   rejectAliasProposalViaServer,
-  sincronizarIndicesZeroIamAdmin,
 } from '../../services/authClientService';
 import type { AliasProposalRecord } from '../../constants/proteccionDatosAviso';
 
@@ -67,8 +66,7 @@ export const RevisionAliasAdminPanel: React.FC = () => {
       setError(res.error || 'No se pudo aprobar la propuesta.');
     } else {
       setFeedback(res.message || 'Propuesta de alias aprobada correctamente.');
-      sincronizarIndicesZeroIamAdmin({ force: true }).catch(() => {});
-      await cargarPropuestas();
+        await cargarPropuestas();
     }
     setProcessingId(null);
   };

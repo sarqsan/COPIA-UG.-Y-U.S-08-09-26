@@ -400,36 +400,9 @@ async function main() {
     assert.ok(layout.includes('setCuentas((prev) =>'));
   });
 
-  await test('Q-14 sincronización de índices deduplica llamadas concurrentes y evita ráfagas', async () => {
-    const svc = await import('../src/services/authClientService');
-    svc.resetSincronizacionIndicesClientStateForTests();
-    let calls = 0;
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = (async () => {
-      calls += 1;
-      await new Promise((r) => setTimeout(r, 20));
-      return new Response(JSON.stringify({ success: true, directorioCount: 1, ausenciasCuposCount: 2 }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }) as typeof fetch;
-    try {
-      svc.setAuthSessionToken('token-test');
-      const [a, b, c] = await Promise.all([
-        svc.sincronizarIndicesZeroIamAdmin(),
-        svc.sincronizarIndicesZeroIamAdmin(),
-        svc.sincronizarIndicesZeroIamAdmin(),
-      ]);
-      assert.equal(calls, 1, 'las llamadas concurrentes deben compartir una sola petición');
-      assert.equal(a.success && b.success && c.success, true);
-      const before = calls;
-      const auto = await svc.sincronizarIndicesZeroIamAdmin();
-      assert.equal(auto.success, true);
-      assert.equal(calls, before, 'una sincronización correcta reciente evita repetir lecturas');
-    } finally {
-      globalThis.fetch = originalFetch;
-      svc.setAuthSessionToken(null);
-      svc.resetSincronizacionIndicesClientStateForTests();
+  await test('Q-14 el cliente no solicita sincronizaciones de proyecciones retiradas', () => {
+    for (const file of ['src/components/layout/AdminLayout.tsx', 'src/services/personasService.ts', 'src/services/cuadranteService.ts', 'src/services/ausenciasUSService.ts', 'src/components/admin/RevisionAliasAdminPanel.tsx']) {
+      assert.ok(!fs.readFileSync(path.join(process.cwd(), file), 'utf8').includes('sincronizarIndicesZeroIamAdmin'), file);
     }
   });
 

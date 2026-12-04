@@ -32,7 +32,6 @@ import { getApprovedAliasUS } from '../utils/aliasHelper';
 import { recordFirestoreRead } from './firestoreReadUsage';
 import {
   fetchOperationalAusenciasUSViaServer,
-  sincronizarIndicesZeroIamAdmin,
 } from './authClientService';
 
 export { expandirRangoFechas };
@@ -1000,7 +999,6 @@ export const resolverSolicitudAusenciaUS = async (params: {
         motivoRechazo: sol.motivoRechazo || null,
       })
     );
-    sincronizarIndicesZeroIamAdmin({ force: true }).catch(() => {});
   } catch (e: any) {
     console.warn('Update Firestore ausencia diferida:', e.message || e);
   }
@@ -1145,7 +1143,6 @@ export const modificarSolicitudAusenciaUS = async (params: {
   try {
     const docRef = doc(db, AUSENCIAS_US_COLLECTION, solicitudId);
     await setDoc(docRef, sanitizeForFirestore(solActualizada), { merge: true });
-    sincronizarIndicesZeroIamAdmin({ force: true }).catch(() => {});
   } catch (e: any) {
     console.warn('Persistencia Firestore modificacion ausencia diferida:', e.message || e);
   }

@@ -26,7 +26,6 @@ import {
   type DataProtectionStatus,
 } from '../constants/proteccionDatosAviso';
 import { recordFirestoreRead } from './firestoreReadUsage';
-import { MAINTENANCE_MODE } from '../constants/maintenance';
 
 export interface AuthSessionInfo {
   signInProvider: string | null;
@@ -1622,127 +1621,6 @@ export async function unregisterWebPushSubscriptionViaServer(
   } catch {
     return { success: false, error: 'Error de conexión al revocar suscripción Web Push.' };
   }
-}
-
-export interface SincronizarIndicesResult {
-  success: boolean;
-  directorioCount?: number;
-  directorioActualizadosCount?: number;
-  /** Proyecciones que siguen sin identidad utilizable tras sincronizar. */
-  directorioDegradadoCount?: number;
-  ausenciasCuposCount?: number;
-  error?: string;
-  /** Código HTTP y código estable para diagnóstico de mantenimiento ADMIN. */
-  httpStatus?: number;
-  code?: string;
-}
-
-// Una sincronización completa lee varias colecciones. Se comparte entre todas
-// las vistas y se agrupan las mutaciones consecutivas para evitar ráfagas.
-const INDICES_AUTO_MIN_INTERVAL_MS = 60_000;
-const INDICES_MUTATION_DEBOUNCE_MS = 4_000;
-let indicesSyncInFlight: Promise<SincronizarIndicesResult> | null = null;
-let indicesSyncLastSuccessAt = 0;
-let indicesSyncLastResult: SincronizarIndicesResult | null = null;
-let indicesSyncScheduled: Promise<SincronizarIndicesResult> | null = null;
-let indicesSyncScheduledTimer: ReturnType<typeof setTimeout> | null = null;
-
-async function ejecutarSincronizacionIndices(): Promise<SincronizarIndicesResult> {
-  if (!getAuthSessionToken()) {
-    return { success: false, error: 'Sesión no autenticada.' };
-  }
-  try {
-    const res = await fetch('/api/admin/indices/sincronizar', {
-      method: 'POST',
-      headers: buildAuthenticatedHeaders(),
-    });
-    const data = await res.json();
-    if (!res.ok || !data?.success) {
-      return {
-        success: false,
-        httpStatus: res.status,
-        code: typeof data?.code === 'string' ? data.code : undefined,
-        error: data?.error || 'No se pudieron sincronizar los índices.',
-      };
-    }
-    const result: SincronizarIndicesResult = {
-      success: true,
-      directorioCount: data.directorioCount,
-      directorioActualizadosCount: data.directorioActualizadosCount,
-      directorioDegradadoCount: data.directorioDegradadoCount,
-      ausenciasCuposCount: data.ausenciasCuposCount,
-    };
-    indicesSyncLastSuccessAt = Date.now();
-    indicesSyncLastResult = result;
-    return result;
-  } catch {
-    return {
-      success: false,
-      httpStatus: 0,
-      code: 'NETWORK_ERROR',
-      error: 'Error de conexión al sincronizar índices.',
-    };
-  }
-}
-
-/**
- * ADMIN Zero-IAM: sincroniza proyecciones operativas con deduplicación.
- *
- * - Llamadas concurrentes comparten exactamente la misma petición.
- * - Las llamadas automáticas (montaje/mantenimiento) se omiten si hubo una
- *   sincronización correcta reciente.
- * - Las llamadas posteriores a mutaciones fuerzan una ejecución, pero se
- *   agrupan durante unos segundos si hay varias seguidas.
- */
-export async function sincronizarIndicesZeroIamAdmin(options?: {
-  force?: boolean;
-}): Promise<SincronizarIndicesResult> {
-  // Durante mantenimiento no generar ni actualizar proyecciones en segundo plano.
-  // No afirmar que se han sincronizado: los consumidores deben tratarlo como omitido.
-  if (MAINTENANCE_MODE) {
-    return { success: false, code: 'MAINTENANCE_SYNC_DISABLED', error: 'Sincronización automática desactivada durante mantenimiento.' };
-  }
-  const force = options?.force === true;
-  const now = Date.now();
-
-  if (indicesSyncInFlight) return indicesSyncInFlight;
-
-  if (!force && indicesSyncLastResult?.success) {
-    if (now - indicesSyncLastSuccessAt < INDICES_AUTO_MIN_INTERVAL_MS) {
-      return indicesSyncLastResult;
-    }
-  }
-
-  if (force && indicesSyncLastResult?.success) {
-    const elapsed = now - indicesSyncLastSuccessAt;
-    if (elapsed < INDICES_MUTATION_DEBOUNCE_MS) {
-      if (!indicesSyncScheduled) {
-        indicesSyncScheduled = new Promise<SincronizarIndicesResult>((resolve) => {
-          indicesSyncScheduledTimer = setTimeout(() => {
-            indicesSyncScheduled = null;
-            indicesSyncScheduledTimer = null;
-            ejecutarSincronizacionIndices().then(resolve);
-          }, INDICES_MUTATION_DEBOUNCE_MS - elapsed);
-        });
-      }
-      return indicesSyncScheduled;
-    }
-  }
-
-  indicesSyncInFlight = ejecutarSincronizacionIndices().finally(() => {
-    indicesSyncInFlight = null;
-  });
-  return indicesSyncInFlight;
-}
-
-/** Solo para pruebas: reinicia el estado de deduplicación del cliente. */
-export function resetSincronizacionIndicesClientStateForTests(): void {
-  if (indicesSyncScheduledTimer) clearTimeout(indicesSyncScheduledTimer);
-  indicesSyncInFlight = null;
-  indicesSyncLastSuccessAt = 0;
-  indicesSyncLastResult = null;
-  indicesSyncScheduled = null;
-  indicesSyncScheduledTimer = null;
 }
 
 /**
