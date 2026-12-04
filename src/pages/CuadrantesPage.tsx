@@ -35,7 +35,8 @@ import { generateInitialMockPersonas } from '../services/seedService';
 import { getCuadranteDisplayAlias, getPersonaUnit } from '../utils/cuadranteDisplayHelper';
 import { setMemoryPersonasCache, guardarPersonasMemoriaYLocal, getPersonas } from '../services/personasService';
 import { asegurarCuentasParaPersonas } from '../services/cuentasService';
-import { doc, writeBatch, collection, getDocs, setDoc } from 'firebase/firestore';
+import { doc, writeBatch, collection, getDocs, getDocsFromServer, setDoc } from 'firebase/firestore';
+import { aplicarConciliacionRevisada, proponerConciliacionPlantilla } from '../services/conciliacionPlantillaMantenimiento';
 import { db, auth } from '../firebase/config';
 import { generarSimulacionCuadrante, generarRangoFechas } from '../services/cuadranteGeneratorService';
 import {
@@ -73,7 +74,7 @@ import {
 } from '../services/cuadranteUSNavidadHelper';
 
 import { useAuth } from '../firebase/context';
-import { getMaintenancePublicationBlock } from '../constants/maintenance';
+import { MAINTENANCE_MODE, getMaintenancePublicationBlock } from '../constants/maintenance';
 import {
   CalendarDays,
   Plus,
@@ -133,6 +134,9 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
   const [excelParsing, setExcelParsing] = useState(false);
   const [excelResult, setExcelResult] = useState<ExcelValidationResult | null>(null);
   const [excelPersonasGeneradas, setExcelPersonasGeneradas] = useState<Persona[]>([]);
+  const [personalConciliacion, setPersonalConciliacion] = useState<Persona[]>([]);
+  const [seleccionesConciliacion, setSeleccionesConciliacion] = useState<Record<number, string>>({});
+  const excelLoadGeneration = useRef(0);
 
   // Estado de parámetros de generación
   const [nombreCuadrante, setNombreCuadrante] = useState(
@@ -217,6 +221,15 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
   };
 
   useEffect(() => {
+    if (MAINTENANCE_MODE) {
+      excelLoadGeneration.current += 1;
+      setExcelFile(null);
+      setExcelResult(null);
+      setExcelPersonasGeneradas([]);
+      setPersonalConciliacion([]);
+      setSeleccionesConciliacion({});
+      setExcelParsing(false);
+    }
     setSelectedCuadrante(null);
     setActiveView('lista');
     setSelectedServiciosUG([]);
@@ -254,6 +267,9 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
   };
 
   const resetExcelState = () => {
+    excelLoadGeneration.current += 1;
+    setPersonalConciliacion([]);
+    setSeleccionesConciliacion({});
     setExcelFile(null);
     setExcelParsing(false);
     setExcelResult(null);
@@ -275,12 +291,31 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
   const procesarArchivoExcel = async (file: File) => {
     if (!file) return;
 
+    const generation = ++excelLoadGeneration.current;
     setExcelFile(file);
     setExcelParsing(true);
     setExcelResult(null);
     setExcelPersonasGeneradas([]);
+    setPersonalConciliacion([]);
+    setSeleccionesConciliacion({});
 
     try {
+      if (MAINTENANCE_MODE) {
+        // Nunca crear identificadores para sustituir fichas existentes. La
+        // coincidencia por nombre es solo una propuesta pendiente de revisión.
+        const result = isUS ? await parseExcelFileUS(file, []) : await parseExcelFile(file, []);
+        if (generation !== excelLoadGeneration.current) return;
+        setExcelResult(result);
+        if (!result.isValid || !result.validRows.length) return;
+        const snapshot = await getDocsFromServer(collection(db, 'personas'));
+        if (generation !== excelLoadGeneration.current) return;
+        if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites ||
+            snapshot.docs.some((entry) => entry.metadata.hasPendingWrites)) {
+          throw new Error('No se puede verificar el personal directamente en el servidor.');
+        }
+        setPersonalConciliacion(snapshot.docs.map((entry) => ({ ...entry.data(), id: entry.id }) as Persona));
+        return;
+      }
       if (isUS) {
         const result = await parseExcelFileUS(file, personas);
         setExcelResult(result);
@@ -343,10 +378,28 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
         }
       }
     } catch (err: any) {
-      console.error('Error al analizar Excel:', err);
-      alert('Error al leer el archivo Excel: ' + (err.message || err));
+      if (generation === excelLoadGeneration.current) {
+        if (MAINTENANCE_MODE) setExcelResult(null);
+        console.error('Error al analizar Excel:', err);
+        alert('Error al leer el archivo Excel: ' + (err.message || err));
+      }
     } finally {
-      setExcelParsing(false);
+      if (generation === excelLoadGeneration.current) setExcelParsing(false);
+    }
+  };
+
+  const seleccionarPersonaConciliada = (indice: number, personaId: string) => {
+    const next = { ...seleccionesConciliacion, [indice]: personaId };
+    setSeleccionesConciliacion(next);
+    if (!excelResult?.isValid) {
+      setExcelPersonasGeneradas([]);
+      return;
+    }
+    try {
+      setExcelPersonasGeneradas(aplicarConciliacionRevisada(excelResult.validRows, personalConciliacion, tipoServicio, next));
+    } catch {
+      // Ninguna fila queda aplicable hasta completar TODAS las selecciones.
+      setExcelPersonasGeneradas([]);
     }
   };
 
@@ -400,6 +453,10 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
   // Generar Simulación (U.G. o U.S.)
   const handleGenerarSimulacion = async () => {
     try {
+      if (MAINTENANCE_MODE && creationMode === 'excel' &&
+          (!excelResult?.isValid || !excelResult.validRows.length || excelPersonasGeneradas.length !== excelResult.validRows.length)) {
+        throw new Error('Revisa y selecciona una persona existente para cada fila del Excel antes de simular.');
+      }
       if (calcularTotalDias() <= 0) {
         alert('La fecha final debe ser posterior a la fecha inicial.');
         return;
@@ -908,7 +965,7 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
 
   // Personal para el creador
   const personalEnCreacion =
-    creationMode === 'excel' && excelPersonasGeneradas.length > 0
+    creationMode === 'excel' && (MAINTENANCE_MODE || excelPersonasGeneradas.length > 0)
       ? excelPersonasGeneradas
       : personasActivas;
 
@@ -1129,8 +1186,9 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
                     <div className="flex items-center gap-2">
                       <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                       <span className="text-xs font-bold text-emerald-900 dark:text-emerald-200">
-                        {excelFile.name} — {excelPersonasGeneradas.length} personas validadas correctamente
-                        {isUS ? ` (${rol1EnCreacion.length} ROL 1 + ${rol2EnCreacion.length} ROL 2)` : ` (${rol1EnCreacion.length} ROL 1 + ${rol2EnCreacion.length} ROL 2)`}
+                        {MAINTENANCE_MODE
+                          ? `${excelFile.name} — ${excelResult.validRows.length} filas leídas; ${excelPersonasGeneradas.length} personas conciliadas para la simulación`
+                          : `${excelFile.name} — ${excelPersonasGeneradas.length} personas validadas correctamente (${rol1EnCreacion.length} ROL 1 + ${rol2EnCreacion.length} ROL 2)`}
                       </span>
                     </div>
                     <button
@@ -1141,6 +1199,28 @@ export const CuadrantesPage: React.FC<CuadrantesPageProps> = ({
                       Reemplazar por otro archivo
                     </button>
                   </div>
+
+                  {MAINTENANCE_MODE && excelResult.isValid && excelResult.validRows.length > 0 && (
+                    <section aria-label="Revisión de identidades de la plantilla" className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
+                      <p className="font-bold">Revisión obligatoria de identidades</p>
+                      <p>Selecciona expresamente la ficha correcta para cada fila. Un nombre coincidente no acredita por sí solo la identidad. No se crean ni modifican fichas o cuentas. Esta revisión solo prepara una simulación; la publicación sigue suspendida durante el mantenimiento.</p>
+                      {proponerConciliacionPlantilla(excelResult.validRows, personalConciliacion, tipoServicio).map((fila) => (
+                        <div key={fila.indice} className="flex flex-col gap-1 border-t border-amber-200 pt-2">
+                          <label htmlFor={`conciliacion-fila-${fila.indice}`} className="font-semibold">Fila {fila.numeroFila}: {fila.nombre} · {fila.empleo}</label>
+                          <select id={`conciliacion-fila-${fila.indice}`} value={seleccionesConciliacion[fila.indice] || ''}
+                            onChange={(event) => seleccionarPersonaConciliada(fila.indice, event.target.value)}
+                            className="rounded-md border border-amber-300 bg-white p-2 text-slate-900">
+                            <option value="">Selecciona una ficha existente</option>
+                            {fila.candidatos.map((c) => <option key={c.id} value={c.id}>{c.nombre} · {c.empleo} · ID {c.id}</option>)}
+                          </select>
+                          {fila.candidatos.length === 0 && <span>No hay una ficha activa coincidente en esta unidad y rol. Requiere revisión administrativa; no se creará automáticamente.</span>}
+                        </div>
+                      ))}
+                      {Object.values(seleccionesConciliacion).filter(Boolean).length === excelResult.validRows.length && excelPersonasGeneradas.length === 0 && (
+                        <p role="alert">Revisa las selecciones: una misma ficha no puede asignarse a varias filas.</p>
+                      )}
+                    </section>
+                  )}
 
                   {/* Mensajes de advertencia o errores si los hay */}
                   {excelResult.generalErrors && excelResult.generalErrors.length > 0 && (

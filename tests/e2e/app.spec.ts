@@ -11,6 +11,7 @@
 import { test, expect } from '@playwright/test';
 import fs from 'fs';
 import path from 'path';
+import ExcelJS from 'exceljs';
 
 const artifactDir = process.env.E2E_ARTIFACT_DIR;
 if (!artifactDir || !fs.existsSync(path.join(artifactDir, 'manifest.json'))) {
@@ -724,5 +725,60 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
       expect(after.status()).toBe(200);
       expect((await after.json()).fields).toEqual(servicesBefore[index]);
     }
+  });
+
+  test('Excel U.G. requiere revisión individual y no publica durante mantenimiento', async ({ page, request }) => {
+    const headers = { Authorization: `Bearer ${TOKENS['e2eadmin'].idToken}`, 'Content-Type': 'application/json' };
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('Plantilla');
+    sheet.addRow(['ROL', 'APELLIDO']);
+    const ids: string[] = [];
+    for (let i = 0; i < 22; i++) {
+      const role = i < 11 ? 'ROL 1' : 'ROL 2';
+      const id = `e2e-revision-${String(i).padStart(2, '0')}`;
+      const nombre = `ZZ E2E REVISION ${String(i).padStart(2, '0')}`;
+      ids.push(id);
+      sheet.addRow([role, nombre]);
+      const fields = {
+        id: { stringValue: id }, nombre: { stringValue: nombre }, empleo: { stringValue: role },
+        grupo: { stringValue: 'U.G.' }, tipoServicio: { stringValue: 'GUARDIA' },
+        activo: { booleanValue: true }, ordenRotacion: { integerValue: String(i + 1) },
+        fechaCreacion: { stringValue: '2026-01-01T00:00:00.000Z' },
+        fechaActualizacion: { stringValue: '2026-01-01T00:00:00.000Z' },
+      };
+      expect((await request.patch(`${EMULATOR_REST}/personas/${id}`, { headers, data: { fields } })).status()).toBe(200);
+    }
+    await login(page, 'e2eadmin', TOKENS['e2eadmin'].password);
+    await expect(page.getByText('Panel Principal').first()).toBeVisible({ timeout: 30000 });
+    await page.getByRole('button', { name: /Cuadrante Maestro/i }).click();
+    await page.getByRole('button', { name: 'Nuevo Cuadrante con Excel' }).click();
+    await page.locator('input[type=file]').setInputFiles({
+      name: 'plantilla-sintetica.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      buffer: Buffer.from(await workbook.xlsx.writeBuffer()),
+    });
+    const review = page.getByRole('region', { name: 'Revisión de identidades de la plantilla' });
+    await expect(review).toBeVisible({ timeout: 30000 });
+    const selects = review.locator('select');
+    await expect(selects).toHaveCount(22);
+    const simulate = page.getByRole('button', { name: 'Generar Simulación en Memoria' });
+    await expect(simulate).toBeDisabled();
+    for (const [index, id] of ids.entries()) await selects.nth(index).selectOption(id);
+    await expect(simulate).toBeEnabled();
+    const dates = page.locator('input[type=date]');
+    await dates.nth(0).fill('2027-03-01');
+    await dates.nth(1).fill('2027-03-02');
+    await simulate.click();
+    const confirm = page.getByRole('button', { name: 'Confirmar y Guardar Cuadrante' });
+    await expect(confirm).toBeEnabled({ timeout: 30000 });
+    const snapshot = async (collection: string) => {
+      const res = await request.get(`${EMULATOR_REST}/${collection}`, { headers });
+      expect(res.status()).toBe(200);
+      return ((await res.json()).documents || []).map((d) => ({ name: d.name, fields: d.fields })).sort((a, b) => a.name.localeCompare(b.name));
+    };
+    const before = await Promise.all(['personas', 'cuentas', 'cuadrantes'].map(snapshot));
+    await confirm.click();
+    await expect(page.getByText(/La publicación de cuadrantes está temporalmente suspendida/)).toBeVisible();
+    const after = await Promise.all(['personas', 'cuentas', 'cuadrantes'].map(snapshot));
+    expect(after).toEqual(before);
   });
 });
