@@ -6,10 +6,22 @@ import { LoginPage } from './pages/LoginPage';
 import { AltaPublicaView } from './components/auth/AltaPublicaView';
 import { AvisoProteccionDatosModal } from './components/auth/AvisoProteccionDatosModal';
 import { BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO } from './constants/featureFlags';
+import { MAINTENANCE_MODE } from './constants/maintenance';
+import { MaintenanceView } from './components/auth/MaintenanceView';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 
 const AppContent: React.FC = () => {
-  const { currentCuenta, loading, isAdmin, isUsuario, dataProtectionAccepted } = useAuth();
+  const {
+    currentCuenta,
+    loading,
+    isAdmin,
+    isUsuario,
+    isImpersonating,
+    dataProtectionAccepted,
+    logout,
+    exitReadOnlyImpersonation,
+  } = useAuth();
+  const [showAdminMaintenanceLogin, setShowAdminMaintenanceLogin] = useState(false);
   const [isAltaRoute, setIsAltaRoute] = useState<boolean>(() => {
     return window.location.hash.startsWith('#alta') || window.location.search.includes('alta=true');
   });
@@ -24,9 +36,13 @@ const AppContent: React.FC = () => {
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, []);
 
-  if (isAltaRoute) {
-    return <AltaPublicaView onComplete={() => setIsAltaRoute(false)} />;
-  }
+  // Si el mantenimiento se activa mientras un ADMIN estaba en "Ver como usuario",
+  // restaurar su sesión administrativa para que no quede atrapado fuera.
+  useEffect(() => {
+    if (MAINTENANCE_MODE && isImpersonating) {
+      void exitReadOnlyImpersonation();
+    }
+  }, [isImpersonating, exitReadOnlyImpersonation]);
 
   if (loading) {
     return (
@@ -39,6 +55,26 @@ const AppContent: React.FC = () => {
         </div>
       </div>
     );
+  }
+
+  // Mantenimiento Modalidad 2: los usuarios ordinarios quedan fuera aunque
+  // conserven una sesión abierta. La administración sí puede acceder.
+  if (MAINTENANCE_MODE && currentCuenta && !isAdmin) {
+    return (
+      <MaintenanceView
+        authenticated
+        onAdminAccess={() => {}}
+        onLogout={() => void logout()}
+      />
+    );
+  }
+
+  if (isAltaRoute && !MAINTENANCE_MODE) {
+    return <AltaPublicaView onComplete={() => setIsAltaRoute(false)} />;
+  }
+
+  if (MAINTENANCE_MODE && !currentCuenta && !showAdminMaintenanceLogin) {
+    return <MaintenanceView onAdminAccess={() => setShowAdminMaintenanceLogin(true)} />;
   }
 
   if (!currentCuenta) {

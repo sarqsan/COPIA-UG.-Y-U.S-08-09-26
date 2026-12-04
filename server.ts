@@ -192,6 +192,11 @@ import {
   type DataProtectionStatus,
 } from './src/constants/proteccionDatosAviso.js';
 import type { Grupo, Persona, TipoServicio } from './src/types/index.js';
+import {
+  buildMaintenanceStatus,
+  createMaintenanceMiddleware,
+} from './server/maintenanceMode.js';
+import { MAINTENANCE_STATUS_PATH } from './src/constants/maintenance.js';
 
 dotenv.config();
 
@@ -756,6 +761,22 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       });
 
   app.use('/api', globalApiLimiter);
+
+  // =========================================================================
+  // 2B. MODO MANTENIMIENTO (MODALIDAD 2: USUARIOS BLOQUEADOS, ADMIN LECTURA)
+  // =========================================================================
+  // Estado público para diagnóstico. El cliente actual usa el flag de build;
+  // este endpoint no actualiza ni fuerza la recarga de pestañas abiertas.
+  app.get(MAINTENANCE_STATUS_PATH, (_req: Request, res: Response) => {
+    return res.status(200).json(buildMaintenanceStatus());
+  });
+  app.use(
+    '/api',
+    createMaintenanceMiddleware({
+      requireAuth,
+      requireAdmin,
+    })
+  );
 
   // =========================================================================
   // 3. RETIRADA DEFINITIVA DE FUNCIONALIDADES Y CATEGORÍAS MÉDICAS (R-04+)

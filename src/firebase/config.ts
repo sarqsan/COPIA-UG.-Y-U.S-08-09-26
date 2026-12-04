@@ -9,6 +9,7 @@ import {
 } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfigJson from '../../firebase-applet-config.json';
+import { isClientMaintenanceModeEnabled } from '../constants/maintenance';
 
 export const WRITE_BLOCKED_ERROR_MESSAGE = 'WRITE BLOCKED — NON-PRODUCTION ENVIRONMENT';
 
@@ -516,10 +517,18 @@ if (
   }
 }
 
+// MODO MANTENIMIENTO (Modalidad 2): aunque estemos en Production, el navegador
+// instala la barrera de escritura. La administración puede consultar datos,
+// pero no modificarlos mientras dure el mantenimiento.
+const MAINTENANCE_WRITE_SHIELD = isClientMaintenanceModeEnabled();
+
 // Si NO estamos en PRODUCCIÓN VERCEL verificada, activamos el bloqueo estricto de escrituras.
 // Excepción explícita y única: el Emulador Oficial de pruebas E2E (USE_FIREBASE_EMULATORS_FOR_E2E),
 // donde las escrituras son sintéticas y nunca llegan a producción.
-if (FIREBASE_RUNTIME_ENV.blockWrites && !USE_FIREBASE_EMULATORS_FOR_E2E) {
+if (
+  (FIREBASE_RUNTIME_ENV.blockWrites || MAINTENANCE_WRITE_SHIELD) &&
+  !USE_FIREBASE_EMULATORS_FOR_E2E
+) {
   installFirestoreWriteShield(rawFirestoreDb);
 }
 

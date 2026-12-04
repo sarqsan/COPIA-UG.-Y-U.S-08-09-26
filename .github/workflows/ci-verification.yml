@@ -56,9 +56,10 @@ jobs:
       - name: Suite de pruebas unitarias e integración (npm test)
         run: npm test
 
-      - name: Suite oficial del Emulador Firestore (Rules + Distribuido + Respaldo >1 MiB)
+      - name: Suite oficial del Emulador Firestore (Mantenimiento + Rules + Distribuido + Respaldo >1 MiB)
         run: |
           set +e
+          # El comando ejecuta primero firestore.maintenance.emulator.test.mjs.
           npm run test:rules:emulator 2>&1 | tee /tmp/emulator-test.log
           EC=${PIPESTATUS[0]}
           if [ "$EC" -ne 0 ]; then
