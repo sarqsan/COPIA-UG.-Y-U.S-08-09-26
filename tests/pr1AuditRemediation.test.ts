@@ -1551,7 +1551,7 @@ async function runSuite() {
         'M-05: La lectura de auditLogs en reconstruirAusenciasUSDesdeCuadrantes debe requerir isAdmin === true'
       );
       assert.ok(
-        ausSrc.includes('if (options?.isAdmin === true && !isImpersonating())'),
+        ausSrc.includes('if (options?.isAdmin === true && !isImpersonating() && !MAINTENANCE_MODE)'),
         '3.F: Las escrituras setDoc de reconstrucción masiva deben estar estrictamente reservadas a isAdmin === true'
       );
       const portalSrc = fs.readFileSync(path.join(repoRoot, 'src/pages/UserPortalPage.tsx'), 'utf8');

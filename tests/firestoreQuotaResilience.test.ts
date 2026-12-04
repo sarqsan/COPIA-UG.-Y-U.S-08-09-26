@@ -607,7 +607,7 @@ async function main() {
     const svc = readRepoFile('src/services/ausenciasUSService.ts');
     assert.ok(svc.includes('let reconstructionInFlight'));
     assert.ok(svc.includes("if (options?.isAdmin === true) {"));
-    assert.ok(svc.includes('if (options?.isAdmin === true && !isImpersonating()) {'));
+    assert.ok(svc.includes('if (options?.isAdmin === true && !isImpersonating() && !MAINTENANCE_MODE) {'));
     assert.ok(svc.includes('const hasNewRecords ='));
     assert.ok(svc.includes('if (hasNewRecords) {'));
     assert.ok(svc.includes('if (!alreadyProcessed) {'));

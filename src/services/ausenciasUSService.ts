@@ -1,5 +1,5 @@
 import { maskPersonalLabel } from '../utils/personalDisplayPrivacy';
-import { getMaintenanceUSBulkResetBlock } from '../constants/maintenance';
+import { getMaintenanceUSBulkResetBlock, MAINTENANCE_MODE } from '../constants/maintenance';
 import { SolicitudAusenciaUS, AusenciaDiaUS, TipoAusenciaUS } from '../types/usTypes';
 import { Persona } from '../types';
 import { registrarAuditLog } from './auditService';
@@ -512,8 +512,9 @@ const reconstruirAusenciasUSDesdeCuadrantesInternal = async (options?: {
 
     // 3.F: Solo las sesiones ADMIN autorizadas (nunca usuarios ordinarios ni simulación de solo lectura)
     // pueden persistir reconstrucciones masivas directamente en /ausencias_us.
+    // En mantenimiento solo se recuperan para visualización; no se escriben datos reconstruidos.
     // Si la misma firma ya se procesó en esta sesión no se reescriben documentos.
-    if (options?.isAdmin === true && !isImpersonating()) {
+    if (options?.isAdmin === true && !isImpersonating() && !MAINTENANCE_MODE) {
       if (!alreadyProcessed) {
         for (const sol of resultadoFinal) {
           try {

@@ -911,6 +911,19 @@ test.describe('E2E sintético — mantenimiento modalidad 2', () => {
     const confirm = page.getByRole('button', { name: 'Confirmar y Activar Cuadrante' });
     await expect(confirm).toBeEnabled({ timeout: 30000 });
     const [personas, cuentas, cuadrantes] = await Promise.all(['personas', 'cuentas', 'cuadrantes'].map(snapshot));
+    // La compensación fue consumida por otra sesión tras la simulación: la
+    // publicación completa debe fallar sin crear cuadrante ni servicios.
+    expect((await request.patch(`${compensationUrl}?updateMask.fieldPaths=compensada`, {
+      headers, data: { fields: { compensada: { booleanValue: true } } },
+    })).status()).toBe(200);
+    await confirm.click();
+    await expect(page.getByText(/Una compensación ha cambiado o ya no está pendiente/)).toBeVisible({ timeout: 30000 });
+    expect(await snapshot('cuadrantes')).toEqual(cuadrantes);
+    expect(await snapshot('personas')).toEqual(personas);
+    expect(await snapshot('cuentas')).toEqual(cuentas);
+    expect((await request.patch(`${compensationUrl}?updateMask.fieldPaths=compensada`, {
+      headers, data: { fields: { compensada: { booleanValue: false } } },
+    })).status()).toBe(200);
     await confirm.click();
     await expect.poll(async () => (await snapshot('cuadrantes')).length, { timeout: 30000 }).toBe(cuadrantes.length + 1);
     expect(await snapshot('personas')).toEqual(personas);
