@@ -585,11 +585,13 @@ async function main() {
     assert.ok(src.includes('ausenciasUsReadInFlight'));
   });
 
-  await test('Q-22 incidencias limita histórico y comparte lecturas simultáneas', () => {
+  await test('Q-22 incidencias pagina el historial completo y comparte lecturas simultáneas', () => {
     const src = readRepoFile('src/services/ausenciasService.ts');
-    assert.ok(src.includes('INCIDENCIAS_MAX_RECIENTES = 500'));
+    assert.ok(src.includes('INCIDENCIAS_PAGE_SIZE = 500'));
     assert.ok(src.includes('inFlightIncidenciasRead'));
-    assert.ok(src.includes('limit(INCIDENCIAS_MAX_RECIENTES)'));
+    assert.ok(src.includes('limit(INCIDENCIAS_PAGE_SIZE)'));
+    assert.ok(src.includes('startAfter(cursor)'));
+    assert.ok(src.includes('readAllPages<'));
   });
 
   await test('Q-23 el estimador distingue consultas directas de avisos de listeners', () => {

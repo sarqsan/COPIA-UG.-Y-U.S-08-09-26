@@ -8,6 +8,9 @@ import {
   writeBatch,
   query,
   orderBy,
+  startAfter,
+  type QueryDocumentSnapshot,
+  type DocumentData,
 } from 'firebase/firestore';
 import { db, auth } from '../firebase/config';
 import {
@@ -33,6 +36,7 @@ import {
   validarPayloadAusenciaSobrevenida,
 } from '../utils/ausenciaSobrevenidaValidator';
 import { maskDisplayName } from '../utils/nameMask';
+import { readAllPages } from '../utils/readAllPages';
 
 const INCIDENCIAS_COLLECTION = 'incidencias_ausencia';
 const INCIDENCIAS_STORAGE_KEY = 'incidencias_ausencia_cache_v2';
@@ -41,7 +45,8 @@ const INCIDENCIAS_STORAGE_KEY = 'incidencias_ausencia_cache_v2';
 let memoryIncidenciasCache: IncidenciaAusencia[] = [];
 // Lecturas simultáneas de incidencias comparten una sola descarga.
 let inFlightIncidenciasRead: Promise<void> | null = null;
-const INCIDENCIAS_MAX_RECIENTES = 500;
+// Tamaño de página, no límite del historial completo.
+const INCIDENCIAS_PAGE_SIZE = 500;
 
 const loadIncidenciasLocalCache = () => {
   try {
@@ -430,24 +435,24 @@ export const getIncidenciasAusencia = async (cuadranteId?: string): Promise<Inci
   const descargar = async (): Promise<void> => {
     try {
       const colRef = collection(db, INCIDENCIAS_COLLECTION);
-      const q = query(
-        colRef,
-        orderBy('fechaComunicacion', 'desc'),
-        limit(INCIDENCIAS_MAX_RECIENTES)
-      );
-      const snapshot = await getDocs(q);
-      recordFirestoreRead('incidencias_ausencia', 'getDocs', snapshot.size);
+      // El histórico de 6c17fe0 no truncaba a 500 entradas. Consultar páginas
+      // completas conserva ese comportamiento sin una única respuesta enorme.
+      // Si alguna falla, no sustituir la caché por un historial incompleto.
+      const docs = await readAllPages<QueryDocumentSnapshot<DocumentData>>(async (cursor) => {
+        const q = cursor
+          ? query(colRef, orderBy('fechaComunicacion', 'desc'), startAfter(cursor), limit(INCIDENCIAS_PAGE_SIZE))
+          : query(colRef, orderBy('fechaComunicacion', 'desc'), limit(INCIDENCIAS_PAGE_SIZE));
+        const snapshot = await getDocs(q);
+        recordFirestoreRead('incidencias_ausencia', 'getDocs', snapshot.size);
+        return snapshot.docs;
+      }, INCIDENCIAS_PAGE_SIZE);
       const items: IncidenciaAusencia[] = [];
-      snapshot.forEach((docSnap) => {
+      docs.forEach((docSnap) => {
         const d = docSnap.data() as IncidenciaAusencia & { eliminadoLogico?: boolean };
-        if (!d.eliminadoLogico) {
-          items.push(d);
-        }
+        if (!d.eliminadoLogico) items.push(d);
       });
-      if (items.length > 0) {
-        memoryIncidenciasCache = items;
-        saveIncidenciasLocalCache();
-      }
+      memoryIncidenciasCache = items;
+      saveIncidenciasLocalCache();
     } catch (err: any) {
       console.warn('Lectura de incidencias de Firestore diferida:', err.message || err);
     }

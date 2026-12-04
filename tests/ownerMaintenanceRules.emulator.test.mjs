@@ -1,5 +1,6 @@
 // Solo contra el emulador Firestore; nunca usa el UID ni datos de producción.
 import fs from 'node:fs';
+import assert from 'node:assert/strict';
 import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
 import { buildOwnerMaintenanceRules } from '../scripts/ownerMaintenanceRules.mjs';
 
@@ -19,6 +20,9 @@ try {
     await db.doc('cuentas/sintetico-admin-otro').set({ uid: 'sintetico-admin-otro', rol: 'ADMIN', activo: true, tipoServicio: 'GUARDIA' });
     await db.doc('cuentas/sintetico-usuario').set({ uid: 'sintetico-usuario', rol: 'USUARIO', activo: true, tipoServicio: 'GUARDIA' });
     await db.doc('cuadrantes/sintetico-cuadrante').set({ id: 'sintetico-cuadrante', grupo: 'U.G.' });
+    for (let i = 0; i < 7; i++) {
+      await db.doc(`incidencias_ausencia/paginacion-${i}`).set({ id: `paginacion-${i}`, fechaComunicacion: '2026-01-01T00:00:00Z' });
+    }
   });
   const owner = env.authenticatedContext(ownerUid).firestore();
   const admin = env.authenticatedContext('sintetico-admin-otro', { rol: 'ADMIN', activo: true }).firestore();
@@ -35,6 +39,24 @@ try {
   await assertFails(user.doc('cuentas/sintetico-usuario').get());
   await assertFails(user.doc('cuadrantes/sintetico-cuadrante').get());
   await assertFails(anonymous.doc('cuadrantes/sintetico-cuadrante').get());
+
+  // Misma consulta y cursor que la lectura de incidencias; fechas idénticas
+  // comprueban que no se pierden documentos en los límites de página.
+  const ids = [];
+  let cursor;
+  while (true) {
+    let q = owner.collection('incidencias_ausencia').orderBy('fechaComunicacion', 'desc').limit(3);
+    if (cursor) q = q.startAfter(cursor);
+    const page = await assertSucceeds(q.get());
+    ids.push(...page.docs.map(doc => doc.id));
+    if (page.size < 3) break;
+    cursor = page.docs[page.docs.length - 1];
+  }
+  assert.deepEqual(ids.slice().sort(), Array.from({ length: 7 }, (_, i) => `paginacion-${i}`).sort());
+  await env.withSecurityRulesDisabled(async ctx => {
+    for (let i = 0; i < 7; i++) await ctx.firestore().doc(`incidencias_ausencia/paginacion-${i}`).delete();
+  });
+
   await env.withSecurityRulesDisabled(async ctx => {
     await ctx.firestore().doc('cuentas/sintetico-owner-cuenta').update({ activo: false });
   });
