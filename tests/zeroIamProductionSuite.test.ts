@@ -409,43 +409,21 @@ async function runSuite() {
   // -------------------------------------------------------------------------
   // Z-01: Arranque de producción estricta SIN FIREBASE_SERVICE_ACCOUNT_JSON
   // -------------------------------------------------------------------------
-  await test('Z-01: Arranque en producción estricta SIN FIREBASE_SERVICE_ACCOUNT_JSON ni GOOGLE_APPLICATION_CREDENTIALS activa Zero-IAM y /api/health=200', async () => {
-    await withEnv(
-      {
-        NODE_ENV: 'production',
-        VERCEL_ENV: 'production',
-        VERCEL_PROJECT_PRODUCTION_URL: 'us-app-prod.vercel.app',
-        AUTH_SESSION_SECRET: TEST_AUTH_SECRET,
-        CSV_HMAC_SECRET: TEST_CSV_SECRET,
-        CORS_ALLOWED_ORIGINS: 'https://us-app-prod.vercel.app',
-        FIREBASE_SERVICE_ACCOUNT_JSON: undefined,
-        GOOGLE_APPLICATION_CREDENTIALS: undefined,
-        FIREBASE_AUTH_MODE: undefined,
-      },
-      async () => {
-        const defaultStore = await createDefaultServerStore();
-        assert.equal(defaultStore.isZeroIamMode, true, 'Debe arrancar en modo Zero-IAM');
-        assert.equal(defaultStore.storeMode, 'zero-iam-firestore-rest');
-        assert.equal(defaultStore.isFirebaseAdminReady, false);
-
-        const { app } = await createServerApp({ enableFrontendMiddleware: false });
-        const srv = http.createServer(app);
-        await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
-        const port = (srv.address() as any).port;
-        try {
-          const res = await fetch(`http://127.0.0.1:${port}/api/health`);
-          assert.equal(res.status, 200);
-          const body = await res.json();
-          assert.equal(body.status, 'ok');
-          const serialized = JSON.stringify(body);
-          assert.ok(!serialized.includes('AUTH_SESSION_SECRET'));
-          assert.ok(!serialized.includes('FIREBASE_SERVICE_ACCOUNT_JSON'));
-        } finally {
-          srv.closeAllConnections?.();
-          await new Promise<void>((resolve) => srv.close(() => resolve()));
-        }
-      }
-    );
+  await test('Z-01: sin configuración Admin el servidor no arranca el almacén anterior ni uno ficticio', async () => {
+    await withEnv({
+      NODE_ENV: 'production', VERCEL_ENV: 'production',
+      VERCEL_PROJECT_PRODUCTION_URL: 'us-app-prod.vercel.app',
+      AUTH_SESSION_SECRET: TEST_AUTH_SECRET, CSV_HMAC_SECRET: TEST_CSV_SECRET,
+      CORS_ALLOWED_ORIGINS: 'https://us-app-prod.vercel.app',
+      FIREBASE_SERVICE_ACCOUNT_JSON: undefined, GOOGLE_APPLICATION_CREDENTIALS: undefined,
+      FIREBASE_AUTH_MODE: 'zero-iam',
+    }, async () => {
+      await assert.rejects(createDefaultServerStore(), (err: any) =>
+        err?.name === 'ProductionConfigError' &&
+        err?.missingVariables?.includes('FIREBASE_SERVICE_ACCOUNT_JSON|GOOGLE_APPLICATION_CREDENTIALS')
+      );
+      await assert.rejects(createServerApp({ enableFrontendMiddleware: false }), { name: 'ProductionConfigError' });
+    });
   });
 
   // Servidor Firestore REST v1 real para pruebas end-to-end Z-02..Z-08

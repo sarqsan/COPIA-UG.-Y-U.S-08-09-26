@@ -280,10 +280,9 @@ function buildDataProtectionStatus(
 }
 
 export async function createServerApp(options: CreateServerAppOptions = {}) {
-  // Zero-IAM: en producción real solo se exigen AUTH_SESSION_SECRET y CSV_HMAC_SECRET.
-  // FIREBASE_SERVICE_ACCOUNT_JSON y GOOGLE_APPLICATION_CREDENTIALS dejan de ser obligatorias.
+  // La configuración de producción debe permitir la conexión real del servidor.
   if (!options.store) {
-    assertProductionSecurityConfig({ requireFirebaseAdmin: false });
+    assertProductionSecurityConfig({ requireFirebaseAdmin: true });
   }
 
   const app = express();
@@ -520,7 +519,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
   );
   const isZeroIamMode = Boolean(store.isZeroIamMode);
   const firebaseClientAuth = isZeroIamMode || Boolean(
-    store.isFirebaseAdminReady && (options.firebaseClientAuth || (process.env.FIREBASE_AUTH_MODE || '').trim().toLowerCase() === 'admin-sdk')
+    store.isFirebaseAdminReady && (options.firebaseClientAuth === true || !options.store)
   );
   const allowedOrigins = (options.allowedOrigins ?? getAllowedCorsOrigins()).map((o) =>
     normalizeOriginUrl(o)

@@ -3514,54 +3514,17 @@ export async function createFirebaseAdminServerStore(
 }
 
 /**
- * Inicializa el store del servidor:
- * 1. Si existen credenciales de Firebase Admin SDK (`FIREBASE_SERVICE_ACCOUNT_JSON` o
- *    `GOOGLE_APPLICATION_CREDENTIALS`), utiliza Firebase Admin SDK.
- * 2. Si NO existen credenciales de cuenta de servicio:
- *    - En producción estricta (Vercel Production / Preview por defecto) o cuando
- *      `FIREBASE_AUTH_MODE=zero-iam`, arranca automáticamente en modo **Zero-IAM**
- *      (`createZeroIamServerStore`: verificación RS256 de Firebase ID Tokens + Firestore REST
- *      sujeto a `firestore.rules`, sin requerir claves privadas ni Blaze).
- *    - En desarrollo/pruebas locales sin variables de producción, utiliza el almacén en memoria.
+ * El servidor real utiliza Firebase Admin SDK. Nunca arranca el almacén REST
+ * anterior ni finge persistencia en memoria en producción.
  */
 export async function createDefaultServerStore(): Promise<ServerDataStore> {
-  const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+  const hasServiceAccount = Boolean(process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim());
   const hasAdc = Boolean(process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim());
   const authMode = (process.env.FIREBASE_AUTH_MODE || '').trim().toLowerCase();
-  const forceZeroIam = authMode === 'zero-iam';
-
-  // El modo de sustitución nunca recurre silenciosamente al almacén anterior
-  // ni a memoria: si falta configuración, se informa el fallo de arranque.
-  if (authMode === 'admin-sdk') return createFirebaseAdminServerStore();
-
-  if (forceZeroIam || (!serviceAccountJson && !hasAdc)) {
-    if (forceZeroIam || isStrictProductionEnv()) {
-      if (isStrictProductionEnv()) {
-        assertProductionSecurityConfig({ requireFirebaseAdmin: false });
-      }
-      const { createZeroIamServerStore } = await import('./zeroIamServerStore.js');
-      console.info(
-        '[ZeroIamStore] Iniciando backend en modo Zero-IAM (Firebase Auth RS256 + Firestore REST bajo firestore.rules, sin clave privada de cuenta de servicio).'
-      );
-      return createZeroIamServerStore();
-    }
-    console.warn(
-      '[ServerStore] Sin credenciales Admin en entorno local de desarrollo/pruebas. Operando con almacén en memoria.'
-    );
-    return createInMemoryServerStore();
+  if (isStrictProductionEnv()) assertProductionSecurityConfig({ requireFirebaseAdmin: true });
+  if (authMode === 'admin-sdk' || hasServiceAccount || hasAdc || isStrictProductionEnv()) {
+    return createFirebaseAdminServerStore();
   }
-
-  try {
-    return await createFirebaseAdminServerStore();
-  } catch (err: any) {
-    console.error('[FirebaseAdminStore] Error inicializando Firebase Admin SDK:', err?.message || 'Error de inicialización');
-    if (isStrictProductionEnv()) {
-      const { createZeroIamServerStore } = await import('./zeroIamServerStore.js');
-      console.warn(
-        '[ZeroIamStore] Fallback controlado a modo Zero-IAM (sin clave privada) tras error de inicialización Admin SDK.'
-      );
-      return createZeroIamServerStore();
-    }
-    return createInMemoryServerStore();
-  }
+  console.warn('[ServerStore] Almacén en memoria, exclusivo de desarrollo/pruebas locales.');
+  return createInMemoryServerStore();
 }
