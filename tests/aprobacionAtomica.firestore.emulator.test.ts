@@ -78,7 +78,34 @@ async function main() {
       assert.equal((await db.collection('notificaciones').get()).size, 0);
       assert.equal((await db.collection('auditLogs').get()).size, 0);
     }
-    console.log('[PASS] Emulador oficial: aprobación U.G./U.S., concurrencia e integridad/rollback de todas las escrituras.');
+    // Carrera contra alta de ausencia que no existía en la consulta inicial.
+    // Si la inserción termina antes del commit, aprobar con la instantánea
+    // anterior sería inseguro: la transacción debe abortar o volver a leer.
+    await clear();
+    const race = await seed('US', 'us-carrera-ausencia');
+    let ready!: () => void, release!: () => void;
+    const snapshotReady = new Promise<void>(r => { ready = r; });
+    const releaseTx = new Promise<void>(r => { release = r; });
+    let attempts = 0;
+    const pending = aprobarCambioTransaccional(db, race.solId, actor, { despuesDeLeer: async () => {
+      if (++attempts === 1) { ready(); await releaseTx; }
+    }});
+    await snapshotReady;
+    let inserted = false;
+    const writing = db.collection('ausencias_us').doc('atomico-race-ausencia').create({
+      personaId: `${race.prefix}-b`, estado: 'APROBADA', fechaInicio: '2099-01-10', fechaFin: '2099-01-10',
+    }).then(() => { inserted = true; });
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    const insertedBeforeRelease = inserted;
+    release();
+    const approval = await Promise.allSettled([pending]);
+    await writing;
+    if (insertedBeforeRelease) {
+      assert.equal(approval[0].status, 'rejected', 'No se debe confirmar tras el alta concurrente de una ausencia ignorada.');
+      assert.equal((await db.collection('solicitudes_cambio').doc(race.solId).get()).data()?.estado, 'PENDIENTE_ADMIN');
+      assert.equal((await db.collection('notificaciones').get()).size, 0);
+    }
+    console.log('[PASS] Emulador oficial: aprobación U.G./U.S., rollback y carrera de alta de ausencia.');
   } finally { await clear(); await deleteApp(app); }
 }
 main().catch(err => { console.error(err); process.exitCode = 1; });

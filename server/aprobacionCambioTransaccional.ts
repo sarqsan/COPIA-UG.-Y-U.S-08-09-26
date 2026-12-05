@@ -18,7 +18,8 @@ const hashId = (id: string) => crypto.createHash('sha256').update(id).digest('he
 /** Todas las lecturas se realizan en la misma transacción que todas las escrituras.
  * Las colecciones acotadas se rechazan si exceden el límite: nunca se valida con una lista parcial.
  */
-export async function aprobarCambioTransaccional(db: Firestore, solicitudId: string, actor: ActorAprobacion): Promise<AprobacionConfirmada> {
+export async function aprobarCambioTransaccional(db: Firestore, solicitudId: string, actor: ActorAprobacion,
+  opcionesPrueba?: { despuesDeLeer?: () => Promise<void> }): Promise<AprobacionConfirmada> {
   if (!esId(solicitudId) || !esId(actor.uid) || !actor.nombre?.trim()) fail('Identificador de solicitud o administrador no válido.');
   return db.runTransaction(async tx => {
     const solRef = db.collection('solicitudes_cambio').doc(solicitudId);
@@ -75,6 +76,9 @@ export async function aprobarCambioTransaccional(db: Firestore, solicitudId: str
       if (matches.length !== 1) fail('La devolución histórica no identifica un cuadrante inequívoco.');
       sol.servicioDevolucionCuadranteId = matches[0].cuadranteId;
     }
+    // Gancho de pruebas inyectado únicamente por el llamador interno: no lo
+    // expone la API. Permite reproducir escrituras concurrentes reales.
+    if (opcionesPrueba?.despuesDeLeer) await opcionesPrueba.despuesDeLeer();
     const now = new Date().toISOString();
     const idHash = hashId(solicitudId);
     const documentoId = `doc-cambio-${idHash}`;
