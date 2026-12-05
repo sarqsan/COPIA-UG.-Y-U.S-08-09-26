@@ -347,3 +347,14 @@ No es el emulador oficial ni implementa las reglas de seguridad, por lo que
 no sustituye la ejecución pendiente con Firebase. En su carrera de ausencia
 la inserción también terminó después de la aprobación: sigue pendiente validar
 el escritor posterior.
+
+La ejecución CI `47501832823` sobre `849b1ca` terminó el job dedicado con
+éxito: emulador oficial, aprobación U.G./U.S. (incluidos dos cuadrantes),
+transiciones con las nuevas reglas y suite principal de reglas. No acredita
+la carrera posterior de ausencias: la inserción quedó después del commit.
+El job principal falló en la suite histórica que espera aprobar, y el E2E de
+mantenimiento falló al intentar crear su semilla con el token de ADMIN, que
+ahora correctamente no puede crear solicitudes en nombre de otros. La semilla
+de ese test se ha trasladado al Admin SDK del emulador y se mantiene la lectura
+con token real; debe repetirse el CI para confirmar el arreglo. También se
+corrigió el arranque ESM del servidor y pasó la prueba específica de Vercel.
