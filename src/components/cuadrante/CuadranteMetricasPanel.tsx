@@ -1,3 +1,4 @@
+import { personalLabelOnScreen } from '../../utils/personalDisplayPrivacy';
 import React, { useState } from 'react';
 import {
   MetricasCuadrante,
@@ -13,7 +14,6 @@ import {
   ChevronUp,
 } from 'lucide-react';
 import {
-  formatUsuarioUG,
   getRolUG,
   NOMBRE_GRUPO_UG,
 } from '../../utils/ugNomenclatura';
@@ -282,7 +282,7 @@ export const CuadranteMetricasPanel: React.FC<CuadranteMetricasPanelProps> = ({
                         >
                           {getRolUG(p.empleo)}
                         </span>
-                        <span className="text-slate-900 dark:text-slate-100 font-medium">{formatUsuarioUG(p)}</span>
+                        <span className="text-slate-900 dark:text-slate-100 font-medium">{`${personalLabelOnScreen(p)} — ${getRolUG(p.empleo)}`}</span>
                         {p.ordenRotacion !== undefined && (
                           <span className="text-[10px] text-slate-400 font-mono">#{p.ordenRotacion}</span>
                         )}

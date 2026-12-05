@@ -1,15 +1,7 @@
 /**
- * MODO MANTENIMIENTO — capa de servidor (Modalidad 2).
- *
- * Cuando MAINTENANCE_MODE=true:
- * - /api/health, /api/maintenance/status y las rutas de autenticación básica
- *   siguen disponibles para permitir el acceso ADMIN.
- * - Las rutas autenticadas operativas exigen sesión y rol ADMIN.
- * - ADMIN puede usar rutas operativas, incluidas las de modificación, con las
- *   autorizaciones y validaciones normales de cada ruta.
- * - Los usuarios ordinarios no pueden acceder a rutas operativas.
- *
- * El modo se resuelve por petición. Nunca realiza escrituras sobre Firestore.
+ * Mantenimiento: únicamente el UID Firebase del propietario, con cuenta
+ * ADMIN activa, accede a rutas operativas. Sin configuración se falla cerrado.
+ * No modifica datos: Firestore requiere reglas coordinadas por separado.
  */
 
 import type { NextFunction, Request, Response } from 'express';
@@ -17,11 +9,7 @@ import {
   MAINTENANCE_ADMIN_HINT,
   MAINTENANCE_MESSAGE,
   MAINTENANCE_TITLE,
-  isMaintenanceAdminWritePath,
-  isMaintenanceAuthenticatedAllowedPath,
-  isMaintenanceAuthenticatedWritePath,
-  isMaintenancePublicApiPath,
-  isReadOnlyHttpMethod,
+  normalizeApiPath,
   parseMaintenanceFlag,
 } from '../src/constants/maintenance.js';
 import type { AuthenticatedRequest } from './authMiddleware.js';
@@ -52,56 +40,45 @@ export function buildMaintenanceStatus(enabled = isServerMaintenanceModeEnabled(
   };
 }
 
-/**
- * Middleware de mantenimiento para montar ANTES de las rutas /api protegidas.
- * Los middlewares requireAuth/requireAdmin se inyectan para reutilizar la
- * autenticación real (Zero-IAM o sesión) sin duplicar lógica.
- */
+/** UID Firebase confirmado por el propietario; nunca se interpreta un UID de
+ * cuenta interna ni un token de sesión no verificado como identidad Firebase. */
+export function configuredMaintenanceOwnerUid(): string | null {
+  const uid = process.env.MAINTENANCE_OWNER_FIREBASE_UID;
+  return typeof uid === 'string' && /^[A-Za-z0-9_:-]{1,128}$/.test(uid) ? uid : null;
+}
+
+/** Mantenimiento falla cerrado si no hay UID o autenticación Firebase verificable. */
 export function createMaintenanceMiddleware(params: {
   requireAuth: (req: AuthenticatedRequest, res: Response, next: NextFunction) => unknown;
   requireAdmin: (req: AuthenticatedRequest, res: Response, next: NextFunction) => unknown;
+  isZeroIamMode: boolean;
   isEnabled?: () => boolean;
 }) {
   const isEnabled = params.isEnabled ?? isServerMaintenanceModeEnabled;
-
   return function maintenanceMiddleware(req: Request, res: Response, next: NextFunction) {
     if (!isEnabled()) return next();
-
-    // originalUrl conserva el prefijo /api aunque el middleware se monte en /api.
-    const path = req.originalUrl || req.path || '';
-    if (isMaintenancePublicApiPath(path)) {
-      return next();
+    const path = normalizeApiPath(req.originalUrl || req.path || '');
+    if ((req.method === 'GET' || req.method === 'HEAD') &&
+        ['/api/health', '/api/maintenance/status', '/api/proteccion-datos/aviso'].includes(path)) return next();
+    // Una sesión antigua puede cerrar sesión, pero no consultar ni modificar datos.
+    if (req.method === 'POST' && path === '/api/auth/logout') return next();
+    const owner = configuredMaintenanceOwnerUid();
+    if (!owner || !params.isZeroIamMode) {
+      return res.status(503).json({ success: false, code: 'MAINTENANCE_OWNER_NOT_CONFIGURED', error: 'Acceso de mantenimiento no disponible: configuración pendiente.' });
     }
-
-    if (isMaintenanceAuthenticatedWritePath(path)) {
-      // No dejar fuera a un ADMIN con cambio inicial pendiente, pero impedir
-      // mutaciones de cuentas ordinarias con una sesión antigua.
-      return params.requireAuth(req as AuthenticatedRequest, res, () =>
-        params.requireAdmin(req as AuthenticatedRequest, res, next)
-      );
+    // Login verifica la firma del ID token y el UID antes de resolver la cuenta;
+    // el refresh opaco no acredita identidad antes del intercambio. El SDK de
+    // Firebase del navegador renueva directamente su propio ID token.
+    if (req.method === 'POST' && path === '/api/auth/login') return next();
+    if (path === '/api/auth/refresh') {
+      return res.status(503).json({ success: false, code: 'MAINTENANCE_REFRESH_DISABLED', error: 'Renueva tu sesión mediante Firebase.' });
     }
-
-    if (isMaintenanceAdminWritePath(path)) {
-      // Token Firebase para lectura ADMIN bajo reglas seguras. Un usuario
-      // ordinario no puede obtenerlo durante el mantenimiento.
-      return params.requireAuth(req as AuthenticatedRequest, res, () =>
-        params.requireAdmin(req as AuthenticatedRequest, res, next)
-      );
-    }
-
-    if (isMaintenanceAuthenticatedAllowedPath(path)) {
-      if (isReadOnlyHttpMethod(req.method) && path.split('?')[0].replace(/\/+$/, '') === '/api/auth/me') {
-        return params.requireAuth(req as AuthenticatedRequest, res, next);
+    return params.requireAuth(req as AuthenticatedRequest, res, () => {
+      const user = (req as AuthenticatedRequest).authUser;
+      if (!user || user.firebaseUid !== owner) {
+        return res.status(403).json({ success: false, code: MAINTENANCE_MODE_CODE, error: 'Acceso reservado durante el mantenimiento.' });
       }
-      // Las rutas mantienen sus validaciones propias; no ampliar el acceso a
-      // usuarios ordinarios sólo porque se encuentren autenticados.
-      return params.requireAuth(req as AuthenticatedRequest, res, () =>
-        params.requireAdmin(req as AuthenticatedRequest, res, next)
-      );
-    }
-
-    return params.requireAuth(req as AuthenticatedRequest, res, () =>
-      params.requireAdmin(req as AuthenticatedRequest, res, next)
-    );
+      return params.requireAdmin(req as AuthenticatedRequest, res, next);
+    });
   };
 }

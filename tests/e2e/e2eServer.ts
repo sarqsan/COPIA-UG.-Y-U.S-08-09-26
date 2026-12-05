@@ -1,20 +1,13 @@
-/**
- * Servidor de pruebas para el E2E: Express real con el almacén Zero-IAM real,
- * apuntando al Emulador Oficial de Firestore y verificando tokens RS256 de prueba
- * con una clave pública desechable (publicKeysOverride). Sirve el frontend construido
- * en dist/ con la misma configuración que producción (sin datos reales).
- *
- * Diferencias intencionadas respecto a producción (todas aisladas aquí):
- *  - FIRESTORE: emulador local 127.0.0.1:8080, base (default). Nunca Google.
- *  - Verificación de ID Tokens: clave pública efímera en lugar de los certificados
- *    públicos de Google (mismo algoritmo RS256, mismos chequeos de iss/aud/exp).
- *  - Sin credenciales de servicio: el modo Zero-IAM no las usa.
+/** Servidor E2E aislado: Firebase Admin y datos exclusivos del emulador local.
+ * Los tokens sintéticos se firman con una clave desechable y se verifican solo
+ * en este servidor de pruebas; producción siempre usa Firebase Admin Auth.
  */
 import fs from 'fs';
 import path from 'path';
 import express from 'express';
 import { createServerApp } from '../../server';
-import { createZeroIamServerStore } from '../../server/zeroIamServerStore';
+import { verifyFirebaseIdTokenZeroIam } from '../../server/firebaseIdTokenVerifier';
+import { createFirebaseAdminServerStore } from '../../server/firebaseAdminStore';
 import { E2E_PROJECT_ID, E2E_FIRESTORE_DATABASE, E2E_KEY_ID } from './accounts.mjs';
 
 const PORT = Number(process.env.PORT || 3100);
@@ -32,12 +25,13 @@ if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(emulatorHost)) {
   process.exit(2);
 }
 
-const idTokenVerifyOptions = { publicKeysOverride };
-const store = createZeroIamServerStore({
-  projectId: E2E_PROJECT_ID,
-  databaseId: E2E_FIRESTORE_DATABASE,
-  emulatorHost,
-  idTokenVerifyOptions,
+const store = await createFirebaseAdminServerStore({
+  appName: 'e2e-admin-sdk', projectId: E2E_PROJECT_ID,
+  databaseId: E2E_FIRESTORE_DATABASE, useEmulator: true,
+});
+// Las claves de prueba nunca se inyectan al servidor productivo.
+store.verifyNativeFirebaseIdToken = (token) => verifyFirebaseIdTokenZeroIam(token, {
+  projectId: E2E_PROJECT_ID, publicKeysOverride,
 });
 
 const distDir = path.resolve(process.cwd(), 'dist');
@@ -48,11 +42,11 @@ if (!fs.existsSync(path.join(distDir, 'index.html'))) {
 
 createServerApp({
   store,
-  zeroIamVerifyOptions: idTokenVerifyOptions,
+  firebaseClientAuth: true,
   disableRateLimit: true,
   enableFrontendMiddleware: false,
   // El origen del propio servidor de pruebas (peticiones <script/link crossorigin>):
-  allowedOrigins: ['http://127.0.0.1:3100'],
+  allowedOrigins: [`http://127.0.0.1:${PORT}`],
 })
   .then((created) => {
     const app = created.app;

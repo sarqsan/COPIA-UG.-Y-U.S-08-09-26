@@ -658,8 +658,8 @@ async function runSuite() {
 
       const contextSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/firebase/context.tsx'), 'utf8');
       assert.ok(
-        contextSrc.includes('desregistrarDispositivoFCM'),
-        'context.tsx debe desregistrar dispositivo FCM al cerrar sesión'
+        contextSrc.includes('retirarServiceWorkerPush'),
+        'context.tsx debe retirar el worker push heredado'
       );
     });
 

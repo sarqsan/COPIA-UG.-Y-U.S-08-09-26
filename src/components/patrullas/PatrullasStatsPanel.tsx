@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { maskPersonalLabel } from '../../utils/personalDisplayPrivacy';
 import { Persona } from '../../types';
 import { Patrulla, EstadoPatrulla } from '../../types/patrullaTypes';
 import { calcularEstadisticasPatrullas, eliminarPatrulla } from '../../services/patrullaService';
@@ -108,7 +109,7 @@ export const PatrullasStatsPanel: React.FC<PatrullasStatsPanelProps> = ({
   const personasFiltradas = stats.porPersona.filter((p) => {
     if (!busqueda.trim()) return true;
     const q = busqueda.toLowerCase();
-    return p.personaNombre.toLowerCase().includes(q) || p.empleo.toLowerCase().includes(q);
+    return maskPersonalLabel(p.personaNombre).toLowerCase().includes(q) || p.empleo.toLowerCase().includes(q);
   });
 
   return (
@@ -368,7 +369,7 @@ export const PatrullasStatsPanel: React.FC<PatrullasStatsPanelProps> = ({
                       className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition"
                     >
                       <td className="px-4 py-3 font-bold text-slate-900 dark:text-slate-100">
-                        {item.personaNombre}
+                        {maskPersonalLabel(item.personaNombre)}
                       </td>
                       <td className="px-3 py-3">
                         <span
@@ -458,7 +459,7 @@ export const PatrullasStatsPanel: React.FC<PatrullasStatsPanelProps> = ({
                     if (busqueda.trim()) {
                       const b = busqueda.toLowerCase();
                       const matchNum = p.numeroSecuencial.toString().includes(b);
-                      const matchPersona = p.personaNombre.toLowerCase().includes(b);
+                      const matchPersona = maskPersonalLabel(p.personaNombre).toLowerCase().includes(b);
                       const matchFecha = p.fecha.includes(b);
                       if (!matchNum && !matchPersona && !matchFecha) return false;
                     }
@@ -484,7 +485,7 @@ export const PatrullasStatsPanel: React.FC<PatrullasStatsPanelProps> = ({
                         </div>
                       </td>
                       <td className="px-3 py-3 font-bold text-slate-900 dark:text-slate-100">
-                        {patrulla.personaNombre}
+                        {maskPersonalLabel(patrulla.personaNombre)}
                       </td>
                       <td className="px-3 py-3">
                         <span
@@ -515,10 +516,10 @@ export const PatrullasStatsPanel: React.FC<PatrullasStatsPanelProps> = ({
                       <td className="px-3 py-3 text-slate-500 dark:text-slate-400 text-[11px] max-w-[200px] truncate">
                         {patrulla.personaOriginalId ? (
                           <span className="text-amber-700 dark:text-amber-400">
-                            Sustituye a {patrulla.personaOriginalNombre}
+                            Sustituye a {maskPersonalLabel(patrulla.personaOriginalNombre)}
                           </span>
                         ) : patrulla.observaciones ? (
-                          <span>{patrulla.observaciones}</span>
+                          <span>Observaciones ocultas por privacidad</span>
                         ) : (
                           <span className="text-slate-300 dark:text-slate-600 italic">-</span>
                         )}
@@ -571,7 +572,7 @@ export const PatrullasStatsPanel: React.FC<PatrullasStatsPanelProps> = ({
                   ¿Seguro que quieres eliminar esta patrulla? Esta acción eliminará definitivamente el registro.
                 </h3>
                 <p className="mt-1 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                  Se eliminará el documento de la <strong>Patrulla #{patrullaAEliminar.numeroSecuencial}</strong> (Fecha: {patrullaAEliminar.fecha}, Persona: {patrullaAEliminar.personaNombre}, Estado: {patrullaAEliminar.estado}) directamente en Firestore.
+                  Se eliminará el documento de la <strong>Patrulla #{patrullaAEliminar.numeroSecuencial}</strong> (Fecha: {patrullaAEliminar.fecha}, Persona: {maskPersonalLabel(patrullaAEliminar.personaNombre)}, Estado: {patrullaAEliminar.estado}) directamente en Firestore.
                 </p>
                 <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-400 font-semibold">
                   El contador secuencial no se alterará para preservar la numeración hacia delante sin reutilizar números.

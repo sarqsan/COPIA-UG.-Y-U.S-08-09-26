@@ -8,6 +8,7 @@
  */
 
 import type { Cuenta, DocumentoCambioFirmado, Grupo, Persona } from '../types';
+import { requiresInitialCredentialChange } from '../utils/initialCredentialPolicy';
 import {
   CANONICAL_TECHNICAL_AUTH_DOMAIN,
   buildLoginTechnicalIdentifierCandidates,
@@ -438,9 +439,10 @@ async function exchangeFirebaseIdTokenForSession(params: {
   return {
     success: true,
     authMode: data.authMode || 'firebase-id-token',
-    passwordChangeRequired: Boolean(
-      data.passwordChangeRequired || data.cuenta?.requiereCambioCredenciales
-    ),
+    passwordChangeRequired: requiresInitialCredentialChange({
+      rol: data.cuenta?.rol,
+      requiereCambioCredenciales: Boolean(data.passwordChangeRequired || data.cuenta?.requiereCambioCredenciales),
+    }),
     sessionToken: effectiveToken,
     firebaseIdToken: data.firebaseIdToken ?? params.firebaseIdToken,
     firebaseRefreshToken: null,
@@ -1168,6 +1170,7 @@ export interface ServerBackupRestoreResult {
   httpStatus?: number;
   code?: string;
   datosModificados?: boolean;
+  datosPreviamenteParciales?: boolean;
   networkError?: boolean;
   tipoServicio?: 'GUARDIA' | 'US';
   backupEmergenciaId?: string;
@@ -1201,12 +1204,12 @@ function getSafeRestoreFallbackMessage(httpStatus: number, code?: string): strin
     if (code === 'EMERGENCY_BACKUP_FAILED') {
       return 'Restauración detenida antes de modificar datos: no se pudo almacenar o verificar el respaldo previo de emergencia.';
     }
-    return 'El servicio administrativo de restauración no está disponible temporalmente. No se ha modificado ningún dato.';
+    return 'El servicio administrativo de restauración no está disponible. Comprueba el estado y los respaldos antes de reintentar.';
   }
   if (httpStatus >= 500) {
     return 'El servidor no pudo completar la restauración solicitada. La operación se ha detenido sin aplicar cambios desde el navegador.';
   }
-  return 'El servidor rechazó la solicitud de restauración. No se ha modificado ningún dato.';
+  return 'El servidor rechazó la solicitud de restauración. Comprueba el estado y los respaldos antes de reintentar.';
 }
 
 function sanitizeServerRestoreError(
@@ -1248,9 +1251,13 @@ export async function restoreBackupViaAdminServer(
         success: false,
         httpStatus: res.status,
         code: code || `HTTP_${res.status}`,
-        datosModificados: data?.datosModificados === false ? false : undefined,
+        datosModificados: data?.datosPreviamenteParciales === true ? undefined : data?.datosModificados === false ? false : undefined,
+        datosPreviamenteParciales: data?.datosPreviamenteParciales === true,
+        backupEmergenciaId: typeof data?.backupEmergenciaId === 'string' && /^[a-zA-Z0-9_-]{1,200}$/.test(data.backupEmergenciaId) ? data.backupEmergenciaId : undefined,
         networkError: false,
-        error: sanitizeServerRestoreError(data?.error, res.status, code),
+        error: data?.datosPreviamenteParciales === true && !data?.error
+          ? 'La recuperación no se ha completado y los datos ya estaban parcialmente restaurados. Conserva el respaldo íntegro y revisa el estado.'
+          : sanitizeServerRestoreError(data?.error, res.status, code),
       };
     }
 
@@ -1266,11 +1273,11 @@ export async function restoreBackupViaAdminServer(
       success: false,
       httpStatus: 0,
       code: isAbort ? 'NETWORK_TIMEOUT' : 'NETWORK_ERROR',
-      datosModificados: false,
+      datosModificados: undefined,
       networkError: true,
       error: isAbort
-        ? 'La conexión con el servidor administrativo agotó el tiempo de espera. Restauración abortada sin modificar ningún dato.'
-        : 'No se pudo conectar con el servidor administrativo para validar y ejecutar la restauración. Operación abortada sin modificar ningún dato.',
+        ? 'La conexión con el servidor agotó el tiempo de espera. El resultado es incierto: comprueba el estado y los respaldos antes de reintentar.'
+        : 'Se perdió la conexión con el servidor. El resultado es incierto: comprueba el estado y los respaldos antes de reintentar.',
     };
   }
 }
@@ -1540,201 +1547,6 @@ export async function fetchOperationalAusenciasUSViaServer(): Promise<{
   } catch {
     return { success: false, error: 'Error de conexión al consultar ausencias U.S.' };
   }
-}
-
-/**
- * Obtiene la clave pública VAPID para registrar notificaciones Web Push RFC 8291/8292 (0 €).
- */
-export async function fetchVapidPublicKeyViaServer(): Promise<{
-  configured: boolean;
-  publicKey: string | null;
-}> {
-  if (!getAuthSessionToken()) {
-    return { configured: false, publicKey: null };
-  }
-  try {
-    const res = await fetch('/api/push/vapid-public-key', {
-      method: 'GET',
-      headers: buildAuthenticatedHeaders(),
-    });
-    if (!res.ok) return { configured: false, publicKey: null };
-    const data = await res.json();
-    return {
-      configured: Boolean(data?.configured && data?.publicKey),
-      publicKey: typeof data?.publicKey === 'string' ? data.publicKey : null,
-    };
-  } catch {
-    return { configured: false, publicKey: null };
-  }
-}
-
-/**
- * Registra una suscripción PushSubscription del navegador en el buzón cifrado del servidor.
- */
-export async function registerWebPushSubscriptionViaServer(
-  subscription: PushSubscriptionJSON
-): Promise<{ success: boolean; subscriptionId?: string; error?: string }> {
-  if (!getAuthSessionToken()) {
-    return { success: false, error: 'Sesión no autenticada.' };
-  }
-  try {
-    const res = await fetch('/api/push/subscribe', {
-      method: 'POST',
-      headers: buildAuthenticatedHeaders(),
-      body: JSON.stringify({ subscription }),
-    });
-    const data = await res.json();
-    if (!res.ok || !data?.success) {
-      return { success: false, error: data?.error || 'No se pudo registrar la suscripción Web Push.' };
-    }
-    return { success: true, subscriptionId: data.subscriptionId };
-  } catch {
-    return { success: false, error: 'Error de conexión al registrar suscripción Web Push.' };
-  }
-}
-
-/**
- * Revoca una suscripción Web Push VAPID del buzón cifrado del usuario actual al cerrar sesión.
- */
-export async function unregisterWebPushSubscriptionViaServer(
-  subscriptionId: string
-): Promise<{ success: boolean; removed?: boolean; error?: string }> {
-  if (!getAuthSessionToken() || !subscriptionId.trim()) {
-    return { success: false, error: 'Sesión no autenticada o subscriptionId vacío.' };
-  }
-  try {
-    const res = await fetch('/api/push/unsubscribe', {
-      method: 'POST',
-      headers: buildAuthenticatedHeaders(),
-      body: JSON.stringify({ subscriptionId: subscriptionId.trim() }),
-    });
-    const data = await res.json();
-    if (!res.ok || !data?.success) {
-      return {
-        success: false,
-        error: data?.error || 'No se pudo revocar la suscripción Web Push.',
-      };
-    }
-    return { success: true, removed: Boolean(data.removed) };
-  } catch {
-    return { success: false, error: 'Error de conexión al revocar suscripción Web Push.' };
-  }
-}
-
-export interface SincronizarIndicesResult {
-  success: boolean;
-  directorioCount?: number;
-  directorioActualizadosCount?: number;
-  /** Proyecciones que siguen sin identidad utilizable tras sincronizar. */
-  directorioDegradadoCount?: number;
-  ausenciasCuposCount?: number;
-  error?: string;
-  /** Código HTTP y código estable para diagnóstico de mantenimiento ADMIN. */
-  httpStatus?: number;
-  code?: string;
-}
-
-// Una sincronización completa lee varias colecciones. Se comparte entre todas
-// las vistas y se agrupan las mutaciones consecutivas para evitar ráfagas.
-const INDICES_AUTO_MIN_INTERVAL_MS = 60_000;
-const INDICES_MUTATION_DEBOUNCE_MS = 4_000;
-let indicesSyncInFlight: Promise<SincronizarIndicesResult> | null = null;
-let indicesSyncLastSuccessAt = 0;
-let indicesSyncLastResult: SincronizarIndicesResult | null = null;
-let indicesSyncScheduled: Promise<SincronizarIndicesResult> | null = null;
-let indicesSyncScheduledTimer: ReturnType<typeof setTimeout> | null = null;
-
-async function ejecutarSincronizacionIndices(): Promise<SincronizarIndicesResult> {
-  if (!getAuthSessionToken()) {
-    return { success: false, error: 'Sesión no autenticada.' };
-  }
-  try {
-    const res = await fetch('/api/admin/indices/sincronizar', {
-      method: 'POST',
-      headers: buildAuthenticatedHeaders(),
-    });
-    const data = await res.json();
-    if (!res.ok || !data?.success) {
-      return {
-        success: false,
-        httpStatus: res.status,
-        code: typeof data?.code === 'string' ? data.code : undefined,
-        error: data?.error || 'No se pudieron sincronizar los índices.',
-      };
-    }
-    const result: SincronizarIndicesResult = {
-      success: true,
-      directorioCount: data.directorioCount,
-      directorioActualizadosCount: data.directorioActualizadosCount,
-      directorioDegradadoCount: data.directorioDegradadoCount,
-      ausenciasCuposCount: data.ausenciasCuposCount,
-    };
-    indicesSyncLastSuccessAt = Date.now();
-    indicesSyncLastResult = result;
-    return result;
-  } catch {
-    return {
-      success: false,
-      httpStatus: 0,
-      code: 'NETWORK_ERROR',
-      error: 'Error de conexión al sincronizar índices.',
-    };
-  }
-}
-
-/**
- * ADMIN Zero-IAM: sincroniza proyecciones operativas con deduplicación.
- *
- * - Llamadas concurrentes comparten exactamente la misma petición.
- * - Las llamadas automáticas (montaje/mantenimiento) se omiten si hubo una
- *   sincronización correcta reciente.
- * - Las llamadas posteriores a mutaciones fuerzan una ejecución, pero se
- *   agrupan durante unos segundos si hay varias seguidas.
- */
-export async function sincronizarIndicesZeroIamAdmin(options?: {
-  force?: boolean;
-}): Promise<SincronizarIndicesResult> {
-  const force = options?.force === true;
-  const now = Date.now();
-
-  if (indicesSyncInFlight) return indicesSyncInFlight;
-
-  if (!force && indicesSyncLastResult?.success) {
-    if (now - indicesSyncLastSuccessAt < INDICES_AUTO_MIN_INTERVAL_MS) {
-      return indicesSyncLastResult;
-    }
-  }
-
-  if (force && indicesSyncLastResult?.success) {
-    const elapsed = now - indicesSyncLastSuccessAt;
-    if (elapsed < INDICES_MUTATION_DEBOUNCE_MS) {
-      if (!indicesSyncScheduled) {
-        indicesSyncScheduled = new Promise<SincronizarIndicesResult>((resolve) => {
-          indicesSyncScheduledTimer = setTimeout(() => {
-            indicesSyncScheduled = null;
-            indicesSyncScheduledTimer = null;
-            ejecutarSincronizacionIndices().then(resolve);
-          }, INDICES_MUTATION_DEBOUNCE_MS - elapsed);
-        });
-      }
-      return indicesSyncScheduled;
-    }
-  }
-
-  indicesSyncInFlight = ejecutarSincronizacionIndices().finally(() => {
-    indicesSyncInFlight = null;
-  });
-  return indicesSyncInFlight;
-}
-
-/** Solo para pruebas: reinicia el estado de deduplicación del cliente. */
-export function resetSincronizacionIndicesClientStateForTests(): void {
-  if (indicesSyncScheduledTimer) clearTimeout(indicesSyncScheduledTimer);
-  indicesSyncInFlight = null;
-  indicesSyncLastSuccessAt = 0;
-  indicesSyncLastResult = null;
-  indicesSyncScheduled = null;
-  indicesSyncScheduledTimer = null;
 }
 
 /**
@@ -2154,6 +1966,7 @@ export async function restablecerPasswordCuentaAdmin(params: {
   cuentaUid: string;
   mode?: 'GENERATE' | 'MANUAL';
   temporaryPassword?: string;
+  passwordPermanente?: boolean;
   confirm: true;
   /**
    * Ruta alternativa SIN configuración del servidor: token OAuth2 del PROPIETARIO.
@@ -2180,7 +1993,7 @@ export async function restablecerPasswordCuentaAdmin(params: {
       error: res.ok && data?.success ? undefined : data?.error || 'No se pudo restablecer la contraseña.',
     };
   } catch {
-    return { success: false, error: 'Error de conexión al restablecer la contraseña.' };
+    return { success: false, error: 'No se pudo confirmar el resultado por un error de conexión. Comprueba el acceso antes de reintentar.' };
   }
 }
 
@@ -2208,6 +2021,7 @@ export async function activacionInicialCuentaAdmin(params: {
   confirm: true;
   mode?: 'GENERATE' | 'MANUAL';
   temporaryPassword?: string;
+  passwordPermanente?: boolean;
   /** Token OAuth2 de corta duración aportado por el propietario; sólo en memoria. */
   ownerOauthToken?: string;
 }): Promise<ActivacionInicialCuentaResult> {
@@ -2228,7 +2042,7 @@ export async function activacionInicialCuentaAdmin(params: {
       error: res.ok && data?.success ? undefined : data?.error || 'No se pudo completar la activación inicial.',
     };
   } catch {
-    return { success: false, error: 'Error de conexión al activar la cuenta.' };
+    return { success: false, error: 'No se pudo confirmar la activación por un error de conexión. Comprueba el acceso antes de reintentar.' };
   }
 }
 
@@ -2587,4 +2401,62 @@ export async function reactivarAccesoCuentaAdmin(params: {
   } catch {
     return { success: false, error: 'Error de conexión al reactivar el acceso.' };
   }
+}
+
+export interface AcuerdoCambioParaConfirmar {
+  terminos: Record<string, string | number | null>;
+  huellaAcuerdo: string;
+  parte: 'SOLICITANTE' | 'DESTINATARIO';
+  confirmado: boolean;
+}
+
+/** Carga desde el servidor la versión exacta que se va a mostrar al usuario. */
+export async function consultarAcuerdoCambioViaServer(id: string): Promise<AcuerdoCambioParaConfirmar> {
+  if (!getAuthSessionToken()) throw new Error('Debes volver a iniciar sesión.');
+  const res = await fetch(`/api/cambios/${encodeURIComponent(id)}/acuerdo`, { headers: buildAuthenticatedHeaders(), cache: 'no-store' });
+  const data = await res.json();
+  if (!res.ok || !data?.success || !data.terminos || typeof data.terminos !== 'object' ||
+      data.terminos.solicitudId !== id || !/^[a-f0-9]{64}$/.test(data.huellaAcuerdo) ||
+      !['SOLICITANTE', 'DESTINATARIO'].includes(data.parte) || typeof data.confirmado !== 'boolean') {
+    throw new Error(data?.error || 'No se han podido consultar los términos.');
+  }
+  return data;
+}
+
+export async function confirmarAcuerdoCambioViaServer(id: string, huellaMostrada: string): Promise<void> {
+  if (!getAuthSessionToken()) throw new Error('Debes volver a iniciar sesión.');
+  try {
+    const res = await fetch(`/api/cambios/${encodeURIComponent(id)}/acuerdo/confirmar`, {
+      method: 'POST', headers: buildAuthenticatedHeaders(), body: JSON.stringify({ huellaMostrada, confirmacionExplicita: true }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data?.success || data.huellaAcuerdo !== huellaMostrada) {
+      throw new Error(data?.error || 'No se pudo confirmar el acuerdo.');
+    }
+  } catch (error: any) {
+    throw new Error(`${error?.message || 'No se pudo confirmar el acuerdo.'} Comprueba su estado antes de reintentar.`);
+  }
+}
+
+/** Autorización confirmada solo por el servidor: nunca aplica datos enviados por el navegador. */
+export async function aprobarCambioViaServer(id: string): Promise<{ solicitud: import('../types').SolicitudCambio; documentoId: string; cuadrantesAfectados: string[] }> {
+  if (!getAuthSessionToken()) throw new Error('Debes volver a iniciar sesión.');
+  let res: Response;
+  try {
+    res = await fetch(`/api/admin/cambios/${encodeURIComponent(id)}/aprobar`, {
+      method: 'POST', headers: buildAuthenticatedHeaders(), body: '{}', cache: 'no-store',
+    });
+  } catch {
+    throw new Error('No se pudo confirmar la aprobación. Comprueba el estado antes de reintentar.');
+  }
+  let data: any;
+  try { data = await res.json(); } catch { throw new Error('Respuesta de aprobación no verificable. Comprueba el estado antes de reintentar.'); }
+  if (!res.ok || data?.success !== true) throw new Error(data?.error || 'No se pudo confirmar la aprobación. Comprueba el estado antes de reintentar.');
+  if (data.solicitud?.id !== id || data.solicitud?.estado !== 'APROBADA_ADMIN' ||
+      typeof data.documentoId !== 'string' || !data.documentoId || data.solicitud.documentoFirmadoId !== data.documentoId ||
+      !Array.isArray(data.cuadrantesAfectados) || data.cuadrantesAfectados.length === 0 ||
+      data.cuadrantesAfectados.some((x: unknown) => typeof x !== 'string' || !x || x.includes('/'))) {
+    throw new Error('Respuesta de aprobación no verificable. Comprueba el estado antes de reintentar.');
+  }
+  return { solicitud: data.solicitud, documentoId: data.documentoId, cuadrantesAfectados: data.cuadrantesAfectados };
 }

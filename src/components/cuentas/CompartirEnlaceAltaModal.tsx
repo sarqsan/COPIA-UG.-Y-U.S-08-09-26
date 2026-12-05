@@ -149,7 +149,7 @@ Si es tu primer acceso, utiliza la contraseña temporal entregada por Administra
               <Link2 className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-base font-bold">Acceso y Alta Segura de Usuarios (Zero-IAM)</h3>
+              <h3 className="text-base font-bold">Acceso y Alta Segura de Usuarios</h3>
               <p className="text-xs text-slate-400">
                 Sin enlaces caducables ni contraseñas en URLs · Activación directa con contraseña temporal
               </p>
@@ -187,7 +187,7 @@ Si es tu primer acceso, utiliza la contraseña temporal entregada por Administra
             }`}
           >
             <UserPlus className="w-3.5 h-3.5" />
-            <span>Alta Rápida Zero-IAM</span>
+            <span>Alta Rápida</span>
           </button>
         </div>
 
@@ -254,7 +254,7 @@ Si es tu primer acceso, utiliza la contraseña temporal entregada por Administra
           ) : (
             <form onSubmit={handleProvisionZeroIam} className="space-y-4">
               <div className="p-3.5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-2xl text-xs text-emerald-950 dark:text-emerald-200 space-y-1">
-                <p className="font-bold">Alta Administrativa Compatible con Zero-IAM (Spark 0 €)</p>
+                <p className="font-bold">Alta administrativa de usuarios</p>
                 <p className="text-[11px] leading-relaxed">
                   Sustituye los antiguos enlaces de invitación: crea directamente la cuenta operativa, su
                   identidad en Firebase Auth y su vínculo en <code>/auth_links</code> con una contraseña

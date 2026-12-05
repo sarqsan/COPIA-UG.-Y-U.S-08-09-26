@@ -1,7 +1,11 @@
+import { prepararPendienteSincronizacionUS, mismaRevisionPendienteUS, procesarPendienteSincronizacionUS } from '../utils/colaSincronizacionUS';
+import { maskPersonalLabel } from '../utils/personalDisplayPrivacy';
+import { validarAusenciasUSParaGeneracion, mapaAusenciasUSDesdeSolicitudes } from '../utils/ausenciasUSGeneracion';
+import { getMaintenanceUSBulkResetBlock, MAINTENANCE_MODE } from '../constants/maintenance';
 import { SolicitudAusenciaUS, AusenciaDiaUS, TipoAusenciaUS } from '../types/usTypes';
 import { Persona } from '../types';
 import { registrarAuditLog } from './auditService';
-import { crearNotificacion } from './notificacionesService';
+import { crearNotificacion, guardarAusenciaConNotificaciones, prepararNotificacion, registrarNotificacionLocal, type NuevaNotificacion } from './notificacionesService';
 import { sanitizeForFirestore } from '../utils/firestoreSanitizer';
 import { desglosarPeriodoPermisoUS, expandirRangoFechas } from './festivosUSService';
 import { validarDisponibilidadDias } from './bolsaDiasService';
@@ -14,6 +18,9 @@ import {
   collection,
   doc,
   getDocs,
+  getDocsFromServer,
+  getDocFromServer,
+  limit,
   setDoc,
   updateDoc,
   onSnapshot,
@@ -21,14 +28,14 @@ import {
   where,
   orderBy,
   writeBatch,
+  runTransaction,
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
-import { assertNotImpersonating, isImpersonating } from '../utils/impersonationGuard';
+import { assertNotImpersonating } from '../utils/impersonationGuard';
 import { getApprovedAliasUS } from '../utils/aliasHelper';
 import { recordFirestoreRead } from './firestoreReadUsage';
 import {
   fetchOperationalAusenciasUSViaServer,
-  sincronizarIndicesZeroIamAdmin,
 } from './authClientService';
 
 export { expandirRangoFechas };
@@ -89,8 +96,12 @@ export function resetAusenciasUSReconstructionGuardsForTests(): void {
 }
 
 export const notifyAusenciasUSListeners = () => {
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('ausencias_us_updated'));
+  // Un aviso de interfaz nunca debe convertir una escritura ya confirmada
+  // en un aparente fallo que invite a repetirla.
+  try {
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ausencias_us_updated'));
+  } catch (error) {
+    console.warn('Ausencia confirmada; no se pudo actualizar la vista.', error);
   }
 };
 
@@ -492,7 +503,6 @@ const reconstruirAusenciasUSDesdeCuadrantesInternal = async (options?: {
     const signature = buildReconstructionSignature(resultadoFinal);
     const existingIds = new Set(memoryAusenciasUS.map((s) => s.id));
     const hasNewRecords = resultadoFinal.some((s) => !existingIds.has(s.id));
-    const alreadyProcessed = lastReconstructionSignature === signature;
 
     // Mergear con lo que hubiera en memoria sin pisar
     const mergedMap = new Map<string, SolicitudAusenciaUS>();
@@ -508,21 +518,9 @@ const reconstruirAusenciasUSDesdeCuadrantesInternal = async (options?: {
       notifyAusenciasUSListeners();
     }
 
-    // 3.F: Solo las sesiones ADMIN autorizadas (nunca usuarios ordinarios ni simulación de solo lectura)
-    // pueden persistir reconstrucciones masivas directamente en /ausencias_us.
-    // Si la misma firma ya se procesó en esta sesión no se reescriben documentos.
-    if (options?.isAdmin === true && !isImpersonating()) {
-      if (!alreadyProcessed) {
-        for (const sol of resultadoFinal) {
-          try {
-            const docRef = doc(db, AUSENCIAS_US_COLLECTION, sol.id);
-            await setDoc(docRef, sanitizeForFirestore(sol), { merge: true });
-          } catch {
-            // Persistencia diferida si entorno offline o bloqueado
-          }
-        }
-      }
-    }
+    // Una lectura/reconstrucción nunca puede sobrescribir documentos activos
+    // ni resucitar bajas lógicas con una fotografía histórica de cuadrantes.
+    // La recuperación se conserva para visualización, sin escribir Firestore.
 
     lastReconstructionSignature = signature;
     lastReconstructionResult = resultadoFinal;
@@ -746,7 +744,8 @@ export const solicitarAusenciaUS = async (params: {
   totalMiembrosUS?: number;
   forzarPorAdmin?: boolean;
   adminInfo?: { uid: string; nombre: string };
-}): Promise<{ success: boolean; message: string; solicitud?: SolicitudAusenciaUS }> => {
+}, persistir: (coleccion: 'ausencias_us', ausencia: Record<string, any>, avisos: NuevaNotificacion[]) => Promise<void> = guardarAusenciaConNotificaciones,
+  leerSolicitudes: typeof getSolicitudesAusenciaUS = getSolicitudesAusenciaUS): Promise<{ success: boolean; message: string; solicitud?: SolicitudAusenciaUS }> => {
   assertNotImpersonating('solicitarAusenciaUS');
   const { persona, tipoAusencia, fechaInicio, fechaFin, motivo, totalMiembrosUS = 16, forzarPorAdmin, adminInfo } = params;
 
@@ -796,7 +795,7 @@ export const solicitarAusenciaUS = async (params: {
     }
   }
 
-  const todas = await getSolicitudesAusenciaUS({
+  const todas = await leerSolicitudes({
     personaId: persona.id,
     isAdmin: Boolean(forzarPorAdmin),
   });
@@ -811,7 +810,7 @@ export const solicitarAusenciaUS = async (params: {
       if (conteo.total >= cupoMaximo) {
         return {
           success: false,
-          message: `El cupo para el día ${f} está lleno. Ya hay ${conteo.total} personas que han solicitado o tienen aprobado este día (${conteo.personasNombres.join(', ')}). El cupo máximo permitido es de ${cupoMaximo} usuarios.`,
+          message: `El cupo para el día ${f} está lleno. Ya hay ${conteo.total} personas que han solicitado o tienen aprobado este día (${conteo.personasNombres.map(maskPersonalLabel).join(', ')}). El cupo máximo permitido es de ${cupoMaximo} usuarios.`,
         };
       }
     }
@@ -877,51 +876,35 @@ export const solicitarAusenciaUS = async (params: {
     documentoJustificativoEntregado: forzarPorAdmin ? true : false,
   };
 
+  const detalleExcluidosTxt = desglose.totalDiasNoConsumibles > 0
+    ? ` (${desglose.totalDiasConsumibles} días consumibles, ${desglose.totalDiasNoConsumibles} no computables excluidos)`
+    : ` (${fechas.length} días consumibles)`;
+  const tipoLabel = tipoAusencia === 'VACACIONES' ? 'Vacaciones' : tipoAusencia === 'PERMISO' ? 'Permiso' : 'Asuntos Propios (A.P.)';
+  const avisos: NuevaNotificacion[] = [{
+    tipo: 'SOLICITUD_PENDIENTE_ADMIN', tipoServicio: 'US', esParaAdmin: true,
+    titulo: `Revisar cobertura U.S. - ${personaVisible}`,
+    mensaje: `${personaVisible}: ${tipoLabel} del ${fechaInicio} al ${fechaFin}${detalleExcluidosTxt}. Revisa los servicios asignados y gestiona la cobertura si corresponde.`,
+    linkTab: 'cuadrantes', referenciaId: id,
+  }];
+  // No publicar en memoria ni declarar éxito antes de confirmar ausencia y
+  // aviso. Un resultado incierto requiere consultar antes de volver a enviar.
+  try { await persistir('ausencias_us', nuevaSolicitud, avisos); }
+  catch {
+    return { success: false, message: 'No se ha podido confirmar la ausencia y el aviso. Comprueba su estado antes de reintentar.' };
+  }
   memoryAusenciasUS.unshift(nuevaSolicitud);
   saveAusenciasCache();
   invalidateSolicitudesAusenciaUSCache();
   notifyAusenciasUSListeners();
 
-  try {
-    const docRef = doc(db, AUSENCIAS_US_COLLECTION, id);
-    await setDoc(docRef, sanitizeForFirestore(nuevaSolicitud));
-  } catch (e: any) {
-    console.warn('Escritura Firestore ausencias US diferida:', e.message || e);
-  }
-
-  const detalleExcluidosTxt = desglose.totalDiasNoConsumibles > 0
-    ? ` (${desglose.totalDiasConsumibles} días consumibles, ${desglose.totalDiasNoConsumibles} no computables excluidos)`
-    : ` (${fechas.length} días consumibles)`;
-
-  // Registrar auditoría si es administrador
   if (forzarPorAdmin && adminInfo) {
-    await registrarAuditLog({
-      adminUid: adminInfo.uid,
-      adminNombre: adminInfo.nombre,
-      accion: 'COMUNICAR_AUSENCIA',
-      personaId: persona.id,
-      personaNombre: persona.nombre,
-      detalles: `Asignación manual por Administrador de ${tipoAusencia} (${fechaInicio} a ${fechaFin})${detalleExcluidosTxt} para ${persona.nombre}. (Exento de límite de cupo).`,
-    });
-  }
-
-  const tipoLabel = tipoAusencia === 'VACACIONES' ? 'Vacaciones' : tipoAusencia === 'PERMISO' ? 'Permiso' : 'Asuntos Propios (A.P.)';
-
-  // Emitir notificación al administrador si proviene de un usuario
-  if (!forzarPorAdmin) {
     try {
-      await crearNotificacion({
-        tipo: 'SOLICITUD_PENDIENTE_ADMIN',
-        titulo: `Solicitud Permiso U.S. - ${personaVisible}`,
-        mensaje: `${personaVisible} ha solicitado ${tipoLabel} (${fechaInicio} a ${fechaFin})${detalleExcluidosTxt}. Pendiente de resolución por la Administración.`,
-        esParaAdmin: true,
-        tipoServicio: 'US',
-        linkTab: 'cuadrantes',
-        referenciaId: id,
+      await registrarAuditLog({
+        adminUid: adminInfo.uid, adminNombre: adminInfo.nombre, accion: 'COMUNICAR_AUSENCIA',
+        personaId: persona.id, personaNombre: persona.nombre,
+        detalles: `Asignación manual por Administrador de ${tipoAusencia} (${fechaInicio} a ${fechaFin})${detalleExcluidosTxt} para ${persona.nombre}. (Exento de límite de cupo).`,
       });
-    } catch (e) {
-      console.warn('Error emitiendo notificacion admin ausencia US:', e);
-    }
+    } catch (e) { console.warn('Ausencia confirmada; no se pudo registrar la auditoría adicional.', e); }
   }
 
   const mensajeExito = forzarPorAdmin
@@ -946,7 +929,8 @@ export const resolverSolicitudAusenciaUS = async (params: {
   motivoRechazo?: string;
   totalMiembrosUS?: number;
   adminInfo: { uid: string; nombre: string };
-}): Promise<{ success: boolean; message: string }> => {
+}, persistir: typeof actualizarAusenciaUSConAviso = actualizarAusenciaUSConAviso,
+  leerSolicitudes: typeof getSolicitudesAusenciaUS = getSolicitudesAusenciaUS): Promise<{ success: boolean; message: string }> => {
   assertNotImpersonating('resolverSolicitudAusenciaUS');
   const { solicitudId, aprobada, motivoRechazo, totalMiembrosUS = 16, adminInfo } = params;
 
@@ -957,48 +941,43 @@ export const resolverSolicitudAusenciaUS = async (params: {
     };
   }
 
-  const todas = await getSolicitudesAusenciaUS({ force: true });
+  const todas = await leerSolicitudes({ force: true });
   const solIndex = todas.findIndex((s) => s.id === solicitudId);
   if (solIndex === -1) {
     return { success: false, message: 'No se encontró la solicitud de ausencia.' };
   }
 
-  const sol = todas[solIndex];
-  if (sol.estado !== 'PENDIENTE_ADMIN') {
-    return {
-      success: false,
-      message: `La solicitud ya se encuentra resuelta (${sol.estado}). Solo se pueden resolver solicitudes en estado PENDIENTE_ADMIN.`,
-    };
+  const original = todas[solIndex];
+  if (original.estado !== 'PENDIENTE_ADMIN') {
+    return { success: false, message: `La solicitud ya se encuentra resuelta (${original.estado}). Solo se pueden resolver solicitudes en estado PENDIENTE_ADMIN.` };
   }
-
-  // El Administrador tiene la potestad de autorizar solicitudes sin el límite general de cupo
   const now = new Date().toISOString();
   const nombreAdminLimpio = adminInfo.nombre.trim();
-  sol.estado = aprobada ? 'APROBADA' : 'RECHAZADA';
-  sol.fechaResolucion = now;
-  sol.adminResolucionNombre = nombreAdminLimpio;
-  sol.motivoRechazo = aprobada ? undefined : (motivoRechazo || 'Denegado por necesidades del servicio');
-
-  memoryAusenciasUS[solIndex] = sol;
+  const sol: SolicitudAusenciaUS = { ...original, estado: aprobada ? 'APROBADA' : 'RECHAZADA', fechaResolucion: now,
+    adminResolucionNombre: nombreAdminLimpio, motivoRechazo: aprobada ? undefined : (motivoRechazo || 'Denegado por necesidades del servicio') };
+  try {
+    await persistir(original, { estado: sol.estado, fechaResolucion: now,
+      adminResolucionNombre: nombreAdminLimpio, motivoRechazo: sol.motivoRechazo ?? null,
+      // No aceptar marcadores históricos que hayan podido inyectarse en altas
+      // antes de endurecer las reglas de creación del usuario ordinario.
+      sincronizacionCuadrantePendiente: false, sincronizacionCuadranteUS: null }, [
+      { tipo: aprobada ? 'SOLICITUD_APROBADA_ADMIN' : 'SOLICITUD_RECHAZADA_ADMIN', tipoServicio: 'US',
+        titulo: aprobada ? 'Permiso U.S. autorizado' : 'Permiso U.S. denegado',
+        mensaje: `Tu solicitud del ${sol.fechaInicio} al ${sol.fechaFin} ha sido ${aprobada ? 'autorizada' : 'denegada'} por Administración.`,
+        destinatarioPersonaId: sol.personaId, referenciaId: sol.id },
+      { tipo: 'SOLICITUD_PENDIENTE_ADMIN', tipoServicio: 'US', esParaAdmin: true,
+        titulo: 'Revisar cobertura tras resolución de ausencia U.S.',
+        mensaje: `Se ha ${aprobada ? 'autorizado' : 'denegado'} una ausencia del ${sol.fechaInicio} al ${sol.fechaFin}. Revisa los servicios y la cobertura.`,
+        linkTab: 'cuadrantes', referenciaId: sol.id },
+    ]);
+  } catch {
+    return { success: false, message: 'No se ha podido confirmar la resolución y los avisos. Comprueba el estado antes de reintentar.' };
+  }
+  const i = memoryAusenciasUS.findIndex(s => s.id === solicitudId);
+  if (i >= 0) memoryAusenciasUS[i] = sol; else memoryAusenciasUS.push(sol);
   saveAusenciasCache();
   invalidateSolicitudesAusenciaUSCache();
   notifyAusenciasUSListeners();
-
-  try {
-    const docRef = doc(db, AUSENCIAS_US_COLLECTION, solicitudId);
-    await updateDoc(
-      docRef,
-      sanitizeForFirestore({
-        estado: sol.estado,
-        fechaResolucion: sol.fechaResolucion,
-        adminResolucionNombre: sol.adminResolucionNombre,
-        motivoRechazo: sol.motivoRechazo || null,
-      })
-    );
-    sincronizarIndicesZeroIamAdmin({ force: true }).catch(() => {});
-  } catch (e: any) {
-    console.warn('Update Firestore ausencia diferida:', e.message || e);
-  }
 
   const desglose = desglosarPeriodoPermisoUS(sol.fechasAfectadas, sol.tipoAusencia);
   const diasConsumiblesFinales =
@@ -1019,38 +998,89 @@ export const resolverSolicitudAusenciaUS = async (params: {
     detalles: `${aprobada ? 'Autorización' : 'Denegación'} de solicitud [ID: ${sol.id}] de ${sol.tipoAusencia} (${sol.fechaInicio} a ${sol.fechaFin}) para ${sol.personaNombre} por ${nombreAdminLimpio} (UID: ${adminInfo.uid}).${!aprobada && sol.motivoRechazo ? ` Motivo: ${sol.motivoRechazo}.` : ''}${infoCómputo}`,
   });
 
-  // Notificar al usuario sobre la resolución con el nombre real del administrador
-  try {
-    const tLabel =
-      sol.tipoAusencia === 'VACACIONES'
-        ? 'Vacaciones'
-        : sol.tipoAusencia === 'PERMISO'
-        ? 'Permiso'
-        : 'Asuntos Propios (A.P.)';
-    const msgFestivos = desglose.totalFestivosExcluidos > 0
-      ? ` Se descuentan ${desglose.totalDiasConsumibles} días de tu saldo (${desglose.totalFestivosExcluidos} festivo(s) excluido(s) de cómputo).`
-      : '';
-    await crearNotificacion({
-      tipo: aprobada ? 'SOLICITUD_APROBADA_ADMIN' : 'SOLICITUD_RECHAZADA_ADMIN',
-      titulo: aprobada ? 'Permiso U.S. Autorizado' : 'Permiso U.S. Denegado',
-      mensaje: aprobada
-        ? `Tu solicitud de ${tLabel} (${sol.fechaInicio} a ${sol.fechaFin}) ha sido autorizada por ${nombreAdminLimpio}.${msgFestivos}`
-        : `Tu solicitud de ${tLabel} (${sol.fechaInicio} a ${sol.fechaFin}) ha sido rechazada por ${nombreAdminLimpio}. Motivo: ${
-            sol.motivoRechazo
-          }.`,
-      destinatarioPersonaId: sol.personaId,
-      tipoServicio: 'US',
-      referenciaId: sol.id,
-    });
-  } catch (e) {
-    console.warn('Error emitiendo notificacion resolucion ausencia US:', e);
-  }
-
   return {
     success: true,
     message: `Solicitud ${aprobada ? 'autorizada' : 'denegada'} correctamente por ${nombreAdminLimpio}.`,
   };
 };
+
+/** Compara los términos operativos que se han mostrado antes de sobrescribirlos. */
+const mismaAusenciaOperativa = (a: any, b: SolicitudAusenciaUS): boolean =>
+  !!a && !a.eliminadoLogico && a.personaId === b.personaId && a.estado === b.estado &&
+  a.fechaInicio === b.fechaInicio && a.fechaFin === b.fechaFin && a.tipoAusencia === b.tipoAusencia &&
+  (a.motivo ?? null) === (b.motivo ?? null);
+
+async function actualizarAusenciaUSConAviso(original: SolicitudAusenciaUS, cambios: Record<string, any>, aviso: NuevaNotificacion | NuevaNotificacion[], fechasSincronizacion?: string[]): Promise<void> {
+  const revision = fechasSincronizacion ? doc(collection(db, AUSENCIAS_US_COLLECTION)).id : null;
+  const notificaciones = (Array.isArray(aviso) ? aviso : [aviso]).map(prepararNotificacion);
+  await runTransaction(db, async tx => {
+    const ref = doc(db, AUSENCIAS_US_COLLECTION, original.id);
+    const actual = await tx.get(ref);
+    if (!actual.exists() || !mismaAusenciaOperativa(actual.data(), original)) {
+      throw new Error('La ausencia cambió; vuelve a consultarla antes de continuar.');
+    }
+    const pendiente = revision ? prepararPendienteSincronizacionUS(actual.data(), fechasSincronizacion || [], revision) : null;
+    tx.update(ref, sanitizeForFirestore({ ...cambios, ...(pendiente ? { sincronizacionCuadrantePendiente: true, sincronizacionCuadranteUS: pendiente } : {}) }));
+    for (const notificacion of notificaciones) tx.set(doc(db, 'notificaciones', notificacion.id), sanitizeForFirestore(notificacion));
+  });
+  try { notificaciones.forEach(registrarNotificacionLocal); } catch { /* Ya confirmado. */ }
+}
+
+/** Reintento idempotente de una sincronización ya registrada junto a la ausencia. */
+export async function reintentarSincronizacionAusenciaUS(solicitudId: string): Promise<'completada' | 'cambiada' | 'sin-pendiente'> {
+  assertNotImpersonating('reintentarSincronizacionAusenciaUS');
+  const ref = doc(db, AUSENCIAS_US_COLLECTION, solicitudId);
+  return procesarPendienteSincronizacionUS(
+    async () => {
+      const snap = await getDocFromServer(ref);
+      if (!snap.exists()) throw new Error('La ausencia ya no existe; requiere revisión.');
+      if (snap.data().sincronizacionCuadrantePendiente !== true) return null;
+      const actual = { ...snap.data(), id: solicitudId } as any;
+      const pendiente = actual.sincronizacionCuadranteUS;
+      if (!pendiente || typeof pendiente.revision !== 'string' || !pendiente.revision ||
+          pendiente.personaId !== actual.personaId || !Array.isArray(pendiente.fechas) ||
+          pendiente.fechas.length === 0 || pendiente.fechas.length > 3000 ||
+          pendiente.fechas.some((fecha: unknown) => typeof fecha !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(fecha)) ||
+          (!actual.eliminadoLogico && actual.estado !== 'APROBADA') ||
+          (actual.eliminadoLogico && actual.estado !== 'ANULADA')) {
+        throw new Error('La sincronización pendiente requiere revisión manual.');
+      }
+      return actual;
+    },
+    async actual => {
+      const pendiente = actual.sincronizacionCuadranteUS;
+      await sincronizarAusenciaEnCuadrantesUS({
+        tipoAccion: actual.eliminadoLogico ? 'ELIMINAR' : 'MODIFICAR',
+        solicitudId, revisionPendiente: pendiente.revision,
+        solicitudAnterior: { personaId: pendiente.personaId, fechasAfectadas: pendiente.fechas },
+        ...(actual.eliminadoLogico ? {} : { solicitudNueva: actual }),
+      });
+    },
+    async actual => runTransaction(db, async tx => {
+      const fresh = await tx.get(ref);
+      if (!fresh.exists() || !mismaRevisionPendienteUS(fresh.data(), actual.sincronizacionCuadranteUS.revision)) return false;
+      tx.update(ref, { sincronizacionCuadrantePendiente: false, sincronizacionCuadranteUS: null });
+      return true;
+    })
+  );
+}
+
+/** Operación explícita de administración; una lectura normal no escribe. */
+export async function reintentarSincronizacionesPendientesUS(): Promise<{ completadas: number; pendientes: number }> {
+  assertNotImpersonating('reintentarSincronizacionesPendientesUS');
+  const snap = await getDocsFromServer(query(collection(db, AUSENCIAS_US_COLLECTION), where('sincronizacionCuadrantePendiente', '==', true), limit(25)));
+  let completadas = 0;
+  let pendientes = 0;
+  for (const item of snap.docs) {
+    try {
+      const resultado = await reintentarSincronizacionAusenciaUS(item.id);
+      if (resultado === 'completada' || resultado === 'sin-pendiente') completadas++; else pendientes++;
+    } catch (error) { pendientes++; console.warn('Sincronización de ausencia pendiente; se puede reintentar.', error); }
+  }
+  // Un lote lleno puede no representar toda la cola: no afirmar que está vacía.
+  if (snap.size === 25) pendientes++;
+  return { completadas, pendientes };
+}
 
 /**
  * Modifica los datos de una solicitud o permiso US (restringido a administradores).
@@ -1066,7 +1096,9 @@ export const modificarSolicitudAusenciaUS = async (params: {
   fechaFin: string; // YYYY-MM-DD
   tipoAusencia: TipoAusenciaUS;
   motivo?: string;
-}): Promise<{
+}, persistir: typeof actualizarAusenciaUSConAviso = actualizarAusenciaUSConAviso,
+leerSolicitudes: typeof getSolicitudesAusenciaUS = getSolicitudesAusenciaUS,
+sincronizar: typeof reintentarSincronizacionAusenciaUS = reintentarSincronizacionAusenciaUS): Promise<{
   success: boolean;
   message: string;
   solicitud?: SolicitudAusenciaUS;
@@ -1097,7 +1129,7 @@ export const modificarSolicitudAusenciaUS = async (params: {
     };
   }
 
-  const todas = await getSolicitudesAusenciaUS({ force: true });
+  const todas = await leerSolicitudes({ force: true });
   const solOriginal = todas.find((s) => s.id === solicitudId);
 
   if (!solOriginal) {
@@ -1125,34 +1157,34 @@ export const modificarSolicitudAusenciaUS = async (params: {
     motivo: motivo !== undefined ? motivo : solOriginal.motivo,
   };
 
-  // 3. Actualizar memoria y caché
-  const idx = memoryAusenciasUS.findIndex((s) => s.id === solicitudId);
-  if (idx !== -1) {
-    memoryAusenciasUS[idx] = solActualizada;
-  } else {
-    memoryAusenciasUS.push(solActualizada);
+  try {
+    await persistir(solOriginal, {
+      tipoAusencia, fechaInicio, fechaFin, fechasAfectadas,
+      diasConsumibles: desglose.totalDiasConsumibles, diasTotales: desglose.totalDiasSolicitados,
+      diasNoConsumibles: desglose.totalDiasNoConsumibles, festivosExcluidos: desglose.fechasFestivas,
+      finesSemanaExcluidos: desglose.fechasFinesSemana, motivo: solActualizada.motivo ?? null,
+    }, { tipo: 'SOLICITUD_PENDIENTE_ADMIN', tipoServicio: 'US', esParaAdmin: true,
+      titulo: 'Revisar cobertura por modificación de ausencia U.S.',
+      mensaje: `Se ha modificado una ausencia: ${solOriginal.fechaInicio}–${solOriginal.fechaFin} a ${fechaInicio}–${fechaFin}. Revisa los servicios y gestiona la cobertura si procede.`,
+      linkTab: 'cuadrantes', referenciaId: solicitudId }, solOriginal.estado === 'APROBADA' ? fechasAfectadas : undefined);
+  } catch {
+    return { success: false, message: 'No se ha podido confirmar la modificación y el aviso. Comprueba el estado de la ausencia antes de reintentar.' };
   }
+  const idx = memoryAusenciasUS.findIndex((s) => s.id === solicitudId);
+  if (idx !== -1) memoryAusenciasUS[idx] = solActualizada;
+  else memoryAusenciasUS.push(solActualizada);
   saveAusenciasCache();
   invalidateSolicitudesAusenciaUSCache();
   notifyAusenciasUSListeners();
-
-  // 4. Persistir en Firestore
-  try {
-    const docRef = doc(db, AUSENCIAS_US_COLLECTION, solicitudId);
-    await setDoc(docRef, sanitizeForFirestore(solActualizada), { merge: true });
-    sincronizarIndicesZeroIamAdmin({ force: true }).catch(() => {});
-  } catch (e: any) {
-    console.warn('Persistencia Firestore modificacion ausencia diferida:', e.message || e);
-  }
-
-  // 5. Sincronizar en cuadrantes si estaba aprobada
+  let sincronizacionPendiente = false;
   if (solOriginal.estado === 'APROBADA') {
-    await sincronizarAusenciaEnCuadrantesUS({
-      tipoAccion: 'MODIFICAR',
-      solicitudId,
-      solicitudAnterior: solOriginal,
-      solicitudNueva: solActualizada,
-    });
+    try {
+      const resultado = await sincronizar(solicitudId);
+      sincronizacionPendiente = resultado !== 'completada' && resultado !== 'sin-pendiente';
+    } catch (err) {
+      sincronizacionPendiente = true;
+      console.warn('Ausencia modificada, sincronización de cuadrantes pendiente.', err);
+    }
   }
 
   // 6. Registrar en AuditLog
@@ -1167,7 +1199,7 @@ export const modificarSolicitudAusenciaUS = async (params: {
 
   return {
     success: true,
-    message: `Permiso de ${solOriginal.personaNombre} modificado correctamente.`,
+    message: sincronizacionPendiente ? `Permiso de ${solOriginal.personaNombre} modificado y avisado, pero falta revisar la sincronización de los cuadrantes.` : `Permiso de ${solOriginal.personaNombre} modificado correctamente.`,
     solicitud: solActualizada,
   };
 };
@@ -1183,7 +1215,9 @@ export const eliminarSolicitudAusenciaUS = async (params: {
   solicitudId: string;
   adminInfo?: { uid: string; nombre: string; rol?: string };
   motivo?: string;
-}): Promise<{ success: boolean; message: string }> => {
+}, persistir: typeof actualizarAusenciaUSConAviso = actualizarAusenciaUSConAviso,
+leerSolicitudes: typeof getSolicitudesAusenciaUS = getSolicitudesAusenciaUS,
+sincronizar: typeof reintentarSincronizacionAusenciaUS = reintentarSincronizacionAusenciaUS): Promise<{ success: boolean; message: string }> => {
   const { solicitudId, adminInfo, motivo } = params;
 
   if (adminInfo) {
@@ -1203,38 +1237,27 @@ export const eliminarSolicitudAusenciaUS = async (params: {
   }
 
   assertNotImpersonating('eliminarAusenciaUS');
-  const todas = await getSolicitudesAusenciaUS({ force: true });
+  const todas = await leerSolicitudes({ force: true });
   const sol = todas.find((s) => s.id === solicitudId);
 
+  if (!sol) return { success: false, message: 'No se encontró la ausencia.' };
+  try {
+    await persistir(sol, { eliminadoLogico: true, estado: 'ANULADA',
+      eliminadoEn: new Date().toISOString(), eliminadoPorUid: adminInfo?.uid || null },
+      { tipo: 'AVISO_IMPORTANTE', tipoServicio: 'US', esParaAdmin: true,
+        titulo: 'Ausencia U.S. anulada', mensaje: 'Se ha anulado una ausencia. Revisa las asignaciones y la cobertura si procede.',
+        linkTab: 'cuadrantes', referenciaId: solicitudId }, sol.estado === 'APROBADA' ? [] : undefined);
+  } catch {
+    return { success: false, message: 'No se ha podido confirmar la anulación y el aviso. Comprueba el estado antes de reintentar.' };
+  }
   memoryAusenciasUS = memoryAusenciasUS.filter((s) => s.id !== solicitudId);
   saveAusenciasCache();
   invalidateSolicitudesAusenciaUSCache();
   notifyAusenciasUSListeners();
-
-  try {
-    // NC-10: Baja lógica alineada con firestore.rules (allow delete: if false)
-    const docRef = doc(db, AUSENCIAS_US_COLLECTION, solicitudId);
-    await setDoc(
-      docRef,
-      {
-        eliminadoLogico: true,
-        estado: 'ANULADA',
-        eliminadoEn: new Date().toISOString(),
-        eliminadoPorUid: adminInfo?.uid || null,
-      },
-      { merge: true }
-    );
-  } catch (e: any) {
-    console.warn('Baja lógica Firestore ausencia diferida:', e.message || e);
-  }
-
-  // Sincronizar cuadrantes si estaba aprobada
-  if (sol && sol.estado === 'APROBADA') {
-    await sincronizarAusenciaEnCuadrantesUS({
-      tipoAccion: 'ELIMINAR',
-      solicitudId,
-      solicitudAnterior: sol,
-    });
+  let sincronizacionPendiente = false;
+  if (sol.estado === 'APROBADA') {
+    try { const resultado = await sincronizar(solicitudId); sincronizacionPendiente = resultado !== 'completada' && resultado !== 'sin-pendiente'; }
+    catch (err) { sincronizacionPendiente = true; console.warn('Ausencia anulada, sincronización de cuadrantes pendiente.', err); }
   }
 
   if (adminInfo && sol) {
@@ -1250,7 +1273,7 @@ export const eliminarSolicitudAusenciaUS = async (params: {
 
   return {
     success: true,
-    message: 'Ausencia o permiso anulado y eliminado correctamente.',
+    message: sincronizacionPendiente ? 'Ausencia anulada y avisada, pero falta revisar la sincronización de los cuadrantes.' : 'Ausencia o permiso anulado y eliminado correctamente.',
   };
 };
 
@@ -1370,6 +1393,8 @@ export const limpiarTodasSolicitudesAusenciaUS = async (adminInfo?: { uid: strin
   message: string;
   eliminadas: number;
 }> => {
+  const maintenanceBlock = getMaintenanceUSBulkResetBlock();
+  if (maintenanceBlock) return { success: false, message: maintenanceBlock, eliminadas: 0 };
   assertNotImpersonating('limpiarTodasSolicitudesAusenciaUS');
   try {
     const colRef = collection(db, AUSENCIAS_US_COLLECTION);
@@ -1438,30 +1463,22 @@ export const subscribeAusenciasUS = subscribeSolicitudesAusenciaUS;
  * Obtiene el mapa de ausencias aprobadas por día para el generador de cuadrantes.
  */
 export const getMapaAusenciasAprobadasUS = async (fechaInicio: string, fechaFin: string): Promise<Record<string, AusenciaDiaUS[]>> => {
-  const todas = await getSolicitudesAusenciaUS();
-  const aprobadas = todas.filter((s) => s.estado === 'APROBADA');
+  let aprobadas: SolicitudAusenciaUS[];
+  if (MAINTENANCE_MODE) {
+    // No sustituir fallo ni vacío confirmado por datos cacheados. Las
+    // reconstrucciones históricas solo sirven como indicio para exigir una
+    // revisión, nunca para crear ni alterar registros automáticamente.
+    const snapshot = await getDocsFromServer(collection(db, AUSENCIAS_US_COLLECTION));
+    if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites || snapshot.docs.some(d => d.metadata.hasPendingWrites)) {
+      throw new Error('No se pueden verificar las ausencias U.S. en el servidor.');
+    }
+    const confirmadas = snapshot.docs.map(d => ({ ...d.data(), id: d.id } as SolicitudAusenciaUS & { eliminadoLogico?: boolean }));
+    const indicios = await getSolicitudesAusenciaUS({ force: true, isAdmin: true });
+    aprobadas = validarAusenciasUSParaGeneracion(confirmadas, indicios, fechaInicio, fechaFin);
+  } else {
+    const todas = await getSolicitudesAusenciaUS();
+    aprobadas = todas.filter((s) => s.estado === 'APROBADA');
+  }
 
-  const mapa: Record<string, AusenciaDiaUS[]> = {};
-
-  aprobadas.forEach((sol) => {
-    sol.fechasAfectadas.forEach((f) => {
-      if (f >= fechaInicio && f <= fechaFin) {
-        if (!mapa[f]) mapa[f] = [];
-        
-        // Convertir tipo
-        const tipoCode: 'V' | 'P' | 'AP' =
-          sol.tipoAusencia === 'VACACIONES' ? 'V' : sol.tipoAusencia === 'PERMISO' ? 'P' : 'AP';
-
-        mapa[f].push({
-          personaId: sol.personaId,
-          personaNombre: sol.personaNombre,
-          tipo: tipoCode,
-          motivo: sol.motivo,
-          solicitudId: sol.id,
-        });
-      }
-    });
-  });
-
-  return mapa;
+  return mapaAusenciasUSDesdeSolicitudes(aprobadas, fechaInicio, fechaFin);
 };

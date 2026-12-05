@@ -18,6 +18,8 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { getCuadranteDisplayAlias } from '../../utils/cuadranteDisplayHelper';
+import { maskPersonalLabel } from '../../utils/personalDisplayPrivacy';
+import { listarServiciosContraoferta } from '../../utils/serviciosContraoferta';
 
 interface ResponderContraofertaModalProps {
   isOpen: boolean;
@@ -37,9 +39,7 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
   onSuccess,
 }) => {
   const [modo, setModo] = useState<'ACEPTAR' | 'CONTRAOFERTA' | 'RECHAZAR'>('ACEPTAR');
-  const [fechaDevolucion, setFechaDevolucion] = useState<string>(
-    solicitud.servicioDevolucionFecha || ''
-  );
+  const [servicioDevolucionKey, setServicioDevolucionKey] = useState('');
   const [propuestaTexto, setPropuestaTexto] = useState<string>('');
   const [motivoRechazo, setMotivoRechazo] = useState<string>('');
   const [firmaAceptada, setFirmaAceptada] = useState<boolean>(false);
@@ -52,38 +52,20 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
     currentPersona.grupo === 'US_SEGURIDAD' ||
     solicitud.solicitanteGrupo === 'US_SEGURIDAD' ||
     solicitud.destinatarioGrupo === 'US_SEGURIDAD';
-  const solicitanteVisible = resolveApprovedAliasById(
+  const solicitanteVisible = maskPersonalLabel(resolveApprovedAliasById(
     sessionPersonas,
     solicitud.solicitantePersonaId,
     isUS ? 'US' : 'GUARDIA'
-  );
-  const miNombreVisible = getCuadranteDisplayAlias(currentPersona, isUS ? 'US' : 'GUARDIA');
+  )) || 'Usuario';
+  const miNombreParaRegistro = getCuadranteDisplayAlias(currentPersona, isUS ? 'US' : 'GUARDIA');
+  const miNombreVisible = maskPersonalLabel(miNombreParaRegistro) || 'Usuario';
 
   if (!isOpen) return null;
 
-  // Buscar servicios futuros del solicitante para proponer en la contraoferta
+  // El compañero propone un servicio propio, nunca uno del solicitante.
   const hoyStr = new Date().toISOString().split('T')[0];
-  const serviciosFuturosSolicitante = (servicios || []).filter((s) => {
-    if (!s || s.fecha <= hoyStr) return false;
-    const tRol1 = (s.titulares?.rol1 || []) as Array<{ personaIdReal?: string }>;
-    const tRol2 = (s.titulares?.rol2 || []) as Array<{ personaIdReal?: string }>;
-    const imagRol1 = s.imaginarias?.rol1?.personaIdReal;
-    const imagRol2 = s.imaginarias?.rol2?.personaIdReal;
-    const sAny = s as any;
-    const usImag = sAny.imaginaria?.personaIdReal;
-    const dTit = (sAny.diurno?.titulares || []) as Array<{ personaIdReal?: string }>;
-    const nTit = (sAny.nocturno?.titulares || []) as Array<{ personaIdReal?: string }>;
-
-    return (
-      tRol1.some((c) => c.personaIdReal === solicitud.solicitantePersonaId) ||
-      tRol2.some((so) => so.personaIdReal === solicitud.solicitantePersonaId) ||
-      imagRol1 === solicitud.solicitantePersonaId ||
-      imagRol2 === solicitud.solicitantePersonaId ||
-      usImag === solicitud.solicitantePersonaId ||
-      dTit.some((t) => t.personaIdReal === solicitud.solicitantePersonaId) ||
-      nTit.some((t) => t.personaIdReal === solicitud.solicitantePersonaId)
-    );
-  });
+  const opcionesDevolucion = listarServiciosContraoferta(servicios || [], currentPersona.id, isUS ? 'US' : 'GUARDIA', hoyStr);
+  const devolucionSeleccionada = opcionesDevolucion.find((opcion) => opcion.key === servicioDevolucionKey);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -102,7 +84,7 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
           solicitudId: solicitud.id,
           aceptada: true,
           firmaDestinatario: `FIRMA_DIGITAL_${currentPersona.id}_${Date.now()}`,
-          personaInfo: { id: currentPersona.id, nombre: miNombreVisible, empleo: currentPersona.empleo },
+          personaInfo: { id: currentPersona.id, nombre: miNombreParaRegistro, empleo: currentPersona.empleo },
         });
 
         if (res.success) {
@@ -113,20 +95,26 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
           setErrorMsg(res.message);
         }
       } else if (modo === 'CONTRAOFERTA') {
-        if (!propuestaTexto.trim() && !fechaDevolucion) {
-          setErrorMsg('Por favor especifica tu contraoferta o la fecha alternativa deseada.');
+        if (!firmaAceptada) {
+          setErrorMsg('Debes confirmar y firmar tu contraoferta.');
+          setEnviando(false);
+          return;
+        }
+        if (!devolucionSeleccionada) {
+          setErrorMsg('Selecciona uno de tus servicios asignados como devolución.');
           setEnviando(false);
           return;
         }
 
-        const srvDev = servicios.find((s) => s.fecha === fechaDevolucion);
-
         const res = await responderContraofertaCompanero({
           solicitudId: solicitud.id,
-          propuestaContraoferta: propuestaTexto.trim() || `Propuesta de cobertura recíproca para el ${fechaDevolucion}`,
-          servicioDevolucionId: srvDev?.id,
-          servicioDevolucionFecha: fechaDevolucion || undefined,
-          personaInfo: { id: currentPersona.id, nombre: miNombreVisible, empleo: currentPersona.empleo },
+          propuestaContraoferta: propuestaTexto.trim() || `Propuesta de cobertura recíproca para el ${devolucionSeleccionada.fecha}`,
+          servicioDevolucionId: devolucionSeleccionada.servicioId,
+          servicioDevolucionCuadranteId: devolucionSeleccionada.cuadranteId,
+          servicioDevolucionFecha: devolucionSeleccionada.fecha,
+          servicioDevolucionSlot: devolucionSeleccionada.slotTipo,
+          firmaDestinatario: `FIRMA_DIGITAL_${currentPersona.id}_${Date.now()}`,
+          personaInfo: { id: currentPersona.id, nombre: miNombreParaRegistro, empleo: currentPersona.empleo },
         });
 
         if (res.success) {
@@ -141,7 +129,7 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
           solicitudId: solicitud.id,
           aceptada: false,
           motivoRechazo: motivoRechazo.trim() || 'No disponible para esa fecha',
-          personaInfo: { id: currentPersona.id, nombre: miNombreVisible, empleo: currentPersona.empleo },
+          personaInfo: { id: currentPersona.id, nombre: miNombreParaRegistro, empleo: currentPersona.empleo },
         });
 
         if (res.success) {
@@ -208,7 +196,7 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
             )}
             {solicitud.motivo && (
               <div className="text-[11px] text-slate-600 pt-1 border-t border-slate-200">
-                <strong>Motivo declarado:</strong> {solicitud.motivo}
+                <strong>Motivo declarado:</strong> Motivo registrado; oculto en pantalla
               </div>
             )}
           </div>
@@ -217,7 +205,7 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
           <div className="grid grid-cols-3 gap-2 pt-1">
             <button
               type="button"
-              onClick={() => setModo('ACEPTAR')}
+              onClick={() => { setModo('ACEPTAR'); setFirmaAceptada(false); }}
               className={`p-2.5 rounded-xl border text-xs font-bold transition flex flex-col items-center gap-1 ${
                 modo === 'ACEPTAR'
                   ? 'bg-emerald-700 text-white border-emerald-800 shadow-xs'
@@ -229,7 +217,7 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
             </button>
             <button
               type="button"
-              onClick={() => setModo('CONTRAOFERTA')}
+              onClick={() => { setModo('CONTRAOFERTA'); setFirmaAceptada(false); }}
               className={`p-2.5 rounded-xl border text-xs font-bold transition flex flex-col items-center gap-1 ${
                 modo === 'CONTRAOFERTA'
                   ? 'bg-blue-700 text-white border-blue-800 shadow-xs'
@@ -241,7 +229,7 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
             </button>
             <button
               type="button"
-              onClick={() => setModo('RECHAZAR')}
+              onClick={() => { setModo('RECHAZAR'); setFirmaAceptada(false); }}
               className={`p-2.5 rounded-xl border text-xs font-bold transition flex flex-col items-center gap-1 ${
                 modo === 'RECHAZAR'
                   ? 'bg-red-700 text-white border-red-800 shadow-xs'
@@ -285,29 +273,21 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
               </div>
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                  Elige una fecha del solicitante para que te cubra a cambio:
+                  Elige uno de tus servicios para que el solicitante te cubra a cambio:
                 </label>
-                {serviciosFuturosSolicitante.length > 0 ? (
+                {opcionesDevolucion.length > 0 ? (
                   <select
-                    value={fechaDevolucion}
-                    onChange={(e) => setFechaDevolucion(e.target.value)}
+                    value={servicioDevolucionKey}
+                    onChange={(e) => { setServicioDevolucionKey(e.target.value); setFirmaAceptada(false); }}
                     className="w-full text-xs font-semibold text-slate-900 bg-white border border-slate-300 rounded-lg p-2"
                   >
-                    <option value="">-- Seleccionar fecha de su cuadrante --</option>
-                    {serviciosFuturosSolicitante.map((s) => (
-                      <option key={s.id} value={s.fecha}>
-                        {s.fecha} ({s.esFinDeSemana ? 'Fin de Semana' : 'Laborable'})
-                      </option>
+                    <option value="">-- Seleccionar servicio y puesto --</option>
+                    {opcionesDevolucion.map((opcion) => (
+                      <option key={opcion.key} value={opcion.key}>{opcion.label}</option>
                     ))}
                   </select>
                 ) : (
-                  <input
-                    type="date"
-                    min={hoyStr}
-                    value={fechaDevolucion}
-                    onChange={(e) => setFechaDevolucion(e.target.value)}
-                    className="w-full text-xs font-semibold text-slate-900 bg-white border border-slate-300 rounded-lg p-2"
-                  />
+                  <p className="text-amber-800">No hay servicios propios disponibles entre los cuadrantes cargados. Si faltan cuadrantes, recárgalos antes de proponer la devolución.</p>
                 )}
               </div>
 
@@ -318,11 +298,15 @@ export const ResponderContraofertaModal: React.FC<ResponderContraofertaModalProp
                 <textarea
                   rows={2}
                   value={propuestaTexto}
-                  onChange={(e) => setPropuestaTexto(e.target.value)}
+                  onChange={(e) => { setPropuestaTexto(e.target.value); setFirmaAceptada(false); }}
                   placeholder="Te cubro el día propuesto si tú me cubres en la fecha indicada..."
                   className="w-full text-xs text-slate-900 bg-white border border-slate-300 rounded-lg p-2"
                 />
               </div>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" checked={firmaAceptada} onChange={(e) => setFirmaAceptada(e.target.checked)} />
+                <span>Confirmo y firmo esta propuesta como {miNombreVisible}.</span>
+              </label>
             </div>
           )}
 

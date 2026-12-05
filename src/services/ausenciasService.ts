@@ -2,12 +2,17 @@ import {
   collection,
   doc,
   getDocs,
+  getDocsFromServer,
+  getDocFromServer,
   limit,
-  setDoc,
   updateDoc,
   writeBatch,
+  runTransaction,
   query,
   orderBy,
+  startAfter,
+  type QueryDocumentSnapshot,
+  type DocumentData,
 } from 'firebase/firestore';
 import { db, auth } from '../firebase/config';
 import {
@@ -17,13 +22,12 @@ import {
   Persona,
 } from '../types';
 import { registrarAuditLog } from './auditService';
-import { crearNotificacion } from './notificacionesService';
-import {
-  modificarServicioManual,
-  aplicarCoberturaBajaServicio,
-} from './cuadranteService';
-import { registrarImaginariaActivadaUS } from './compensacionImaginariasUSService';
-import { getPersonas } from './personasService';
+import { crearNotificacion, guardarAusenciaConNotificaciones, prepararNotificacion, registrarNotificacionLocal, type NuevaNotificacion } from './notificacionesService';
+import { sanitizeForFirestore } from '../utils/firestoreSanitizer';
+import { planificarConfirmacionCoberturaUG, planificarRatificacionCoberturaUG } from '../utils/confirmacionCoberturaUG';
+import { calcularMetricasCuadrante } from './cuadranteMetricsService';
+import { getCuadranteDisplayAlias } from '../utils/cuadranteDisplayHelper';
+import { modificarServicioManual } from './cuadranteService';
 import { assertNotImpersonating } from '../utils/impersonationGuard';
 import { recordFirestoreRead } from './firestoreReadUsage';
 import { getRolUG, getApellidoUG } from '../utils/ugNomenclatura';
@@ -33,6 +37,7 @@ import {
   validarPayloadAusenciaSobrevenida,
 } from '../utils/ausenciaSobrevenidaValidator';
 import { maskDisplayName } from '../utils/nameMask';
+import { readAllPages } from '../utils/readAllPages';
 
 const INCIDENCIAS_COLLECTION = 'incidencias_ausencia';
 const INCIDENCIAS_STORAGE_KEY = 'incidencias_ausencia_cache_v2';
@@ -41,7 +46,8 @@ const INCIDENCIAS_STORAGE_KEY = 'incidencias_ausencia_cache_v2';
 let memoryIncidenciasCache: IncidenciaAusencia[] = [];
 // Lecturas simultáneas de incidencias comparten una sola descarga.
 let inFlightIncidenciasRead: Promise<void> | null = null;
-const INCIDENCIAS_MAX_RECIENTES = 500;
+// Tamaño de página, no límite del historial completo.
+const INCIDENCIAS_PAGE_SIZE = 500;
 
 const loadIncidenciasLocalCache = () => {
   try {
@@ -86,7 +92,7 @@ export const comunicarAusencia = async (params: {
   servicioDia: ServicioDia;
   personas: Persona[];
   todosLosServicios?: ServicioDia[];
-}): Promise<{
+}, persistir: (coleccion: 'incidencias_ausencia', ausencia: Record<string, any>, avisos: NuevaNotificacion[]) => Promise<void> = guardarAusenciaConNotificaciones): Promise<{
   success: boolean;
   incidencia?: IncidenciaAusencia;
   message: string;
@@ -211,62 +217,38 @@ export const comunicarAusencia = async (params: {
     alertaMasDeDosServicios: alertaMasDeDos,
   };
 
-  memoryIncidenciasCache.unshift(nuevaIncidencia);
-
-  try {
-    const docRef = doc(db, INCIDENCIAS_COLLECTION, incidenciaId);
-    await setDoc(docRef, nuevaIncidencia);
-  } catch (err: any) {
-    console.warn('Persistencia de incidencia en Firestore diferida:', err.message || err);
-  }
-
-  // 1. Alertar a la Imaginaria específica de ese rol (FILTRO ESTRICTO: ROL 1 -> ROL 1, ROL 2 -> ROL 2)
+  const avisos: NuevaNotificacion[] = [];
   if (imagAsignada && imagAsignada.empleo === titular.empleo) {
-    await crearNotificacion({
-      tipo: 'SOLICITUD_COBERTURA',
-      tipoServicio: 'GUARDIA',
+    avisos.push({
+      tipo: 'SOLICITUD_COBERTURA', tipoServicio: 'GUARDIA',
       titulo: `AVISO DE COBERTURA: Guardia del ${fechaServicio} asignada por ausencia sobrevenida del titular.`,
       mensaje: `Debes presentarte para cubrir la guardia de 24h de ${maskDisplayName(titularApellido)} (${titularRol}) el día ${fechaServicio}. Confirma la recepción en la aplicación. Recuerda: la notificación en la app no sustituye la llamada telefónica reglamentaria.`,
-      destinatarioPersonaId: imagAsignada.id,
-      linkTab: 'imaginarias',
-      referenciaId: incidenciaId,
-      cuadranteId,
-      servicioId,
+      destinatarioPersonaId: imagAsignada.id, linkTab: 'imaginarias', referenciaId: incidenciaId, cuadranteId, servicioId,
     });
   } else {
-    await crearNotificacion({
-      tipo: 'AVISO_IMPORTANTE',
-      tipoServicio: 'GUARDIA',
+    avisos.push({
+      tipo: 'AVISO_IMPORTANTE', tipoServicio: 'GUARDIA',
       titulo: `⚠️ SIN IMAGINARIA DE ${titRol(titular.empleo)} PARA ${fechaServicio}`,
       mensaje: `No se encontró imaginaria de ${titularRol} asignada para cubrir la ausencia sobrevenida de ${titularApellido}. Requiere asignación manual por administración.`,
-      esParaAdmin: true,
-      linkTab: 'cuadrantes',
-      referenciaId: incidenciaId,
-      cuadranteId,
-      servicioId,
+      esParaAdmin: true, linkTab: 'cuadrantes', referenciaId: incidenciaId, cuadranteId, servicioId,
     });
   }
-
-  // 2. Alertar a los administradores con el aviso de cobertura de imaginaria
-  let mensajeAdmin = `${ETIQUETA_AUSENCIA_SOBREVENIDA} comunicada para el servicio del ${fechaServicio} (${horaExacta}) por ${titularApellido} (${titularRol}). Alertada imaginaria: ${imagAsignadaNombre}.`;
-  if (alertaMasDeDos) {
-    mensajeAdmin += ` [ALERTA: La ausencia sobrevenida afecta a ${totalAfectados} servicios (> 2). Continúan cubiertos por imaginarias mientras no haya sustitución administrativa.]`;
-  }
-
-  await crearNotificacion({
-    tipo: 'NUEVA_INCIDENCIA_AUSENCIA',
-    tipoServicio: 'GUARDIA',
+  let mensajeAdmin = `${ETIQUETA_AUSENCIA_SOBREVENIDA} comunicada para el servicio del ${fechaServicio} (${horaExacta}) por ${titularApellido} (${titularRol}). Revisa la asignación actual y coordina la cobertura; imaginaria indicada: ${imagAsignadaNombre}.`;
+  if (alertaMasDeDos) mensajeAdmin += ` [ALERTA: se han indicado ${totalAfectados} servicios afectados; revisa todos los puestos.]`;
+  avisos.push({
+    tipo: 'NUEVA_INCIDENCIA_AUSENCIA', tipoServicio: 'GUARDIA',
     titulo: `ALERTA DE COBERTURA: Ausencia sobrevenida de ${titularApellido} (${titularRol})${alertaMasDeDos ? ' (> 2 servicios)' : ''}`,
-    mensaje: mensajeAdmin,
-    esParaAdmin: true,
-    linkTab: 'cuadrantes',
-    referenciaId: incidenciaId,
-    cuadranteId,
-    servicioId,
+    mensaje: mensajeAdmin, esParaAdmin: true, linkTab: 'cuadrantes', referenciaId: incidenciaId, cuadranteId, servicioId,
   });
+  try { await persistir('incidencias_ausencia', nuevaIncidencia, avisos); }
+  catch {
+    return { success: false, message: 'No se ha podido confirmar la ausencia y el aviso. Comprueba su estado antes de reintentar.' };
+  }
+  memoryIncidenciasCache.unshift(nuevaIncidencia);
+  saveIncidenciasLocalCache();
 
   // 3. Registrar en AuditLogs
-  await registrarAuditLog({
+  try { await registrarAuditLog({
     adminUid: titular.id,
     adminNombre: titularApellido,
     accion: 'COMUNICAR_AUSENCIA',
@@ -276,15 +258,13 @@ export const comunicarAusencia = async (params: {
     personaNombre: titularApellido,
     motivo: ETIQUETA_AUSENCIA_SOBREVENIDA,
     detalles: `Ausencia sobrevenida comunicada por ${titularApellido} para guardia del ${fechaServicio} a las ${horaExacta}. ${alertaMasDeDos ? `Afecta a ${totalAfectados} servicios continuados.` : ''} Alertada imaginaria: ${imagAsignadaNombre}.`,
-  });
-
-  saveIncidenciasLocalCache();
+  }); } catch (err) { console.warn('Ausencia confirmada; no se pudo registrar la auditoría adicional.', err); }
 
   return {
     success: true,
     incidencia: nuevaIncidencia,
     alertaMasDeDosServicios: alertaMasDeDos,
-    message: `Tu imaginaria asignada es ${imagAsignadaNombre} (${titularRol}).\n\nLa aplicación ha enviado el aviso de ausencia sobrevenida a la imaginaria y a los administradores para coordinar la cobertura.`,
+    message: `La ausencia y el aviso a Administración se han registrado. Imaginaria indicada: ${imagAsignadaNombre} (${titularRol}); Administración debe revisar la cobertura. El aviso no sustituye la comunicación telefónica.`,
   };
 };
 
@@ -292,11 +272,8 @@ function titRol(empleo: string) {
   return getRolUG(empleo as any);
 }
 
-/**
- * La imaginaria confirma que ha RECIBIDO el aviso de ausencia sobrevenida/cobertura y activa la cobertura.
- * Esto actualiza de forma automática y visual el cuadrante:
- * - Titular: 'AUSENCIA SOBREVENIDA / SERVICIO CUBIERTO'
- * - Sustituto (Imaginaria): 'COBERTURA ACTIVADA'
+/** Confirma la recepción sin afirmar que el cuadrante haya sido modificado.
+ * La reasignación queda pendiente de la revisión y ratificación de Administración.
  */
 export const confirmarRecepcionAvisoImaginaria = async (params: {
   incidenciaId: string;
@@ -304,121 +281,39 @@ export const confirmarRecepcionAvisoImaginaria = async (params: {
 }): Promise<{ success: boolean; message: string }> => {
   assertNotImpersonating('confirmarRecepcionAvisoImaginaria');
   const { incidenciaId, imaginariaPersona } = params;
-  const inc = memoryIncidenciasCache.find((i) => i.id === incidenciaId);
-  if (!inc) {
-    return { success: false, message: 'Incidencia no encontrada.' };
-  }
-
-  // Comprobar equivalencia estricta de empleo/rol
-  if (imaginariaPersona.empleo !== inc.puesto) {
-    return {
-      success: false,
-      message: `Restricción reglamentaria: Solo un ${getRolUG(inc.puesto)} puede cubrir un puesto de ${getRolUG(inc.puesto)}. Tu rol es ${getRolUG(imaginariaPersona.empleo)}.`,
-    };
-  }
-
   const now = new Date().toISOString();
-  const imagApellido = getApellidoUG(imaginariaPersona);
-  const imagRol = getRolUG(imaginariaPersona.empleo);
-
-  inc.confirmacionImaginaria = {
-    confirmada: true,
-    fechaHoraConfirmacion: now,
-    personaId: imaginariaPersona.id,
-    nombre: imagApellido,
-    empleo: imaginariaPersona.empleo,
-    titularSustituidoNombre: inc.titularNombre,
-    servicioFecha: inc.fechaServicio,
-  };
-  inc.imaginariaAceptantePersonaId = imaginariaPersona.id;
-  inc.imaginariaAceptanteNombre = imagApellido;
-  inc.imaginariaAceptanteEmpleo = imaginariaPersona.empleo;
-  inc.fechaAceptacionImaginaria = now;
-  inc.estado = 'IMAGINARIA_ACTIVADA_COBERTURA';
-
-  // Actualizar directamente el cuadrante general
-  if (inc.cuadranteId && inc.servicioId) {
-    await aplicarCoberturaBajaServicio({
-      cuadranteId: inc.cuadranteId,
-      servicioId: inc.servicioId,
-      fechaServicio: inc.fechaServicio,
-      titularPersonaId: inc.titularPersonaId,
-      imaginariaPersonaId: imaginariaPersona.id,
-      motivo: `COBERTURA ACTIVADA: ${imagApellido} (${imagRol}) asume la guardia por ausencia sobrevenida de ${inc.titularNombre}`,
-    });
-  }
-
-  // Si el usuario que entra de servicio pertenece a la U.S., registrar la activación para compensarle al mes siguiente
-  if (
-    imaginariaPersona.tipoServicio === 'US' ||
-    imaginariaPersona.grupo === 'US_SEGURIDAD' ||
-    inc.cuadranteId?.includes('US')
-  ) {
-    try {
-      await registrarImaginariaActivadaUS({
-        personaId: imaginariaPersona.id,
-        personaNombre: imaginariaPersona.nombre,
-        fechaImaginariaActivada: inc.fechaServicio,
-        cuadranteOrigenId: inc.cuadranteId,
-        titularSustituidoNombre: inc.titularNombre,
-      });
-    } catch (e) {
-      console.warn('Error registrando imaginaria activada US:', e);
-    }
-  }
-
-  saveIncidenciasLocalCache();
-
+  const notifications = [
+    prepararNotificacion({ tipo: 'COBERTURA_ACEPTADA', tipoServicio: 'GUARDIA',
+      titulo: 'Recepción del aviso confirmada', mensaje: 'La imaginaria ha confirmado la recepción. Administración debe ratificar la cobertura.',
+      esParaAdmin: true, linkTab: 'cuadrantes', referenciaId: incidenciaId }),
+  ];
+  let resultado: IncidenciaAusencia;
   try {
-    const docRef = doc(db, INCIDENCIAS_COLLECTION, incidenciaId);
-    await updateDoc(docRef, {
-      confirmacionImaginaria: inc.confirmacionImaginaria,
-      imaginariaAceptantePersonaId: inc.imaginariaAceptantePersonaId,
-      imaginariaAceptanteNombre: inc.imaginariaAceptanteNombre,
-      imaginariaAceptanteEmpleo: inc.imaginariaAceptanteEmpleo,
-      fechaAceptacionImaginaria: now,
-      estado: 'IMAGINARIA_ACTIVADA_COBERTURA',
+    resultado = await runTransaction(db, async tx => {
+      const ref = doc(db, INCIDENCIAS_COLLECTION, incidenciaId);
+      const snapshot = await tx.get(ref);
+      if (!snapshot.exists()) throw new Error('Incidencia no encontrada.');
+      const incidencia = { ...snapshot.data(), id: snapshot.id } as IncidenciaAusencia;
+      const cambios = planificarConfirmacionCoberturaUG(incidencia, imaginariaPersona, now);
+      const avisoTitular = prepararNotificacion({ tipo: 'COBERTURA_ACEPTADA', tipoServicio: 'GUARDIA',
+        titulo: 'Recepción del aviso confirmada', mensaje: 'La imaginaria ha confirmado la recepción. Administración debe ratificar la cobertura.',
+        destinatarioPersonaId: incidencia.titularPersonaId, linkTab: 'mis-servicios', referenciaId: incidenciaId });
+      // Identificador estable entre reintentos de la transacción.
+      avisoTitular.id = `${notifications[0].id}-titular`;
+      tx.update(ref, sanitizeForFirestore(cambios));
+      for (const aviso of [...notifications, avisoTitular]) tx.set(doc(db, 'notificaciones', aviso.id), sanitizeForFirestore(aviso));
+      return { ...incidencia, ...cambios };
     });
   } catch (err: any) {
-    console.warn('Actualización de confirmación de imaginaria en Firestore diferida:', err.message || err);
+    return { success: false, message: err?.message?.includes('pendiente de confirmación') || err?.message?.includes('imaginaria')
+      ? err.message : 'No se ha podido confirmar la recepción. Comprueba el estado de la incidencia antes de reintentar.' };
   }
-
-  // 1. Notificar al titular ausente
-  await crearNotificacion({
-    tipo: 'COBERTURA_ACEPTADA',
-    titulo: 'Imaginaria Confirmó Recepción del Aviso',
-    mensaje: `${imagApellido} (${imagRol}) ha confirmado la recepción del aviso y activado la cobertura para tu guardia del ${inc.fechaServicio}.`,
-    destinatarioPersonaId: inc.titularPersonaId,
-    linkTab: 'mis-servicios',
-    referenciaId: incidenciaId,
-  });
-
-  // 2. Notificar a los administradores
-  await crearNotificacion({
-    tipo: 'COBERTURA_ACEPTADA',
-    titulo: 'Recepción de Aviso de Cobertura Confirmada',
-    mensaje: `La imaginaria de ${imagRol} (${imagApellido}) ha confirmado la recepción del aviso y activado la cobertura para el servicio del ${inc.fechaServicio}. El cuadrante ha sido actualizado automáticamente.`,
-    esParaAdmin: true,
-    linkTab: 'cuadrantes',
-    referenciaId: incidenciaId,
-  });
-
-  // 3. Registrar en auditoría
-  await registrarAuditLog({
-    adminUid: imaginariaPersona.id,
-    adminNombre: imagApellido,
-    accion: 'ACTIVAR_IMAGINARIA_COBERTURA',
-    cuadranteId: inc.cuadranteId,
-    fechaAfectada: inc.fechaServicio,
-    personaId: imaginariaPersona.id,
-    personaNombre: imagApellido,
-    detalles: `El imaginaria ${imagApellido} (${imagRol}) confirmó la recepción y activó la cobertura de guardia del ${inc.fechaServicio} por ausencia sobrevenida de ${inc.titularNombre}. Estado en cuadrante: COBERTURA ACTIVADA.`,
-  });
-
-  return {
-    success: true,
-    message: "Has confirmado la recepción del aviso de cobertura. El estado ha pasado a 'COBERTURA ACTIVADA' y se refleja de inmediato en el cuadrante.",
-  };
+  const index = memoryIncidenciasCache.findIndex(x => x.id === incidenciaId);
+  if (index >= 0) memoryIncidenciasCache[index] = resultado;
+  else memoryIncidenciasCache.unshift(resultado);
+  saveIncidenciasLocalCache();
+  try { notifications.forEach(registrarNotificacionLocal); } catch { /* El commit ya está confirmado. */ }
+  return { success: true, message: 'Recepción confirmada. La cobertura está pendiente de ratificación por Administración; el cuadrante todavía no se ha modificado.' };
 };
 
 /**
@@ -430,24 +325,24 @@ export const getIncidenciasAusencia = async (cuadranteId?: string): Promise<Inci
   const descargar = async (): Promise<void> => {
     try {
       const colRef = collection(db, INCIDENCIAS_COLLECTION);
-      const q = query(
-        colRef,
-        orderBy('fechaComunicacion', 'desc'),
-        limit(INCIDENCIAS_MAX_RECIENTES)
-      );
-      const snapshot = await getDocs(q);
-      recordFirestoreRead('incidencias_ausencia', 'getDocs', snapshot.size);
+      // El histórico de 6c17fe0 no truncaba a 500 entradas. Consultar páginas
+      // completas conserva ese comportamiento sin una única respuesta enorme.
+      // Si alguna falla, no sustituir la caché por un historial incompleto.
+      const docs = await readAllPages<QueryDocumentSnapshot<DocumentData>>(async (cursor) => {
+        const q = cursor
+          ? query(colRef, orderBy('fechaComunicacion', 'desc'), startAfter(cursor), limit(INCIDENCIAS_PAGE_SIZE))
+          : query(colRef, orderBy('fechaComunicacion', 'desc'), limit(INCIDENCIAS_PAGE_SIZE));
+        const snapshot = await getDocs(q);
+        recordFirestoreRead('incidencias_ausencia', 'getDocs', snapshot.size);
+        return snapshot.docs;
+      }, INCIDENCIAS_PAGE_SIZE);
       const items: IncidenciaAusencia[] = [];
-      snapshot.forEach((docSnap) => {
+      docs.forEach((docSnap) => {
         const d = docSnap.data() as IncidenciaAusencia & { eliminadoLogico?: boolean };
-        if (!d.eliminadoLogico) {
-          items.push(d);
-        }
+        if (!d.eliminadoLogico) items.push(d);
       });
-      if (items.length > 0) {
-        memoryIncidenciasCache = items;
-        saveIncidenciasLocalCache();
-      }
+      memoryIncidenciasCache = items;
+      saveIncidenciasLocalCache();
     } catch (err: any) {
       console.warn('Lectura de incidencias de Firestore diferida:', err.message || err);
     }
@@ -486,121 +381,93 @@ export const resolverIncidenciaAdmin = async (params: {
   personas: Persona[];
 }): Promise<{ success: boolean; message: string }> => {
   assertNotImpersonating('resolverIncidenciaAdmin');
-  const { incidenciaId, aprobada, motivoRechazo, adminInfo, personas } = params;
-  loadIncidenciasLocalCache();
-  const inc = memoryIncidenciasCache.find((i) => i.id === incidenciaId);
-  if (!inc) {
-    return { success: false, message: 'Incidencia no encontrada.' };
-  }
-
+  const { incidenciaId, aprobada, motivoRechazo, adminInfo } = params;
   const now = new Date().toISOString();
-  inc.fechaResolucionAdmin = now;
-  inc.adminResolucionUid = adminInfo.uid;
-  inc.adminResolucionNombre = adminInfo.nombre;
-
-  if (!aprobada) {
-    inc.estado = 'RECHAZADA_ADMIN';
-    inc.motivoRechazoAdmin = motivoRechazo?.trim() || 'Cobertura desestimada por administración';
-    saveIncidenciasLocalCache();
-
-    try {
-      const docRef = doc(db, INCIDENCIAS_COLLECTION, incidenciaId);
-      await updateDoc(docRef, {
-        estado: 'RECHAZADA_ADMIN',
-        fechaResolucionAdmin: now,
-        adminResolucionUid: adminInfo.uid,
-        adminResolucionNombre: adminInfo.nombre,
-        motivoRechazoAdmin: inc.motivoRechazoAdmin,
-      });
-    } catch (err: any) {
-      console.warn('Actualización de rechazo de incidencia en Firestore diferida:', err.message || err);
-    }
-
-    await registrarAuditLog({
-      adminUid: adminInfo.uid,
-      adminNombre: adminInfo.nombre,
-      accion: 'RECHAZAR_COBERTURA',
-      cuadranteId: inc.cuadranteId,
-      fechaAfectada: inc.fechaServicio,
-      personaId: inc.titularPersonaId,
-      personaNombre: inc.titularNombre,
-      detalles: `Cobertura de imaginaria rechazada por ${adminInfo.nombre}. Motivo: ${inc.motivoRechazoAdmin}`,
-    });
-
-    return { success: true, message: 'La cobertura ha sido rechazada.' };
-  }
-
-  if (!inc.imaginariaAceptantePersonaId) {
-    return { success: false, message: 'No hay un imaginaria registrado que haya aceptado la cobertura.' };
-  }
-
-  // Modificar el servicio en el cuadrante
-  const modRes = await modificarServicioManual({
-    cuadranteId: inc.cuadranteId,
-    servicioId: inc.servicioId,
-    slotTipo: inc.slotTipo,
-    nuevaPersonaId: inc.imaginariaAceptantePersonaId,
-    motivo: `Cobertura por ${ETIQUETA_AUSENCIA_SOBREVENIDA} de ${inc.titularNombre}. Asume el servicio el imaginaria ${inc.imaginariaAceptanteNombre}.`,
-    personas,
-    adminInfo,
-  });
-
-  if (!modRes.success) {
-    return { success: false, message: `Error al actualizar cuadrante: ${modRes.message}` };
-  }
-
-  inc.estado = 'RESUELTA_APROBADA';
-  saveIncidenciasLocalCache();
-
+  const incRef = doc(db, INCIDENCIAS_COLLECTION, incidenciaId);
+  let resultado: IncidenciaAusencia;
+  const avisos = [prepararNotificacion({ tipo: aprobada ? 'COBERTURA_APROBADA' : 'AVISO_IMPORTANTE', tipoServicio: 'GUARDIA',
+    titulo: aprobada ? 'Cobertura ratificada' : 'Cobertura no ratificada',
+    mensaje: aprobada ? 'Administración ha ratificado la cobertura en el cuadrante.' : 'Administración no ha ratificado la cobertura; es necesaria una revisión.',
+    esParaAdmin: true, linkTab: 'cuadrantes', referenciaId: incidenciaId })];
   try {
-    const docRef = doc(db, INCIDENCIAS_COLLECTION, incidenciaId);
-    await updateDoc(docRef, {
-      estado: 'RESUELTA_APROBADA',
-      fechaResolucionAdmin: now,
-      adminResolucionUid: adminInfo.uid,
-      adminResolucionNombre: adminInfo.nombre,
+    // La consulta inicial descubre referencias, no decide el contenido: este se
+    // vuelve a leer dentro de la transacción junto con la incidencia.
+    const previa = await getDocFromServer(incRef);
+    if (!previa.exists()) throw new Error('Incidencia no encontrada.');
+    const inicial = previa.data() as IncidenciaAusencia;
+    const masterRef = doc(db, 'cuadrantes', inicial.cuadranteId);
+    const refs = aprobada ? (await getDocsFromServer(collection(db, 'cuadrantes', inicial.cuadranteId, 'servicios'))).docs.map(x => x.ref) : [];
+    const personasRefs = aprobada ? (await getDocsFromServer(collection(db, 'personas'))).docs.map(x => x.ref) : [];
+    if (personasRefs.length > 400) throw new Error('La plantilla excede el límite de revisión segura.');
+    if (refs.length > 366) throw new Error('El cuadrante excede el límite de revisión segura.');
+    resultado = await runTransaction(db, async tx => {
+      const incSnap = await tx.get(incRef);
+      if (!incSnap.exists()) throw new Error('Incidencia no encontrada.');
+      const inc = { ...incSnap.data(), id: incSnap.id } as IncidenciaAusencia;
+      if (inc.cuadranteId !== inicial.cuadranteId) throw new Error('La incidencia cambió; vuelve a consultarla.');
+      if (!['COBERTURA_ACEPTADA_PENDIENTE_ADMIN', 'IMAGINARIA_ACTIVADA_COBERTURA'].includes(inc.estado)) throw new Error('La cobertura ya no está pendiente de ratificación.');
+      let srvRef: typeof refs[number] | undefined;
+      let servicioActualizado: ServicioDia | undefined;
+      let metricas: ReturnType<typeof calcularMetricasCuadrante> | undefined;
+      if (aprobada) {
+        const master = await tx.get(masterRef);
+        if (!master.exists()) throw new Error('No existe el cuadrante.');
+        const m = master.data();
+        const snaps = await Promise.all(refs.map(ref => tx.get(ref)));
+        const servicios = snaps.filter(s => s.exists()).map(s => ({ ...s.data(), id: s.id } as ServicioDia));
+        const dias = (Date.parse(`${m.fechaFin}T00:00:00Z`) - Date.parse(`${m.fechaInicio}T00:00:00Z`)) / 86400000 + 1;
+        if (m.estado !== 'CONFIRMADO' || !Number.isInteger(dias) || dias < 1 || dias > 366 || servicios.length !== dias || new Set(servicios.map(s => s.fecha)).size !== dias) {
+          throw new Error('El cuadrante está incompleto y debe revisarse antes de ratificar.');
+        }
+        const current = servicios.find(s => s.id === inc.servicioId);
+        srvRef = refs.find(r => r.id === inc.servicioId);
+        if (!current || !srvRef) throw new Error('No se encontró el servicio de la incidencia.');
+        if (servicios.some(s => s.fecha < m.fechaInicio || s.fecha > m.fechaFin)) throw new Error('El cuadrante contiene fechas fuera de su periodo.');
+        const personaSnaps = await Promise.all(personasRefs.map(ref => tx.get(ref)));
+        const personasVerificadas = personaSnaps.filter(s => s.exists()).map(s => ({ ...s.data(), id: s.id } as Persona))
+          .filter(p => p.tipoServicio !== 'US' && p.grupo !== 'US_SEGURIDAD');
+        servicioActualizado = planificarRatificacionCoberturaUG(inc, current, personasVerificadas, now, adminInfo.uid);
+        const actualizados = servicios.map(s => s.id === servicioActualizado!.id ? servicioActualizado! : s);
+        metricas = calcularMetricasCuadrante(actualizados, personasVerificadas);
+        for (const persona of personasVerificadas) {
+          const detalle = metricas.detallePorPersona?.[persona.id];
+          if (detalle) detalle.nombre = getCuadranteDisplayAlias(persona, 'GUARDIA');
+        }
+      }
+      const cambios = { estado: aprobada ? 'RESUELTA_APROBADA' : 'RECHAZADA_ADMIN', fechaResolucionAdmin: now,
+        adminResolucionUid: adminInfo.uid, adminResolucionNombre: adminInfo.nombre,
+        ...(!aprobada ? { motivoRechazoAdmin: motivoRechazo?.trim() || 'Cobertura desestimada por administración' } : {}) };
+      const destinatarios = [inc.titularPersonaId, inc.imaginariaAceptantePersonaId].filter((x): x is string => !!x);
+      const avisosPersonas = destinatarios.map((personaId, i) => {
+        const aviso = prepararNotificacion({ tipo: aprobada ? 'COBERTURA_APROBADA' : 'AVISO_IMPORTANTE', tipoServicio: 'GUARDIA',
+          titulo: aprobada ? 'Cobertura ratificada' : 'Cobertura no ratificada',
+          mensaje: aprobada ? 'Administración ha ratificado la cobertura en el cuadrante.' : 'Administración debe revisar la cobertura.',
+          destinatarioPersonaId: personaId, referenciaId: incidenciaId });
+        aviso.id = `${avisos[0].id}-persona-${i}`; return aviso;
+      });
+      tx.update(incRef, cambios);
+      if (servicioActualizado && srvRef && metricas) {
+        tx.update(srvRef, sanitizeForFirestore(servicioActualizado) as any);
+        tx.update(masterRef, sanitizeForFirestore({ metricasEquilibrio: metricas, fechaModificacion: now, modificadoPorUid: adminInfo.uid }));
+      }
+      for (const aviso of [...avisos, ...avisosPersonas]) tx.set(doc(db, 'notificaciones', aviso.id), sanitizeForFirestore(aviso));
+      return { ...inc, ...cambios } as IncidenciaAusencia;
     });
   } catch (err: any) {
-    console.warn('Actualización de resolución de incidencia en Firestore diferida:', err.message || err);
+    const msg = String(err?.message || '');
+    return { success: false, message: /titular real|imaginaria|cuadrante|pendiente|servicio|incidencia/i.test(msg)
+      ? msg : 'No se pudo confirmar la ratificación. Comprueba el estado antes de reintentar.' };
   }
+  const index = memoryIncidenciasCache.findIndex(i => i.id === incidenciaId);
+  if (index >= 0) memoryIncidenciasCache[index] = resultado; else memoryIncidenciasCache.unshift(resultado);
+  saveIncidenciasLocalCache();
+  try { avisos.forEach(registrarNotificacionLocal); } catch { /* Ya confirmado. */ }
+  try { await registrarAuditLog({ adminUid: adminInfo.uid, adminNombre: adminInfo.nombre,
+    accion: aprobada ? 'APROBAR_COBERTURA' : 'RECHAZAR_COBERTURA', cuadranteId: resultado.cuadranteId,
+    fechaAfectada: resultado.fechaServicio, personaId: resultado.titularPersonaId, personaNombre: resultado.titularNombre,
+    detalles: `Cobertura ${aprobada ? 'ratificada' : 'no ratificada'} para ${resultado.fechaServicio}.` }); } catch { /* Ya confirmado. */ }
+  return { success: true, message: aprobada ? 'Cobertura ratificada y servicio actualizado.' : 'Cobertura no ratificada; revisa la asignación.' };
 
-  // Registrar en AuditLogs
-  await registrarAuditLog({
-    adminUid: adminInfo.uid,
-    adminNombre: adminInfo.nombre,
-    accion: 'APROBAR_COBERTURA',
-    cuadranteId: inc.cuadranteId,
-    fechaAfectada: inc.fechaServicio,
-    personaIdOriginal: inc.titularPersonaId,
-    personaIdReal: inc.imaginariaAceptantePersonaId,
-    personaNombre: inc.imaginariaAceptanteNombre,
-    detalles: `Cobertura APROBADA para guardia del ${inc.fechaServicio}. Titular ausente (${inc.titularNombre}) relevado por imaginaria ${inc.imaginariaAceptanteNombre}.`,
-  });
-
-  // Notificar al imaginaria
-  await crearNotificacion({
-    tipo: 'COBERTURA_APROBADA',
-    titulo: 'Cobertura de Servicio Ratificada',
-    mensaje: `Has sido confirmado como titular del servicio del ${inc.fechaServicio} en relevo por ausencia sobrevenida de ${inc.titularNombre}.`,
-    destinatarioPersonaId: inc.imaginariaAceptantePersonaId,
-    referenciaId: incidenciaId,
-    cuadranteId: inc.cuadranteId,
-    servicioId: inc.servicioId,
-  });
-
-  // Notificar al titular
-  await crearNotificacion({
-    tipo: 'COBERTURA_APROBADA',
-    titulo: 'Cobertura de Ausencia Tramitada',
-    mensaje: `Tu ausencia para el ${inc.fechaServicio} ha sido cubierta por ${inc.imaginariaAceptanteNombre}.`,
-    destinatarioPersonaId: inc.titularPersonaId,
-    referenciaId: incidenciaId,
-  });
-
-  return {
-    success: true,
-    message: `Cobertura ratificada exitosamente. ${inc.imaginariaAceptanteNombre} asignado como titular real para el ${inc.fechaServicio}.`,
-  };
 };
 
 /**
@@ -689,12 +556,12 @@ export const ratificarCoberturaAdmin = async (params: {
   servicios?: ServicioDia[];
   personas?: Persona[];
 }): Promise<{ success: boolean; message: string }> => {
-  const personasList = params.personas || (await getPersonas());
+  // Las fichas para la ratificación se leen de nuevo dentro de la transacción.
   return resolverIncidenciaAdmin({
     incidenciaId: params.incidencia.id,
     aprobada: true,
     adminInfo: params.adminInfo,
-    personas: personasList,
+    personas: params.personas || [],
   });
 };
 

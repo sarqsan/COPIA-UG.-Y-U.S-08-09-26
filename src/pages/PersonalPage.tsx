@@ -1,3 +1,4 @@
+import { personalLabelOnScreen } from '../utils/personalDisplayPrivacy';
 import React, { useState, useMemo } from 'react';
 import { Persona, Cuenta, Empleo, EstadoAcceso, Grupo } from '../types';
 import { PersonaFilters } from '../components/personal/PersonaFilters';
@@ -203,7 +204,7 @@ export const PersonalPage: React.FC<PersonalPageProps> = ({
           id="modal-confirmar-eliminar-persona"
           isOpen={!!deletingPersona}
           onClose={() => setDeletingPersona(null)}
-          title={`Eliminar Persona: ${deletingPersona.nombre}`}
+          title={`Eliminar Persona: ${personalLabelOnScreen(deletingPersona)}`}
           subtitle="Acción destructiva permanente."
         >
           <div className="space-y-4">
@@ -212,7 +213,7 @@ export const PersonalPage: React.FC<PersonalPageProps> = ({
                 <AlertTriangle className="h-5 w-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
                 <div className="text-xs text-rose-800 dark:text-rose-200 space-y-1">
                   <p className="font-bold">
-                    ¿Estás seguro de que deseas eliminar permanentemente a {deletingPersona.nombre}?
+                    ¿Estás seguro de que deseas eliminar permanentemente a {personalLabelOnScreen(deletingPersona)}?
                   </p>
                   <p>
                     Esta acción dará de baja su ficha de personal, eliminará de forma automática su cuenta de usuario vinculada y desvinculará sus registros del sistema.

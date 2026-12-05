@@ -230,7 +230,9 @@ async function main() {
     const src = readRepoFile('src/pages/UserPortalPage.tsx');
     assert.ok(src.includes('incidenciasCargadas = await getIncidenciasAusencia()'));
     // La lectura se hace una sola vez por carga y filtra por cuadrante en memoria.
-    const cargarInicio = src.indexOf('const cargarDatos = async () => {');
+    const cargarInicio = src.indexOf('const cargarDatosSinSerializar = async () => {');
+    assert.ok(cargarInicio >= 0);
+    assert.ok(src.includes('while (cargaPortalRef.current) await cargaPortalRef.current;'));
     const cargarFin = src.indexOf('// Al cambiar de cuadrante visible', cargarInicio);
     const cargarBody = src.slice(cargarInicio, cargarFin);
     assert.equal((cargarBody.match(/await getIncidenciasAusencia\(/g) || []).length, 1);
@@ -312,7 +314,9 @@ async function main() {
   await test('Q-09 AdminDashboard deduplica recargas operativas y el foco ya no es un bucle de lecturas', () => {
     const src = readRepoFile('src/pages/AdminDashboardPage.tsx');
     assert.ok(src.includes('const operationalLoadRef'));
-    assert.ok(src.includes('if (operationalLoadRef.current.inFlight)'));
+    assert.ok(src.includes('while (operationalLoadRef.current.inFlight)'));
+    assert.ok(src.includes('if (!options?.force) return operationalLoadRef.current.inFlight;'));
+    assert.ok(src.includes('await operationalLoadRef.current.inFlight;'));
     assert.ok(src.includes('cargarDatosOperativos({ force: true })'));
     assert.ok(src.includes('Date.now() - operationalLoadRef.current.lastStartedAt >= 60_000'));
     assert.ok(!src.includes("window.addEventListener('notificaciones_updated', handleActualizacion)"));
@@ -400,36 +404,9 @@ async function main() {
     assert.ok(layout.includes('setCuentas((prev) =>'));
   });
 
-  await test('Q-14 sincronización de índices deduplica llamadas concurrentes y evita ráfagas', async () => {
-    const svc = await import('../src/services/authClientService');
-    svc.resetSincronizacionIndicesClientStateForTests();
-    let calls = 0;
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = (async () => {
-      calls += 1;
-      await new Promise((r) => setTimeout(r, 20));
-      return new Response(JSON.stringify({ success: true, directorioCount: 1, ausenciasCuposCount: 2 }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }) as typeof fetch;
-    try {
-      svc.setAuthSessionToken('token-test');
-      const [a, b, c] = await Promise.all([
-        svc.sincronizarIndicesZeroIamAdmin(),
-        svc.sincronizarIndicesZeroIamAdmin(),
-        svc.sincronizarIndicesZeroIamAdmin(),
-      ]);
-      assert.equal(calls, 1, 'las llamadas concurrentes deben compartir una sola petición');
-      assert.equal(a.success && b.success && c.success, true);
-      const before = calls;
-      const auto = await svc.sincronizarIndicesZeroIamAdmin();
-      assert.equal(auto.success, true);
-      assert.equal(calls, before, 'una sincronización correcta reciente evita repetir lecturas');
-    } finally {
-      globalThis.fetch = originalFetch;
-      svc.setAuthSessionToken(null);
-      svc.resetSincronizacionIndicesClientStateForTests();
+  await test('Q-14 el cliente no solicita sincronizaciones de proyecciones retiradas', () => {
+    for (const file of ['src/components/layout/AdminLayout.tsx', 'src/services/personasService.ts', 'src/services/cuadranteService.ts', 'src/services/ausenciasUSService.ts', 'src/components/admin/RevisionAliasAdminPanel.tsx']) {
+      assert.ok(!fs.readFileSync(path.join(process.cwd(), file), 'utf8').includes('sincronizarIndicesZeroIamAdmin'), file);
     }
   });
 
@@ -581,15 +558,18 @@ async function main() {
     const invalidaciones = src.match(/invalidateSolicitudesAusenciaUSCache\(\)/g) || [];
     assert.ok(invalidaciones.length >= 7, `invalidaciones esperadas >=7, hay ${invalidaciones.length}`);
     // Las decisiones de administración no se toman sobre una caché de 15 s.
-    assert.ok(src.includes('getSolicitudesAusenciaUS({ force: true })'));
+    assert.ok(src.includes('leerSolicitudes: typeof getSolicitudesAusenciaUS = getSolicitudesAusenciaUS'));
+    assert.ok((src.match(/leerSolicitudes\(\{ force: true \}\)/g) || []).length >= 3);
     assert.ok(src.includes('ausenciasUsReadInFlight'));
   });
 
-  await test('Q-22 incidencias limita histórico y comparte lecturas simultáneas', () => {
+  await test('Q-22 incidencias pagina el historial completo y comparte lecturas simultáneas', () => {
     const src = readRepoFile('src/services/ausenciasService.ts');
-    assert.ok(src.includes('INCIDENCIAS_MAX_RECIENTES = 500'));
+    assert.ok(src.includes('INCIDENCIAS_PAGE_SIZE = 500'));
     assert.ok(src.includes('inFlightIncidenciasRead'));
-    assert.ok(src.includes('limit(INCIDENCIAS_MAX_RECIENTES)'));
+    assert.ok(src.includes('limit(INCIDENCIAS_PAGE_SIZE)'));
+    assert.ok(src.includes('startAfter(cursor)'));
+    assert.ok(src.includes('readAllPages<'));
   });
 
   await test('Q-23 el estimador distingue consultas directas de avisos de listeners', () => {
@@ -605,10 +585,10 @@ async function main() {
     const svc = readRepoFile('src/services/ausenciasUSService.ts');
     assert.ok(svc.includes('let reconstructionInFlight'));
     assert.ok(svc.includes("if (options?.isAdmin === true) {"));
-    assert.ok(svc.includes('if (options?.isAdmin === true && !isImpersonating()) {'));
+    const reconstruccion = svc.slice(svc.indexOf('const reconstruirAusenciasUSDesdeCuadrantesInternal'), svc.indexOf('export const reconstruirAusenciasUSDesdeCuadrantes'));
+    assert.ok(reconstruccion.length > 0 && !/\b(setDoc|updateDoc|writeBatch)\s*\(/.test(reconstruccion));
     assert.ok(svc.includes('const hasNewRecords ='));
     assert.ok(svc.includes('if (hasNewRecords) {'));
-    assert.ok(svc.includes('if (!alreadyProcessed) {'));
     assert.ok(svc.includes('lastRecoveryAlreadyRepresented'));
     assert.ok(svc.includes('auditReconstructionAttempted'));
     const dashboard = readRepoFile('src/pages/AdminDashboardPage.tsx');

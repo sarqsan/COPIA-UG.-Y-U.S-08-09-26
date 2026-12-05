@@ -1,3 +1,4 @@
+import { maskPersonalLabel } from '../utils/personalDisplayPrivacy';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Cuenta, Persona, RolUsuario } from '../types';
 import { CuentaTable } from '../components/cuentas/CuentaTable';
@@ -359,7 +360,7 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
       }
       invalidateEstadoAuthCuentasCache();
       await loadAuthStatus({ force: true });
-      setSyncFeedback('Cuentas sincronizadas con el personal actual y estado Zero-IAM actualizado.');
+      setSyncFeedback('Cuentas sincronizadas con el personal actual y estado de acceso actualizado.');
       setTimeout(() => setSyncFeedback(null), 5000);
     } catch (e: any) {
       setSyncFeedback(`Error al sincronizar: ${e?.message || 'Desconocido'}`);
@@ -973,7 +974,7 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-xl font-black tracking-tight text-slate-900 dark:text-white sm:text-2xl">
-            Cuentas y Acceso por Usuario y Contraseña (Zero-IAM)
+            Cuentas y Acceso por Usuario y Contraseña
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             {cuentas.length} cuentas históricas registradas · Identificador técnico unificado{' '}
@@ -1312,7 +1313,7 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
 
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs space-y-1">
               <p>
-                <strong>Titular:</strong> {activationTarget.cuenta.nombre} (
+                <strong>Titular:</strong> {maskPersonalLabel(activationTarget.cuenta.nombre)} (
                 {activationTarget.cuenta.rol === 'ADMIN'
                   ? 'ADMIN'
                   : activationTarget.authStatus?.empleo || 'USUARIO'}
@@ -1589,7 +1590,7 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
 
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs space-y-1">
               <p>
-                <strong>Titular:</strong> {resetTarget.cuenta.nombre} (
+                <strong>Titular:</strong> {maskPersonalLabel(resetTarget.cuenta.nombre)} (
                 {resetTarget.cuenta.rol === 'ADMIN'
                   ? 'ADMIN'
                   : resetTarget.authStatus?.empleo || 'USUARIO'}
@@ -1908,7 +1909,7 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
 
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs space-y-1">
               <p>
-                <strong>Titular:</strong> {suspensionTarget.cuenta.nombre} (
+                <strong>Titular:</strong> {maskPersonalLabel(suspensionTarget.cuenta.nombre)} (
                 {suspensionTarget.cuenta.rol === 'ADMIN' ? 'ADMIN' : suspensionTarget.authStatus?.empleo || 'USUARIO'})
               </p>
               <p>
@@ -2059,7 +2060,7 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
 
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs space-y-1">
               <p>
-                <strong>Titular:</strong> {initialTarget.cuenta.nombre} (
+                <strong>Titular:</strong> {maskPersonalLabel(initialTarget.cuenta.nombre)} (
                 {initialTarget.authStatus?.empleo || 'USUARIO'})
               </p>
               <p>
@@ -2254,7 +2255,7 @@ export const CuentasPage: React.FC<CuentasPageProps> = ({
               <div>
                 <p className="font-bold">¿Estás seguro de que deseas retirar el acceso a esta cuenta?</p>
                 <p className="mt-1 text-[11px] opacity-90 leading-relaxed">
-                  Se desactivará la cuenta de <strong>{cuentaToDelete.nombre}</strong> (usuario:{' '}
+                  Se desactivará la cuenta de <strong>{maskPersonalLabel(cuentaToDelete.nombre)}</strong> (usuario:{' '}
                   <code className="font-mono">{cuentaToDelete.username || cuentaToDelete.uid}</code>).
                   La ficha histórica y los cuadrantes se mantienen intactos.
                 </p>

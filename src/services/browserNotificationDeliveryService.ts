@@ -1,5 +1,5 @@
 import { Notificacion, PushNotificationPayload, TipoServicio } from '../types';
-import { formatearPayloadPushSeguro, mostrarNotificacionSistema } from './pushNotificationService';
+import { formatearPayloadPushSeguro, mostrarNotificacionSistema } from './notificacionNavegador';
 
 export interface ActiveNotificationSession {
   uid: string;

@@ -5,7 +5,6 @@ import {
   marcarNotificacionLeida,
   marcarTodasNotificacionesLeidas,
 } from '../../services/notificacionesService';
-import { PushNotificationPrompt } from './PushNotificationPrompt';
 import {
   Bell,
   CheckCheck,
@@ -295,9 +294,6 @@ export const NotificacionesModal: React.FC<NotificacionesModalProps> = ({
 
             {/* Lista de Avisos */}
             <div className="p-3 sm:p-4 overflow-y-auto flex-1 space-y-2.5 max-h-[58vh]">
-              {/* Estado y activación de notificaciones Push en este dispositivo */}
-              <PushNotificationPrompt uid={uid} compact={true} />
-
               {cargando ? (
                 <div className="text-center py-12 text-slate-400 text-sm flex items-center justify-center gap-2">
                   <RefreshCw className="w-4 h-4 animate-spin text-indigo-500" />

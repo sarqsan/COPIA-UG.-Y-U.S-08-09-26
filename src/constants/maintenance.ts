@@ -1,19 +1,8 @@
 /**
- * MODO MANTENIMIENTO — U.G. / U.S.
- *
- * Modalidad 2 (elegida por el propietario):
- * - Los usuarios ordinarios ven un cartel de mantenimiento y no pueden operar.
- * - La administración puede consultar y modificar datos con sus permisos habituales.
- * - El servidor y las reglas Firestore limitan operaciones a ADMIN, incluso
- *   para clientes antiguos; la interfaz por sí sola no garantiza el bloqueo.
- *
- * Activación:
- * - Cliente (build Vite): VITE_MAINTENANCE_MODE=true
- * - Servidor (Vercel):   MAINTENANCE_MODE=true
- *
- * Desactivación: poner ambas variables a false y redesplegar. No hay cambios de
- * datos asociados: no se ejecuta ninguna migración ni escritura por activar o
- * desactivar este modo.
+ * Mantenimiento: cartel público, API limitada al UID Firebase del propietario
+ * y a cuenta ADMIN activa. Para proteger acceso directo también se requieren
+ * firestore.owner-maintenance.rules y variables coordinadas. El cliente por sí
+ * solo no acredita ni impone exclusividad.
  */
 
 export const MAINTENANCE_TITLE = 'Aplicación en mantenimiento';
@@ -56,16 +45,6 @@ export function isClientMaintenanceModeEnabled(): boolean {
 
 export const MAINTENANCE_MODE = isClientMaintenanceModeEnabled();
 
-// Contención temporal: la publicación completa desde la interfaz incluye
-// sincronizaciones de personal/cuentas y compensaciones no atómicas con el
-// cuadrante. No sustituye a los permisos Firestore ni a una solución integral.
-export const MAINTENANCE_PUBLICATION_BLOCK_MESSAGE =
-  'La publicación de cuadrantes está temporalmente suspendida durante el mantenimiento: la sincronización de personal, cuentas y compensaciones requiere revisión. No se ha aplicado ningún cambio.';
-
-export function getMaintenancePublicationBlock(enabled = MAINTENANCE_MODE): string | null {
-  return enabled ? MAINTENANCE_PUBLICATION_BLOCK_MESSAGE : null;
-}
-
 export const MAINTENANCE_IMPORT_BLOCK_MESSAGE =
   'La importación de personal y la carga de plantillas de ejemplo están temporalmente suspendidas durante el mantenimiento mientras se revisa la conservación de identidades y datos. No se ha aplicado ningún cambio.';
 
@@ -73,25 +52,21 @@ export function getMaintenanceImportBlock(enabled = MAINTENANCE_MODE): string | 
   return enabled ? MAINTENANCE_IMPORT_BLOCK_MESSAGE : null;
 }
 
-// La edición U.S. reescribe asignaciones completas desde el estado de la pantalla;
-// hasta resolver conflictos y conservación de metadatos se bloquea en mantenimiento.
-export const MAINTENANCE_US_EDIT_BLOCK_MESSAGE =
-  'La edición manual de asignaciones U.S. está temporalmente suspendida durante el mantenimiento mientras se verifica la conservación de turnos y cambios simultáneos. No se ha aplicado ningún cambio.';
-
-export function getMaintenanceUSEditBlock(enabled = MAINTENANCE_MODE): string | null {
-  return enabled ? MAINTENANCE_US_EDIT_BLOCK_MESSAGE : null;
+// Evita anular en masa constancias durante la restauración. No es una regla de servidor.
+export const MAINTENANCE_US_BULK_RESET_BLOCK_MESSAGE =
+  'El reinicio masivo de solicitudes U.S. está suspendido durante el mantenimiento para conservar el historial. No se ha aplicado ningún cambio.';
+export function getMaintenanceUSBulkResetBlock(enabled = MAINTENANCE_MODE): string | null {
+  return enabled ? MAINTENANCE_US_BULK_RESET_BLOCK_MESSAGE : null;
 }
 
 export const MAINTENANCE_STATUS_PATH = '/api/maintenance/status';
 
-/** Rutas API que deben seguir disponibles sin sesión durante el mantenimiento. */
+/** Rutas públicas sujetas al método y las validaciones de mantenimiento del servidor. */
 export const MAINTENANCE_PUBLIC_API_PATHS: readonly string[] = [
   '/api/health',
   '/api/maintenance/status',
   '/api/auth/login',
-  '/api/auth/refresh',
   '/api/auth/logout',
-  '/api/auth/invitaciones/validar',
   '/api/proteccion-datos/aviso',
 ];
 

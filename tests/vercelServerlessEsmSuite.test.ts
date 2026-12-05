@@ -141,8 +141,10 @@ async function run() {
         .filter((f) => f.endsWith('.ts'))
         .map((f) => path.join('server', f)),
       'src/utils/passwordPolicy.ts',
+      'src/utils/initialCredentialPolicy.ts',
       'src/utils/aliasHelper.ts',
       'src/utils/nameMask.ts',
+      'src/utils/personalDisplayPrivacy.ts',
       'src/utils/authIdentifierHelper.ts',
       'src/utils/ausenciaSobrevenidaValidator.ts',
       'src/constants/proteccionDatosAviso.ts',
@@ -150,6 +152,16 @@ async function run() {
       'src/constants/maintenance.ts',
       'src/constants/dataIntegrity.ts',
       'src/utils/projectedIdentity.ts',
+      'src/utils/validarPuestosCambio.ts',
+      'src/utils/serviciosContraoferta.ts',
+      'src/utils/viabilidadCambio.ts',
+      'src/utils/cuadranteDisplayHelper.ts',
+      'src/utils/firestoreSanitizer.ts',
+      'src/services/cuadranteMetricsService.ts',
+      'src/services/cuadranteUSMetricsService.ts',
+      'src/services/cuadranteUSCalendarHelper.ts',
+      'src/services/diasEspecialesService.ts',
+      'src/services/festivosUSService.ts',
     ];
 
     const violations: string[] = [];
@@ -204,8 +216,10 @@ async function run() {
           .filter((f) => f.endsWith('.ts'))
           .map((f) => path.join('server', f)),
         'src/utils/passwordPolicy.ts',
+      'src/utils/initialCredentialPolicy.ts',
         'src/utils/aliasHelper.ts',
         'src/utils/nameMask.ts',
+      'src/utils/personalDisplayPrivacy.ts',
         'src/utils/authIdentifierHelper.ts',
         'src/utils/ausenciaSobrevenidaValidator.ts',
         'src/constants/proteccionDatosAviso.ts',
@@ -213,6 +227,16 @@ async function run() {
         'src/constants/maintenance.ts',
         'src/constants/dataIntegrity.ts',
         'src/utils/projectedIdentity.ts',
+      'src/utils/validarPuestosCambio.ts',
+      'src/utils/serviciosContraoferta.ts',
+      'src/utils/viabilidadCambio.ts',
+      'src/utils/cuadranteDisplayHelper.ts',
+      'src/utils/firestoreSanitizer.ts',
+      'src/services/cuadranteMetricsService.ts',
+      'src/services/cuadranteUSMetricsService.ts',
+      'src/services/cuadranteUSCalendarHelper.ts',
+      'src/services/diasEspecialesService.ts',
+      'src/services/festivosUSService.ts',
       ];
 
       const esbuildBin = path.join(
@@ -275,108 +299,22 @@ async function run() {
         }
       );
 
-      // 3.2 Preview con secretos Zero-IAM y VERCEL_URL (sin CORS_ALLOWED_ORIGINS):
-      //     recupera del fallo anterior (no cacheado), carga dinámicamente zeroIamServerStore.js
-      //     en Node ESM y sirve todas las rutas /api/* multi-segmento en JSON.
-      await withEnv(
-        {
-          VERCEL_ENV: 'preview',
-          VERCEL_URL: 'preview-copia-ug-us.vercel.app',
-          VERCEL_PROJECT_PRODUCTION_URL: 'copia-ug-y-us.vercel.app',
-          NODE_ENV: 'production',
-          AUTH_SESSION_SECRET: 'preview-esm-test-auth-secret-valid-length-64-chars-xxxxxxxxxxxx',
-          CSV_HMAC_SECRET: 'preview-esm-test-csv-secret-valid-length-64-chars-xxxxxxxxxxxxx',
-          FIRESTORE_DATABASE_ID: 'ai-studio-copiaparaarenare-515803b6-e919-45f1-b85c-678bfaf81f13',
-          CORS_ALLOWED_ORIGINS: undefined,
-          FIREBASE_SERVICE_ACCOUNT_JSON: undefined,
-          GOOGLE_APPLICATION_CREDENTIALS: undefined,
-          ALLOW_PREVIEW_ISOLATED_MODE: undefined,
-        },
-        async () => {
-          const previewOrigin = 'https://preview-copia-ug-us.vercel.app';
-
-          // GET /api/health (1 segmento)
-          const rHealth = await httpRequestJson(baseUrl, 'GET', '/api/health', {
-            headers: { Origin: previewOrigin },
-          });
-          assert.equal(rHealth.status, 200);
-          assert.ok(rHealth.contentType.includes('application/json'));
-          assert.equal(rHealth.json?.status, 'ok');
-          assert.equal(rHealth.headers['access-control-allow-origin'], previewOrigin);
-
-          // POST /api/auth/login (2 segmentos, body vacío -> 400 JSON controlado)
-          const rLogin400 = await httpRequestJson(baseUrl, 'POST', '/api/auth/login', {
-            headers: { Origin: previewOrigin },
-            body: { identifier: '', password: '' },
-          });
-          assert.equal(rLogin400.status, 400);
-          assert.ok(rLogin400.contentType.includes('application/json'));
-          assert.equal(rLogin400.json?.success, false);
-          assert.ok(typeof rLogin400.json?.error === 'string' && rLogin400.json.error.length > 0);
-          assert.equal(rLogin400.headers['access-control-allow-origin'], previewOrigin);
-
-          // Normalización defensiva si una capa intermedia entrega /api con x-vercel-original-url
-          const rNormalized = await httpRequestJson(baseUrl, 'POST', '/api', {
-            headers: {
-              Origin: previewOrigin,
-              'x-vercel-original-url': '/api/auth/login',
-            },
-            body: { identifier: '', password: '' },
-          });
-          assert.equal(rNormalized.status, 400);
-          assert.equal(rNormalized.json?.success, false);
-
-          // GET /api/auth/me (2 segmentos, sin Bearer -> 401 JSON)
-          const rMe = await httpRequestJson(baseUrl, 'GET', '/api/auth/me', {
-            headers: { Origin: previewOrigin },
-          });
-          assert.equal(rMe.status, 401);
-          assert.ok(rMe.contentType.includes('application/json'));
-          assert.equal(rMe.json?.success, false);
-
-          // GET /api/proteccion-datos/aviso (2 segmentos -> 200 JSON con v4 intacto)
-          const rAviso = await httpRequestJson(baseUrl, 'GET', '/api/proteccion-datos/aviso', {
-            headers: { Origin: previewOrigin },
-          });
-          assert.equal(rAviso.status, 200);
-          assert.ok(rAviso.contentType.includes('application/json'));
-          assert.equal(rAviso.json?.textoId, 'aviso-proteccion-datos-ug-us-2026-11-27-v4');
-
-          // POST /api/admin/indices/sincronizar (3 segmentos, sin Bearer -> 401 JSON)
-          const rSync = await httpRequestJson(baseUrl, 'POST', '/api/admin/indices/sincronizar', {
-            headers: { Origin: previewOrigin },
-            body: {},
-          });
-          assert.equal(rSync.status, 401);
-          assert.ok(rSync.contentType.includes('application/json'));
-          assert.equal(rSync.json?.success, false);
-
-          // GET /api/ausencias-us/resumen-operativo (2 segmentos, sin Bearer -> 401 JSON)
-          const rUs = await httpRequestJson(baseUrl, 'GET', '/api/ausencias-us/resumen-operativo', {
-            headers: { Origin: previewOrigin },
-          });
-          assert.equal(rUs.status, 401);
-          assert.ok(rUs.contentType.includes('application/json'));
-
-          // POST /api/no/existe/varios/segmentos -> 404 JSON (nunca HTML)
-          const r404 = await httpRequestJson(baseUrl, 'POST', '/api/no/existe/varios/segmentos', {
-            headers: { Origin: previewOrigin },
-            body: {},
-          });
-          assert.equal(r404.status, 404);
-          assert.ok(r404.contentType.includes('application/json'));
-          assert.equal(r404.json?.success, false);
-
-          // Origen no autorizado -> 403 JSON controlado (nunca HTML)
-          const rCors = await httpRequestJson(baseUrl, 'POST', '/api/auth/login', {
-            headers: { Origin: 'https://origen-no-autorizado.invalid' },
-            body: { identifier: '', password: '' },
-          });
-          assert.equal(rCors.status, 403);
-          assert.ok(rCors.contentType.includes('application/json'));
-          assert.equal(rCors.json?.success, false);
+      // Sin configuración Admin no se inicia el antiguo almacén ni se usan datos ficticios.
+      await withEnv({
+        VERCEL_ENV: 'preview', VERCEL_URL: 'preview-copia-ug-us.vercel.app',
+        NODE_ENV: 'production',
+        AUTH_SESSION_SECRET: 'preview-esm-test-auth-secret-valid-length-64-chars-xxxxxxxxxxxx',
+        CSV_HMAC_SECRET: 'preview-esm-test-csv-secret-valid-length-64-chars-xxxxxxxxxxxxx',
+        FIREBASE_SERVICE_ACCOUNT_JSON: undefined, GOOGLE_APPLICATION_CREDENTIALS: undefined,
+        FIREBASE_AUTH_MODE: 'zero-iam', ALLOW_PREVIEW_ISOLATED_MODE: undefined,
+      }, async () => {
+        for (const path of ['/api/health', '/api/auth/me', '/api/admin/indices/sincronizar']) {
+          const response = await httpRequestJson(baseUrl, 'GET', path);
+          assert.equal(response.status, 503);
+          assert.equal(response.json?.code, 'SERVER_CONFIG_INCOMPLETE');
         }
-      );
+      });
+
     } finally {
       if (srv) {
         await new Promise<void>((resolve) => srv!.close(() => resolve()));

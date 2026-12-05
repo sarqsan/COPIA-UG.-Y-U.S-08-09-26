@@ -45,7 +45,7 @@ import { getPersonas } from './personasService';
 export class BackupRestoreServerError extends Error {
   readonly httpStatus: number;
   readonly code: string;
-  readonly datosModificados: boolean;
+  readonly datosModificados: boolean | undefined;
   readonly networkError: boolean;
 
   constructor(params: {
@@ -59,7 +59,7 @@ export class BackupRestoreServerError extends Error {
     this.name = 'BackupRestoreServerError';
     this.httpStatus = params.httpStatus ?? 0;
     this.code = params.code || 'SERVER_RESTORE_REJECTED';
-    this.datosModificados = params.datosModificados === false ? false : true;
+    this.datosModificados = params.datosModificados;
     this.networkError = Boolean(params.networkError);
   }
 }
@@ -734,12 +734,12 @@ export const restaurarRespaldo = async (
   // 5. CERO FALLBACK DE NAVEGADOR: cualquier rechazo HTTP (401, 403, 404, 422, 500, 503), error de red o timeout aborta inmediatamente
   if (!serverRestore.success) {
     throw new BackupRestoreServerError({
-      message:
-        serverRestore.error ||
-        'El servidor rechazó la restauración del respaldo. No se ha modificado ningún dato.',
+      message: (serverRestore.error || 'No se pudo confirmar el resultado. Comprueba el estado y los respaldos antes de reintentar.') +
+        (serverRestore.backupEmergenciaId && (serverRestore.code === 'RESTORE_PARTIAL_FAILURE' || serverRestore.datosPreviamenteParciales)
+          ? ` Respaldo íntegro para recuperación: ${serverRestore.backupEmergenciaId}.` : ''),
       httpStatus: serverRestore.httpStatus,
       code: serverRestore.code,
-      datosModificados: serverRestore.datosModificados ?? false,
+      datosModificados: serverRestore.datosModificados,
       networkError: serverRestore.networkError,
     });
   }

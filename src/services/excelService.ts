@@ -740,7 +740,11 @@ export const ejecutarImportacionConfirmada = async (
     await limpiarTodasAusenciasUG();
 
     // 3. Regenerar el cuadrante general en limpio para la U.G.
-    await regenerarCuadranteLimpioUG(todasLasPersonas, adminInfo);
+    const regeneracion = await regenerarCuadranteLimpioUG(todasLasPersonas, adminInfo);
+    if (!regeneracion.success) {
+      return { success: false, count: 0,
+        message: `La importación quedó incompleta: la plantilla puede haberse modificado. ${regeneracion.message}` };
+    }
 
     await registrarAuditLog({
       adminUid: adminInfo.uid,

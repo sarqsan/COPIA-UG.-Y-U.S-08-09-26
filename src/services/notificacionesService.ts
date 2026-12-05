@@ -14,8 +14,6 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { Notificacion, TipoNotificacion, Empleo, TipoServicio } from '../types';
-import { enviarPushParaNotificacion } from './pushNotificationService';
-import { registrarDispositivoFCM } from './fcmTokenService';
 import { sanitizeForFirestore } from '../utils/firestoreSanitizer';
 import { assertNotImpersonating, isImpersonating } from '../utils/impersonationGuard';
 import { recordFirestoreRead } from './firestoreReadUsage';
@@ -115,7 +113,7 @@ export const esNotificacionExclusivaChat = (params: {
 /**
  * Crea y envía una notificación operativa independiente en el sistema
  */
-export const crearNotificacion = async (params: {
+export type NuevaNotificacion = {
   tipo: TipoNotificacion;
   titulo: string;
   mensaje: string;
@@ -129,13 +127,16 @@ export const crearNotificacion = async (params: {
   cuadranteId?: string;
   servicioId?: string;
   tipoServicio?: TipoServicio;
-}): Promise<Notificacion> => {
-  assertNotImpersonating('crearNotificacion');
+};
+
+
+/** Construye el documento sin publicarlo ni escribirlo. */
+export const prepararNotificacion = (params: NuevaNotificacion): Notificacion => {
   if (esNotificacionExclusivaChat({ tipo: params.tipo as string, linkTab: params.linkTab })) {
     throw new ChatNotificationRemovedError();
   }
   const notifId = `notif-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-  const notificacion: Notificacion = {
+  return {
     id: notifId,
     tipo: params.tipo,
     titulo: params.titulo,
@@ -154,15 +155,58 @@ export const crearNotificacion = async (params: {
     servicioId: params.servicioId,
     tipoServicio: params.tipoServicio || 'GUARDIA',
   };
+};
 
-  // Guardar en memoria y persistencia local sin sobreescritura
-  const idx = memoryNotificacionesCache.findIndex((n) => n.id === notifId);
-  if (idx >= 0) {
-    memoryNotificacionesCache[idx] = notificacion;
-  } else {
-    memoryNotificacionesCache.unshift(notificacion);
-  }
+export const registrarNotificacionLocal = (notificacion: Notificacion) => {
+  const idx = memoryNotificacionesCache.findIndex((n) => n.id === notificacion.id);
+  if (idx >= 0) memoryNotificacionesCache[idx] = notificacion;
+  else memoryNotificacionesCache.unshift(notificacion);
   saveNotifStorage();
+};
+
+/** Solicitud y avisos se guardan juntos; no hay éxito parcial ni caché anticipada. */
+export const guardarSolicitudConNotificaciones = async (solicitud: Record<string, any>, avisos: NuevaNotificacion[]): Promise<void> => {
+  assertNotImpersonating('crearSolicitudCambio');
+  const notificaciones = avisos.map(prepararNotificacion);
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'solicitudes_cambio', solicitud.id), sanitizeForFirestore(solicitud));
+  for (const notificacion of notificaciones) {
+    batch.set(doc(db, NOTIFICACIONES_COLLECTION, notificacion.id), sanitizeForFirestore(notificacion));
+  }
+  await batch.commit();
+  try {
+    notificaciones.forEach(registrarNotificacionLocal);
+  } catch (err) {
+    // El lote ya está confirmado: nunca convertir un fallo de caché en un
+    // supuesto fallo de envío que induzca al usuario a duplicar la solicitud.
+    console.warn('No se pudo actualizar la caché local de notificaciones.', err);
+  }
+};
+
+/** Alta de ausencia y aviso de revisión: se confirman en el mismo lote.
+ * No determina automáticamente la cobertura; Administración debe revisarla.
+ */
+export const guardarAusenciaConNotificaciones = async (
+  coleccion: 'ausencias_us' | 'incidencias_ausencia', ausencia: Record<string, any>, avisos: NuevaNotificacion[]
+): Promise<void> => {
+  assertNotImpersonating('registrarAusencia');
+  if (!ausencia.id || !avisos.some(aviso => aviso.esParaAdmin === true)) {
+    throw new Error('La ausencia necesita identificación y aviso para administración.');
+  }
+  const notificaciones = avisos.map(prepararNotificacion);
+  const batch = writeBatch(db);
+  batch.set(doc(db, coleccion, ausencia.id), sanitizeForFirestore(ausencia));
+  for (const aviso of notificaciones) batch.set(doc(db, NOTIFICACIONES_COLLECTION, aviso.id), sanitizeForFirestore(aviso));
+  await batch.commit();
+  try { notificaciones.forEach(registrarNotificacionLocal); }
+  catch (err) { console.warn('Ausencia confirmada; no se pudo actualizar la caché de avisos.', err); }
+};
+
+export const crearNotificacion = async (params: NuevaNotificacion): Promise<Notificacion> => {
+  assertNotImpersonating('crearNotificacion');
+  const notificacion = prepararNotificacion(params);
+  const notifId = notificacion.id;
+  registrarNotificacionLocal(notificacion);
 
   // Persistir en Firestore directamente
   try {
@@ -171,18 +215,6 @@ export const crearNotificacion = async (params: {
   } catch (err: any) {
     console.warn('Persistencia de notificación en Firestore diferida:', err.message || err);
   }
-
-  // Despacho de notificación Push FCM móvil/web de forma completamente aislada y asíncrona
-  // (Sin alterar en absoluto el flujo ni el retorno de crearNotificacion)
-  enviarPushParaNotificacion({
-    notificacion,
-    destinatarioPersonaId: params.destinatarioPersonaId,
-    destinatarioUid: params.destinatarioUid,
-    esParaAdmin: params.esParaAdmin,
-    esParaTodos: params.esParaTodos,
-  }).catch((err) => {
-    console.warn('[Push Dispatcher] Notificación push diferida sin bloqueo:', err);
-  });
 
   return notificacion;
 };
@@ -736,12 +768,4 @@ export const marcarTodasNotificacionesLeidas = async (
   } catch (err: any) {
     console.warn('Batch marcar todas leídas en Firestore diferido:', err.message || err);
   }
-};
-
-/**
- * Registra el token FCM para notificaciones Push
- * Delega en fcmTokenService para soportar múltiples dispositivos y revocación por usuario
- */
-export const registrarTokenFCM = async (uid: string, token: string): Promise<boolean> => {
-  return registrarDispositivoFCM(uid, token);
 };

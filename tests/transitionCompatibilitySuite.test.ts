@@ -24,7 +24,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { createServerApp } from '../server';
 import { computeBackupPayloadSha256 } from '../server/firebaseAdminStore';
-import { createZeroIamServerStore } from '../server/zeroIamServerStore';
+import { createZeroIamServerStore } from './helpers/legacyZeroIamStore';
 import {
   encodeFirestoreFields,
   decodeFirestoreFields,

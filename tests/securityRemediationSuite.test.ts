@@ -520,8 +520,8 @@ async function runSuite() {
     await test('R-04.3 Todos los endpoints sensibles rechazan peticiones sin autenticar (HTTP 401)', async () => {
       for (const ep of [
         '/api/email/enviar-documento-cambio',
-        '/api/push/send',
         '/api/documentos/sellar',
+        '/api/admin/cambios/sol-sintetica/aprobar',
       ]) {
         const res = await httpRequest(baseUrl, 'POST', ep, { body: {} });
         assert.equal(res.status, 401, `${ep} debe devolver 401 sin token`);
@@ -531,6 +531,15 @@ async function runSuite() {
         const res = await httpRequest(baseUrl, 'POST', removedEp, { body: {} });
         assert.equal(res.status, 404, `${removedEp} debe responder 404 tras su retirada`);
       }
+    });
+
+    await test('La nueva autorización exige ADMIN y falla cerrada mientras se verifica la transacción', async () => {
+      const endpoint = '/api/admin/cambios/sol-sintetica/aprobar';
+      const ordinary = await httpRequest(baseUrl, 'POST', endpoint, { headers: { Authorization: `Bearer ${userToken}` }, body: {} });
+      assert.equal(ordinary.status, 403);
+      const admin = await httpRequest(baseUrl, 'POST', endpoint, { headers: { Authorization: `Bearer ${adminToken}` }, body: {} });
+      assert.equal(admin.status, 503);
+      assert.equal(admin.body.code, 'APROBACION_CAMBIO_NO_DISPONIBLE');
     });
 
     await test('R-04.4 /api/analizar-parte-medico desmantelado permanentemente (HTTP 410 Gone)', async () => {
@@ -552,17 +561,17 @@ async function runSuite() {
     console.log('\n--- R-05: Sellado Criptográfico SHA-256 + HMAC (v2), Inmutabilidad y Compatibilidad v1 ---');
     await test('R-05.1 Sellado /api/documentos/sellar exige ADMIN, garantiza inmutabilidad (409) y verificación detecta alteración', async () => {
       const documentoBase = {
-        id: 'DOC-TEST-001',
-        solicitudId: 'SOL-TEST-001',
+        id: 'doc-mod-us-TEST-001',
+        solicitudId: 'mod-us-2026-12-01',
         tipoCambio: 'INTERCAMBIO',
         cuadranteId: 'cuad-2026-12',
         fechaEmision: '2026-11-27T12:00:00.000Z',
         fechaServicioA: '2026-12-01',
         slotTipoA: 'TITULAR',
-        personaA: { id: 'pers-ug-101', nombre: 'GARCIA TEST', empleo: 'ROL 1', grupo: 'U.G.' },
+        personaA: { id: 'US_ADMIN', nombre: 'GARCIA TEST', empleo: 'ROL 1', grupo: 'U.G.' },
         fechaServicioB: '2026-12-05',
         slotTipoB: 'TITULAR',
-        personaB: { id: 'pers-ug-202', nombre: 'LOPEZ TEST', empleo: 'ROL 2', grupo: 'U.G.' },
+        personaB: { id: 'US_PERSONAL', nombre: 'LOPEZ TEST', empleo: 'ROL 2', grupo: 'U.G.' },
         detalles: 'Permuta ordinaria de servicio',
       };
 
@@ -572,6 +581,14 @@ async function runSuite() {
         body: { documento: documentoBase, prefijo: 'CSV' },
       });
       assert.equal(forbiddenSeal.status, 403);
+
+      // Una solicitud de cambio no puede sellarse fuera de la transacción.
+      const pausedSeal = await httpRequest(baseUrl, 'POST', '/api/documentos/sellar', {
+        headers: { Authorization: `Bearer ${adminToken}` },
+        body: { documento: { ...documentoBase, id: 'doc-cambio-test', solicitudId: 'cambio-test' } },
+      });
+      assert.equal(pausedSeal.status, 503);
+      assert.equal(pausedSeal.body.code, 'APROBACION_CAMBIO_PAUSADA');
 
       // Admin sella documento -> 201
       const sealed = await httpRequest(baseUrl, 'POST', '/api/documentos/sellar', {
@@ -932,10 +949,9 @@ async function runSuite() {
       assert.ok(!src.includes('rol === undefined'), 'No debe existir bypass de administrador por rol === undefined');
     });
 
-    await test('R-15.3 Servicios cliente de correo y push adjuntan buildAuthenticatedHeaders()', () => {
+    await test('R-15.3 Servicio cliente de correo adjunta buildAuthenticatedHeaders()', () => {
       for (const rel of [
         'src/services/emailCambioEnvioService.ts',
-        'src/services/pushNotificationService.ts',
       ]) {
         const src = readRepoFile(rel);
         assert.ok(src.includes('buildAuthenticatedHeaders'), `${rel} debe usar buildAuthenticatedHeaders`);
@@ -952,8 +968,10 @@ async function runSuite() {
       assert.ok(cs.includes("'documentos_cambio_firmados'"));
       const idx = cs.indexOf('export const aceptarContraofertaSolicitante');
       assert.ok(idx > -1);
-      const bodySlice = cs.slice(idx, idx + 4500);
-      assert.ok(bodySlice.includes('saveLocalCache('), 'aceptarContraofertaSolicitante debe llamar a saveLocalCache()');
+      const bodySlice = cs.slice(idx, cs.indexOf('export const cancelarSolicitudCambio', idx));
+      assert.ok(bodySlice.includes('ejecutarTransicion('), 'la aceptación debe usar el ejecutor transaccional');
+      const executor = cs.slice(cs.indexOf('const ejecutarTransicion'), idx);
+      assert.ok(executor.indexOf('await motor(') < executor.indexOf('saveLocalCache('), 'la caché se guarda solo después de confirmar');
     });
 
     // -----------------------------------------------------------------------

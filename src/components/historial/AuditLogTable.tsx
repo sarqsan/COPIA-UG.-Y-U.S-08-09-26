@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { AuditLog, TipoAccionAudit } from '../../types';
+import { AuditLog } from '../../types';
+import { maskPersonalLabel } from '../../utils/personalDisplayPrivacy';
 import { formatFecha, formatAccionAudit } from '../../utils/formatters';
-import { Shield, Filter, Search, UserCheck, Calendar, ArrowRight } from 'lucide-react';
+import { Shield, Search } from 'lucide-react';
 
 interface AuditLogTableProps {
   logs: AuditLog[];
@@ -16,13 +17,12 @@ export const AuditLogTable: React.FC<AuditLogTableProps> = ({ logs }) => {
 
   const logsFiltrados = logs.filter((log) => {
     if (filtroAccion !== 'TODAS' && log.accion !== filtroAccion) return false;
-    if (filtroAdmin !== 'TODOS' && log.adminNombre !== filtroAdmin) return false;
+    if (filtroAdmin !== 'TODOS' && log.adminNombre !== adminsUnicos[Number(filtroAdmin)]) return false;
     if (searchQuery) {
       const q = searchQuery.toLowerCase();
-      const matchDetalles = log.detalles?.toLowerCase().includes(q);
-      const matchPersona = log.personaNombre?.toLowerCase().includes(q);
-      const matchAdmin = log.adminNombre?.toLowerCase().includes(q);
-      if (!matchDetalles && !matchPersona && !matchAdmin) return false;
+      const matchPersona = maskPersonalLabel(log.personaNombre).toLowerCase().includes(q);
+      const matchAdmin = maskPersonalLabel(log.adminNombre).toLowerCase().includes(q);
+      if (!matchPersona && !matchAdmin) return false;
     }
     return true;
   });
@@ -36,7 +36,7 @@ export const AuditLogTable: React.FC<AuditLogTableProps> = ({ logs }) => {
           <input
             id="input-search-audit"
             type="text"
-            placeholder="Buscar por detalle, persona o administrador..."
+            placeholder="Buscar por persona o administrador parcialmente oculto..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="w-full rounded-xl border border-slate-200 bg-slate-50/50 py-2 pl-10 pr-4 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-slate-400 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-800 dark:text-white"
@@ -52,9 +52,9 @@ export const AuditLogTable: React.FC<AuditLogTableProps> = ({ logs }) => {
             className="rounded-lg border border-slate-200 bg-slate-50/50 px-2.5 py-2 text-xs font-medium text-slate-800 focus:outline-none dark:border-slate-800 dark:bg-slate-800 dark:text-slate-200"
           >
             <option value="TODOS">Todos los administradores</option>
-            {adminsUnicos.map((admin) => (
-              <option key={admin} value={admin}>
-                {admin}
+            {adminsUnicos.map((admin, index) => (
+              <option key={index} value={String(index)}>
+                {maskPersonalLabel(admin)} · {index + 1}
               </option>
             ))}
           </select>
@@ -106,7 +106,7 @@ export const AuditLogTable: React.FC<AuditLogTableProps> = ({ logs }) => {
                 return (
                   <tr
                     key={logKey}
-                    id={`row-audit-${logKey}`}
+                    id={`row-audit-${index}`}
                     className="transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
                   >
                     {/* Timestamp */}
@@ -118,10 +118,10 @@ export const AuditLogTable: React.FC<AuditLogTableProps> = ({ logs }) => {
                     <td className="px-4 py-3.5 whitespace-nowrap">
                       <div className="flex items-center gap-2">
                         <span className="flex h-6 w-6 items-center justify-center rounded-full bg-purple-100 text-[10px] font-bold text-purple-900 dark:bg-purple-950 dark:text-purple-300">
-                          {log.adminNombre.charAt(0)}
+                          {maskPersonalLabel(log.adminNombre).charAt(0)}
                         </span>
                         <span className="font-bold text-slate-900 dark:text-white">
-                          {log.adminNombre}
+                          {maskPersonalLabel(log.adminNombre)}
                         </span>
                       </div>
                     </td>
@@ -131,7 +131,7 @@ export const AuditLogTable: React.FC<AuditLogTableProps> = ({ logs }) => {
                       <span
                         className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${accionInfo.badgeColor}`}
                       >
-                        {accionInfo.label}
+                        {accionInfo.label === log.accion ? 'Otra acción' : accionInfo.label}
                       </span>
                     </td>
 
@@ -139,7 +139,7 @@ export const AuditLogTable: React.FC<AuditLogTableProps> = ({ logs }) => {
                     <td className="px-4 py-3.5 whitespace-nowrap">
                       {log.personaNombre ? (
                         <span className="font-semibold text-slate-800 dark:text-slate-200">
-                          {log.personaNombre}
+                          {maskPersonalLabel(log.personaNombre)}
                         </span>
                       ) : (
                         <span className="text-slate-400 italic">-</span>
@@ -148,26 +148,7 @@ export const AuditLogTable: React.FC<AuditLogTableProps> = ({ logs }) => {
 
                     {/* Detalles & Cambios */}
                     <td className="px-5 py-3.5 text-slate-600 dark:text-slate-300">
-                      <p className="leading-relaxed">{log.detalles}</p>
-                      {log.cambios && log.cambios.length > 0 && (
-                        <div className="mt-1 flex flex-wrap gap-2 text-[11px]">
-                          {log.cambios.map((c, i) => (
-                            <span
-                              key={i}
-                              className="inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-700 dark:bg-slate-800 dark:text-slate-300"
-                            >
-                              <span>{c.campo}:</span>
-                              <span className="text-rose-600 line-through">
-                                {String(c.anterior)}
-                              </span>
-                              <ArrowRight className="h-3 w-3 text-slate-400" />
-                              <span className="text-emerald-600 font-bold">
-                                {String(c.nuevo)}
-                              </span>
-                            </span>
-                          ))}
-                        </div>
-                      )}
+                      <p className="leading-relaxed">Detalles y valores históricos ocultos por privacidad.</p>
                     </td>
                   </tr>
                 );

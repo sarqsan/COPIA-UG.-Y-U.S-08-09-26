@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { formatFecha } from '../../utils/formatters';
 import { getCuadranteDisplayAlias } from '../../utils/cuadranteDisplayHelper';
+import { maskPersonalLabel } from '../../utils/personalDisplayPrivacy';
 
 interface DetalleDiasConsumidosModalProps {
   persona: Persona;
@@ -98,7 +99,7 @@ export const DetalleDiasConsumidosModal: React.FC<DetalleDiasConsumidosModalProp
                 </span>
               </div>
               <p className="text-[10px] sm:text-xs text-slate-500 font-mono mt-0.5 truncate">
-                <strong className="text-slate-700 dark:text-slate-300">{getApprovedAliasUS(persona)}</strong> ({persona.empleo}) • Año {balance.anio}
+                <strong className="text-slate-700 dark:text-slate-300">{maskPersonalLabel(getApprovedAliasUS(persona))}</strong> ({persona.empleo}) • Año {balance.anio}
               </p>
             </div>
           </div>
@@ -288,7 +289,7 @@ export const DetalleDiasConsumidosModal: React.FC<DetalleDiasConsumidosModalProp
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
                 <h3 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
                   <FileText className="w-3.5 h-3.5 text-teal-600" />
-                  <span>Permisos y Solicitudes de {getCuadranteDisplayAlias(persona, 'US', { isAdmin })} ({solicitudesPersona.length})</span>
+                  <span>Permisos y Solicitudes de {maskPersonalLabel(getCuadranteDisplayAlias(persona, 'US', { isAdmin }))} ({solicitudesPersona.length})</span>
                 </h3>
                 {isAdmin && (
                   <span className="text-[10px] text-teal-600 dark:text-teal-400 font-semibold">
@@ -326,7 +327,7 @@ export const DetalleDiasConsumidosModal: React.FC<DetalleDiasConsumidosModalProp
                       </div>
                       <p className="text-[11px] text-slate-600 dark:text-slate-400">
                         {s.diasConsumibles ?? s.fechasAfectadas.length} días computables ({ (s.diasConsumibles ?? s.fechasAfectadas.length) * HORAS_POR_DIA_AUSENCIA_O_PRESENTE}h)
-                        {s.motivo && <span className="italic ml-1.5 font-normal">"{s.motivo}"</span>}
+                        {s.motivo && <span className="italic ml-1.5 font-normal">Motivo registrado; oculto en pantalla</span>}
                       </p>
                     </div>
 
@@ -484,7 +485,7 @@ export const DetalleDiasConsumidosModal: React.FC<DetalleDiasConsumidosModalProp
 
                         {item.motivo && (
                           <p className="text-[11px] text-slate-500 dark:text-slate-400 italic">
-                            "{item.motivo}"
+                            Motivo registrado; oculto en pantalla
                           </p>
                         )}
                       </div>

@@ -20,7 +20,7 @@ import { generateTestKeyPair, buildTokenSet } from './tokenFactory.mjs';
 import { seedSyntheticData } from './seed.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const PORT = 3100;
+const PORT = 3101;
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 
 const fail = (msg, code = 1) => {
@@ -95,14 +95,23 @@ const server = spawn('npx', ['tsx', 'tests/e2e/e2eServer.ts'], {
   cwd: ROOT,
   env: { ...process.env, ...serverEnv },
   stdio: ['ignore', 'pipe', 'pipe'],
+  detached: process.platform !== 'win32',
 });
 let serverLog = '';
 server.stdout.on('data', (d) => (serverLog += d.toString()));
 server.stderr.on('data', (d) => (serverLog += d.toString()));
 
+const stopServer = () => {
+  if (!server.pid) return;
+  try {
+    if (process.platform === 'win32') server.kill('SIGTERM');
+    else process.kill(-server.pid, 'SIGTERM');
+  } catch { /* El proceso ya terminó. */ }
+};
+
 const shutdown = (code) => {
   try {
-    server.kill('SIGTERM');
+    stopServer();
   } catch {
     // ya estaba muerto
   }
@@ -116,7 +125,7 @@ if (!up) {
   console.error('[e2e] Log del servidor:\n' + serverLog.split('\n').slice(-40).join('\n'));
   shutdown(3);
 }
-// Diagnóstico previo (node, mismo emulador): estado de la resolución Zero-IAM con RS256.
+// Diagnóstico previo de reglas y autenticación con claves sintéticas.
 try {
   const base = `http://127.0.0.1:8080/v1/projects/${E2E_PROJECT_ID}/databases/(default)/documents`;
   const adminToken = manifest.tokens['e2eadmin'].idToken;
@@ -150,16 +159,17 @@ try {
 
 console.log('[e2e] Servidor listo. Ejecutando Playwright…');
 
-const exitCode = await run('npx', ['playwright', 'test', '--config', 'playwright.config.ts'], {
+const playwrightArgs = ['playwright', 'test', '--config', 'playwright.config.ts'];
+if (process.env.E2E_GREP) playwrightArgs.push('--grep', process.env.E2E_GREP);
+const exitCode = await run('npx', playwrightArgs, {
   E2E_BASE_URL: BASE_URL,
   E2E_ARTIFACT_DIR: artifactDir,
   E2E_PROJECT_ID,
 });
 
 try {
-  server.kill('SIGTERM');
+  stopServer();
   await new Promise((r) => setTimeout(r, 1500));
-  if (!server.killed) server.kill('SIGKILL');
 } catch {
   // ignorado
 }

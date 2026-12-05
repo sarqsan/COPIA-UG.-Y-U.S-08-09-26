@@ -223,7 +223,7 @@ test('FR-10 Orden Complementaria + Ampliación Alias (Zero-IAM): /cuentas/{uid},
     !personasBlock.includes('isSameUnit'),
     '/personas/{personaId} no debe permitir lectura directa de terceros por coincidencia de unidad'
   );
-  assert.ok(personasBlock.includes('allow create, update: if isAdmin();'));
+  assert.ok(personasBlock.includes('allow create, update: if sinRestauracionActiva() && isAdmin();'));
   assert.ok(personasBlock.includes('allow delete: if false;'));
 
   const aliasBlock = extractMatchBlock(rules, 'match /decisiones_alias/{uid}');
@@ -293,14 +293,14 @@ test('FR-12 C-03: ausencias_us permite creación con PENDIENTE_ADMIN (y retrocom
   assert.ok(ausCreateHelper.includes("'PENDIENTE_ADMIN'"), 'ausencias_us debe permitir estado PENDIENTE_ADMIN en create');
   assert.ok(ausCreateHelper.includes("'PENDIENTE'"), 'ausencias_us debe conservar retrocompatibilidad con PENDIENTE');
   assert.ok(ausCreateHelper.includes('adminResolucionNombre'), 'ausencias_us debe bloquear inyección de campos de resolución admin');
-  assert.ok(ausBlock.includes('allow update: if isAdmin();'), 'ausencias_us debe impedir auto-aprobación en update');
+  assert.ok(ausBlock.includes('allow update: if sinRestauracionActiva() && isAdmin();'), 'ausencias_us debe impedir auto-aprobación en update');
   assert.ok(ausBlock.includes('allow delete: if false;'), 'ausencias_us debe preservar historial (delete: false)');
 });
 
 test('FR-13 C-04: imaginarias_activadas_us explícitamente gobernada en firestore.rules junto a compensacion_imaginarias_us (single-pass)', () => {
   const actBlock = extractMatchBlock(rules, 'match /imaginarias_activadas_us/{compId}');
   assert.ok(actBlock.includes('allow read: if canAccessAdminOrUS();'));
-  assert.ok(actBlock.includes('allow create, update: if isAdmin();'));
+  assert.ok(actBlock.includes('allow create, update: if sinRestauracionActiva() && isAdmin();'));
   assert.ok(actBlock.includes('allow delete: if false;'));
 
   const legBlock = extractMatchBlock(rules, 'match /compensacion_imaginarias_us/{compId}');

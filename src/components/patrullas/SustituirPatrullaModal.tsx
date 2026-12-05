@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { maskPersonalLabel } from '../../utils/personalDisplayPrivacy';
 import { Persona } from '../../types';
 import { Patrulla } from '../../types/patrullaTypes';
 import {
@@ -209,7 +210,7 @@ export const SustituirPatrullaModal: React.FC<SustituirPatrullaModalProps> = ({
               <div className="text-slate-800 dark:text-slate-200">
                 Usuario a sustituir:{' '}
                 <strong className="text-amber-700 dark:text-amber-400">
-                  {patrulla.personaNombre}
+                  {maskPersonalLabel(patrulla.personaNombre)}
                 </strong>{' '}
                 ({patrulla.personaEmpleo})
               </div>
@@ -307,7 +308,7 @@ export const SustituirPatrullaModal: React.FC<SustituirPatrullaModalProps> = ({
                           />
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="truncate">{c.personaNombre}</span>
+                              <span className="truncate">{maskPersonalLabel(c.personaNombre)} · {index + 1}</span>
                               <span className="rounded bg-slate-100 px-1 py-0.2 text-[9px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                                 {c.empleo}
                               </span>
@@ -343,7 +344,7 @@ export const SustituirPatrullaModal: React.FC<SustituirPatrullaModalProps> = ({
                 <ShieldAlert className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
                 <span>
                   Se aplicará <strong>cambio directo de Administrador</strong> para{' '}
-                  <strong>{candidatoSeleccionado.personaNombre}</strong> omitiendo la restricción:{' '}
+                  <strong>{maskPersonalLabel(candidatoSeleccionado.personaNombre)}</strong> omitiendo la restricción:{' '}
                   {candidatoSeleccionado.motivoNoDisponible}.
                 </span>
               </div>

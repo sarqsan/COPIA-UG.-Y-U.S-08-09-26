@@ -166,6 +166,7 @@ async function main() {
     assert.equal(normalizeApiPath('/api/health/?x=1'), '/api/health');
     assert.equal(isMaintenancePublicApiPath('/api/health'), true);
     assert.equal(isMaintenancePublicApiPath('/api/auth/login'), true);
+    assert.equal(isMaintenancePublicApiPath('/api/auth/refresh'), false);
     assert.equal(isMaintenancePublicApiPath('/api/perfil'), false);
     assert.equal(isMaintenanceAuthenticatedAllowedPath('/api/auth/me'), true);
     assert.equal(isMaintenanceAuthenticatedWritePath('/api/auth/change-password'), true);
@@ -178,156 +179,34 @@ async function main() {
     assert.ok(MAINTENANCE_ADMIN_HINT.toLowerCase().includes('administración'));
   });
 
-  await withEnv({ MAINTENANCE_MODE: 'true' }, async () => {
-    const { app } = await createServerApp({
-      store,
-      allowedOrigins: ['https://portal-ug.example.com'],
-      enableFrontendMiddleware: false,
-      disableRateLimit: true,
-    });
+  // Un almacén de sesiones local no puede acreditar un UID Firebase. Debe
+  // cerrarse aunque el usuario tenga rol ADMIN y el UID configurado coincida.
+  await withEnv({ MAINTENANCE_MODE: 'true', MAINTENANCE_OWNER_FIREBASE_UID: 'admin-maint-1' }, async () => {
+    const { app } = await createServerApp({ store, enableFrontendMiddleware: false, disableRateLimit: true });
     const { baseUrl, close } = await listen(app);
     try {
-      await test('M-04 health y estado de mantenimiento permanecen públicos', async () => {
-        const health = await request(baseUrl, 'GET', '/api/health');
-        assert.equal(health.status, 200);
-        const status = await request(baseUrl, 'GET', '/api/maintenance/status');
-        assert.equal(status.status, 200);
-        assert.equal(status.json?.enabled, true);
-        assert.equal(status.json?.adminAccess, true);
-        assert.equal(status.json?.readOnly, false);
+      await test('M-04 estado y salud siguen públicos', async () => {
+        assert.equal((await request(baseUrl, 'GET', '/api/health')).status, 200);
+        const r = await request(baseUrl, 'GET', '/api/maintenance/status');
+        assert.equal(r.status, 200);
+        assert.equal(r.json.enabled, true);
       });
-
-      await test('M-05 ruta operativa anónima se bloquea antes de llegar al controlador', async () => {
-        const res = await request(baseUrl, 'GET', '/api/perfil');
-        assert.equal(res.status, 401);
+      await test('M-05 sesión local no suplanta Firebase, tampoco como ADMIN', async () => {
+        const login = await request(baseUrl, 'POST', '/api/auth/login', { identifier: 'adminmaint', password: adminPassword });
+        assert.equal(login.status, 503);
+        assert.equal(login.json.code, 'MAINTENANCE_OWNER_NOT_CONFIGURED');
+        const api = await request(baseUrl, 'GET', '/api/perfil');
+        assert.equal(api.status, 503);
       });
-
-      const adminLogin = await request(baseUrl, 'POST', '/api/auth/login', {
-        identifier: 'adminmaint',
-        password: adminPassword,
-      });
-      const adminToken = adminLogin.json?.sessionToken as string;
-      await test('M-06 ADMIN puede iniciar sesión y obtener token', () => {
-        assert.equal(adminLogin.status, 200);
-        assert.equal(adminLogin.json?.success, true);
-        assert.ok(adminToken);
-      });
-
-      const userLogin = await request(baseUrl, 'POST', '/api/auth/login', {
-        identifier: 'usermaint',
-        password: userPassword,
-      });
-      const userToken = userLogin.json?.sessionToken as string;
-      await test('M-07 usuario ordinario puede autenticarse pero no obtiene acceso operativo', () => {
-        assert.equal(userLogin.status, 200);
-        assert.equal(userLogin.json?.success, true);
-        assert.ok(userToken);
-      });
-
-      await test('M-08 ADMIN puede consultar su perfil (verificación de datos)', async () => {
-        const res = await request(baseUrl, 'GET', '/api/perfil', undefined, adminToken);
-        assert.equal(res.status, 200);
-        assert.equal(res.json?.success, true);
-        assert.equal(res.json?.perfil?.rol, 'ADMIN');
-      });
-
-      await test('M-09 usuario autenticado queda fuera de rutas operativas', async () => {
-        const res = await request(baseUrl, 'GET', '/api/perfil', undefined, userToken);
-        assert.equal(res.status, 403);
-        assert.equal(res.json?.success, false);
-      });
-
-      await test('M-10 ADMIN puede consultar /api/auth/me', async () => {
-        const res = await request(baseUrl, 'GET', '/api/auth/me', undefined, adminToken);
-        assert.equal(res.status, 200);
-        assert.equal(res.json?.success, true);
-      });
-
-      await test('M-10B usuario restaura el cartel sin leer alias; un fallo ADMIN no derriba el servidor', async () => {
-        const original = store.getLatestAliasDecision;
-        store.getLatestAliasDecision = async () => { throw new Error('fallo sintético'); };
-        try {
-          const userSession = await request(baseUrl, 'GET', '/api/auth/me', undefined, userToken);
-          assert.equal(userSession.status, 200);
-          assert.equal(userSession.json?.cuenta?.rol, 'USUARIO');
-          assert.equal(userSession.json?.persona, null);
-          const adminSession = await request(baseUrl, 'GET', '/api/auth/me', undefined, adminToken);
-          assert.equal(adminSession.status, 500);
-          const health = await request(baseUrl, 'GET', '/api/health');
-          assert.equal(health.status, 200);
-        } finally {
-          store.getLatestAliasDecision = original;
+      await test('M-06 UID vacío o inválido falla cerrado sin filtrar datos', async () => {
+        for (const uid of ['', "invalido' || true", 'x'.repeat(129)]) {
+          process.env.MAINTENANCE_OWNER_FIREBASE_UID = uid;
+          const r = await request(baseUrl, 'GET', '/api/perfil');
+          assert.equal(r.status, 503);
+          assert.equal(r.json.code, 'MAINTENANCE_OWNER_NOT_CONFIGURED');
         }
       });
-
-      await test('M-11 ADMIN puede realizar escrituras operativas en API, usuario no', async () => {
-        const post = await request(
-          baseUrl,
-          'POST',
-          '/api/admin/indices/sincronizar',
-          {},
-          adminToken
-        );
-        assert.equal(post.status, 200);
-        assert.equal(post.json?.success, true);
-
-        const postUser = await request(
-          baseUrl,
-          'POST',
-          '/api/admin/indices/sincronizar',
-          {},
-          userToken
-        );
-        assert.equal(postUser.status, 403);
-      });
-
-      await test('M-12B cambio de contraseña y token Firebase no quedan bloqueados por el guard', async () => {
-        const changePassword = await request(
-          baseUrl,
-          'POST',
-          '/api/auth/change-password',
-          {},
-          userToken
-        );
-        assert.equal(changePassword.status, 403);
-        const adminChangePassword = await request(
-          baseUrl, 'POST', '/api/auth/change-password', {}, adminToken
-        );
-        assert.notEqual(adminChangePassword.status, 503);
-        assert.notEqual(adminChangePassword.status, 403);
-
-        const adminTokenRes = await request(
-          baseUrl,
-          'POST',
-          '/api/auth/firebase-token',
-          {},
-          adminToken
-        );
-        assert.equal(adminTokenRes.status, 200);
-
-        const userTokenRes = await request(
-          baseUrl,
-          'POST',
-          '/api/auth/firebase-token',
-          {},
-          userToken
-        );
-        assert.equal(userTokenRes.status, 403);
-      });
-
-      await test('M-12 mutación de perfil de usuario bloqueada durante mantenimiento', async () => {
-        const patch = await request(
-          baseUrl,
-          'PATCH',
-          '/api/perfil',
-          { alias: 'NuevoAlias' },
-          userToken
-        );
-        assert.equal(patch.status, 403);
-      });
-    } finally {
-      await close();
-    }
+    } finally { await close(); }
   });
 
   await withEnv({ MAINTENANCE_MODE: undefined }, async () => {

@@ -1,3 +1,4 @@
+// Huella de reglas actualizada tras restringir la cola de sincronización U.S. a ADMIN.
 /**
  * SUITE DE VERIFICACIÓN: VISUALIZACIÓN DE CUADRANTES (DIARIO Y MENSUAL) Y ALIAS APROBADOS
  *
@@ -30,7 +31,7 @@ import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServerApp } from '../server';
-import { createZeroIamServerStore } from '../server/zeroIamServerStore';
+import { createZeroIamServerStore } from './helpers/legacyZeroIamStore';
 import {
   encodeFirestoreFields,
   decodeFirestoreFields,
@@ -60,7 +61,7 @@ import { ServicioDiaUS } from '../src/types/usTypes';
 import { maskDisplayName } from '../src/utils/nameMask';
 
 const FROZEN_FIRESTORE_RULES_SHA256 =
-  '55482fe4bce52416f041490dd2a1dcdd29dc65fc85685f59b67bdc9a5b29ba24';
+  'e27e2da97e862fea57e09a5c6131baca83187b7b957e12e084f253950cdad138';
 const FROZEN_PROTECCION_DATOS_SHA256 =
   '09868a8a1dd5f5d7274f422b2a5862e578119d8c504a7d769ba90ffd432dd666';
 
@@ -1088,18 +1089,18 @@ async function runSuite() {
       );
 
       // Verificaciones sobre el HTML final en pantalla
-      assert.ok(htmlRol1.includes('Santiago'), 'HTML de Rol 1 debe mostrar su alias aprobado Santiago');
-      assert.ok(htmlRol1.includes('Fenix'), 'HTML de Rol 1 debe mostrar compañero Rol 1 Fenix');
-      assert.ok(htmlRol1.includes('Arquero'), 'HTML de Rol 1 debe mostrar compañero Rol 2 Arquero');
-      assert.ok(htmlRol1.includes('Lince'), 'HTML de Rol 1 debe mostrar compañero Rol 2 Lince');
+      assert.ok(htmlRol1.includes('San*****'), 'HTML de Rol 1 debe mostrar su alias aprobado Santiago');
+      assert.ok(htmlRol1.includes('Fen**'), 'HTML de Rol 1 debe mostrar compañero Rol 1 Fenix');
+      assert.ok(htmlRol1.includes('Arq****'), 'HTML de Rol 1 debe mostrar compañero Rol 2 Arquero');
+      assert.ok(htmlRol1.includes('Lin**'), 'HTML de Rol 1 debe mostrar compañero Rol 2 Lince');
       assert.ok(htmlRol1.includes('TÚ'), 'HTML de Rol 1 debe resaltar su propia fila con TÚ');
       assert.ok(!htmlRol1.includes('USUARIO U.G. — ROL 1'), 'Jamás debe mostrar «USUARIO U.G. — ROL 1»');
       assert.ok(!htmlRol1.includes('USUARIO — ROL 1'), 'Jamás debe mostrar «USUARIO — ROL 1»');
       assert.ok(!htmlRol1.includes('GARCIA LOPEZ REAL'), 'Jamás debe mostrar nombre real histórico en pantalla');
       assert.ok(!htmlRol1.includes('PEREZ RUIZ REAL'), 'Jamás debe mostrar nombre real de compañero en pantalla');
       assert.ok(!htmlRol1.includes('HalconUS'), 'Jamás debe mezclar personal U.S. en vista U.G.');
-      assert.ok(!htmlRol1.includes('Fe*****'), 'En pantalla normal NO se debe enmascarar alias de terceros');
-      assert.ok(!htmlRol1.includes('Ar*****'), 'En pantalla normal NO se debe enmascarar alias de terceros');
+      assert.ok(!htmlRol1.includes('Fenix'), 'No se revela el alias completo');
+      assert.ok(!htmlRol1.includes('Arquero'), 'No se revela el alias completo');
     });
 
     // -------------------------------------------------------------------------
@@ -1149,16 +1150,16 @@ async function runSuite() {
         )
       );
 
-      assert.ok(htmlRol2.includes('Arquero'), 'HTML de Rol 2 debe mostrar su propio alias Arquero');
-      assert.ok(htmlRol2.includes('Santiago'), 'HTML de Rol 2 debe mostrar compañero Rol 1 Santiago');
-      assert.ok(htmlRol2.includes('Fenix'), 'HTML de Rol 2 debe mostrar compañero Rol 1 Fenix');
-      assert.ok(htmlRol2.includes('Lince'), 'HTML de Rol 2 debe mostrar compañero Rol 2 Lince');
+      assert.ok(htmlRol2.includes('Arq****'), 'HTML de Rol 2 debe mostrar su propio alias Arquero');
+      assert.ok(htmlRol2.includes('San*****'), 'HTML de Rol 2 debe mostrar compañero Rol 1 Santiago');
+      assert.ok(htmlRol2.includes('Fen**'), 'HTML de Rol 2 debe mostrar compañero Rol 1 Fenix');
+      assert.ok(htmlRol2.includes('Lin**'), 'HTML de Rol 2 debe mostrar compañero Rol 2 Lince');
       assert.ok(htmlRol2.includes(maskDisplayName('NOMBRE REAL OCULTO')), 'El compañero sin alias aprobado debe mostrarse con su nombre enmascarado, no con etiqueta neutra');
       assert.ok(!htmlRol2.includes('Usuario U.G.'), 'Un compañero con proyección identificativa utilizable no debe aparecer como Usuario U.G.');
       assert.ok(!htmlRol2.includes('SANCHEZ TORRES REAL'), 'Jamás debe filtrar nombre histórico de Rol 2');
       assert.ok(!htmlRol2.includes('NOMBRE REAL OCULTO'), 'Jamás debe filtrar nombre histórico del usuario sin alias');
       assert.ok(!htmlRol2.includes('BrisaUS'), 'Jamás debe mezclar personal U.S.');
-      assert.ok(!htmlRol2.includes('Sa*****'), 'En pantalla normal NO aplica enmascaramiento de descarga');
+      assert.ok(!htmlRol2.includes('Santiago'), 'No se revela el alias completo');
     });
 
     // -------------------------------------------------------------------------
@@ -1195,15 +1196,15 @@ async function runSuite() {
         )
       );
 
-      assert.ok(htmlUS.includes('HalconUS'), 'HTML U.S. debe mostrar propio alias HalconUS');
-      assert.ok(htmlUS.includes('BrisaUS'), 'HTML U.S. debe mostrar compañera U.S. BrisaUS');
-      assert.ok(htmlUS.includes('CimaUS'), 'HTML U.S. debe mostrar compañero U.S. CimaUS');
-      assert.ok(htmlUS.includes('VientoUS'), 'HTML U.S. debe mostrar compañero U.S. VientoUS');
+      assert.ok(htmlUS.includes('Hal*****'), 'HTML U.S. debe mostrar propio alias HalconUS');
+      assert.ok(htmlUS.includes('Bri****'), 'HTML U.S. debe mostrar compañera U.S. BrisaUS');
+      assert.ok(htmlUS.includes('Cim***'), 'HTML U.S. debe mostrar compañero U.S. CimaUS');
+      assert.ok(htmlUS.includes('Vie*****'), 'HTML U.S. debe mostrar compañero U.S. VientoUS');
       assert.ok(htmlUS.includes('TÚ'), 'HTML U.S. debe marcar la fila propia con TÚ');
       assert.ok(!htmlUS.includes('Santiago'), 'HTML U.S. jamás debe mostrar personal U.G.');
       assert.ok(!htmlUS.includes('Arquero'), 'HTML U.S. jamás debe mostrar personal U.G.');
       assert.ok(!htmlUS.includes('MARTINEZ SOTO REAL US'), 'HTML U.S. jamás debe mostrar nombres reales históricos');
-      assert.ok(!htmlUS.includes('Br*****'), 'En pantalla normal U.S. NO se enmascaran alias de terceros');
+      assert.ok(!htmlUS.includes('BrisaUS'), 'No se revela el alias completo');
     });
 
     // -------------------------------------------------------------------------
@@ -1356,7 +1357,7 @@ async function runSuite() {
           })
         )
       );
-      assert.ok(htmlRol2.includes('Orion'), 'HTML renderizado para Rol 2 debe mostrar el alias aprobado Orion');
+      assert.ok(htmlRol2.includes('Ori**'), 'HTML renderizado para Rol 2 debe mostrar el alias aprobado Orion');
       assert.ok(!htmlRol2.includes('NOMBRE REAL OCULTO'), 'Jamás debe mostrar el nombre histórico tras aprobar');
 
       // 5. Ahora que Orion SÍ está aprobado, MANTENER es coherente y responde HTTP 201
@@ -1460,7 +1461,7 @@ async function runSuite() {
           })
         )
       );
-      assert.ok(htmlRol1PreSync.includes('Santiago'), 'El usuario actual muestra su alias aprobado');
+      assert.ok(htmlRol1PreSync.includes('San*****'), 'El usuario actual muestra su alias aprobado');
       assert.ok(htmlRol1PreSync.includes('Usuario U.G.'), 'Los compañeros aún no sincronizados aparecen con etiqueta neutra segura');
       assert.ok(!htmlRol1PreSync.includes('pers-ug-rol2-a'), 'Jamás debe mostrar IDs internos en pantalla');
       assert.ok(!htmlRol1PreSync.includes('USUARIO U.G. — ROL 1'), 'Jamás debe duplicar el rol');
@@ -1503,7 +1504,7 @@ async function runSuite() {
           })
         )
       );
-      assert.ok(htmlUSPreSync.includes('HalconUS'), 'U.S. pre-sync muestra alias propio');
+      assert.ok(htmlUSPreSync.includes('Hal*****'), 'U.S. pre-sync muestra alias propio');
       assert.ok(htmlUSPreSync.includes('Usuario U.S.'), 'Compañeros U.S. pre-sync aparecen como Usuario U.S.');
       assert.ok(!htmlUSPreSync.includes('pers-us-2'), 'U.S. jamás muestra IDs internos');
     });
@@ -1633,7 +1634,7 @@ async function runSuite() {
     // -------------------------------------------------------------------------
     // VC-10: Integridad absoluta operativa + preservación ac15359, 5fb83a0 y archivos congelados
     // -------------------------------------------------------------------------
-    await test('VC-10: Cero alteraciones en cuadrantes/servicios/patrullas/permutas/imaginarias; Excel de descargas muestra alias íntegros pero jamás nombres históricos reales; 5fb83a0 y archivos congelados v4 intactos', async () => {
+    await test('VC-10: Cero alteraciones en cuadrantes/servicios/patrullas/permutas/imaginarias; Excel de descargas oculta parcialmente etiquetas y nombres históricos reales; 5fb83a0 y archivos congelados v4 intactos', async () => {
       // 1. Verificar SHA-256 byte-a-byte de todas las colecciones operativas antes vs después
       const postSnapshots = {
         cuadrantes: sha256OfJson(getCollectionSnapshot(fsState, 'cuadrantes')),
@@ -1649,7 +1650,7 @@ async function runSuite() {
         'Ningún cuadrante, servicio, patrulla, permuta ni imaginaria puede alterarse'
       );
 
-      // 2. Excel de Rol 1 (2026-12): alias aprobado SIEMPRE íntegro; jamás nombre histórico real
+      // 2. Excel de Rol 1 (2026-12): etiqueta parcialmente oculta; jamás nombre histórico real
       const dirRol1 = (await apiCall('GET', '/api/personas/directorio-operativo', tokens.rol1)).json.personas as Persona[];
       const wbRol1 = await generarWorkbookCuadranteExcel(
         fixtures.cuadranteUG,
@@ -1662,8 +1663,8 @@ async function runSuite() {
       const ugTexts: string[] = [];
       sheetUG.eachRow((row) => row.eachCell((cell) => ugTexts.push(String(cell.value ?? ''))));
       const ugBlob = ugTexts.join(' | ');
-      assert.ok(ugBlob.includes('Santiago'), 'En Excel de Rol 1, su propio alias sale completo');
-      assert.ok(ugBlob.includes('Arquero'), 'En Excel de Rol 1, el alias aprobado de terceros (Arquero) sale completo (regla 2026-12)');
+      assert.ok(ugBlob.includes('San*****'), 'En Excel de Rol 1, su propia etiqueta sale parcialmente oculta');
+      assert.ok(ugBlob.includes('Arq****'), 'En Excel de Rol 1, la etiqueta de terceros sale parcialmente oculta');
       assert.ok(!ugBlob.includes('GARCIA LOPEZ REAL'), 'En Excel de Rol 1 jamás aparece el nombre histórico real');
 
       const dirUS = (await apiCall('GET', '/api/personas/directorio-operativo', tokens.us1)).json.personas as Persona[];
@@ -1678,8 +1679,8 @@ async function runSuite() {
       const usTexts: string[] = [];
       sheetUS.eachRow((row) => row.eachCell((cell) => usTexts.push(String(cell.value ?? ''))));
       const usBlob = usTexts.join(' | ');
-      assert.ok(usBlob.includes('HalconUS'), 'En Excel de U.S., su propio alias sale completo');
-      assert.ok(usBlob.includes('BrisaUS'), 'En Excel de U.S., el alias aprobado de terceros (BrisaUS) sale completo (regla 2026-12)');
+      assert.ok(usBlob.includes('Hal*****'), 'En Excel de U.S., su propia etiqueta sale parcialmente oculta');
+      assert.ok(usBlob.includes('Bri****'), 'En Excel de U.S., la etiqueta de terceros sale parcialmente oculta');
       assert.ok(!usBlob.includes('GARCIA LOPEZ REAL'), 'En Excel de U.S. jamás aparece el nombre histórico real');
 
       // 3. Verificar integridad SHA-256 exacta de los archivos congelados v4
@@ -1692,7 +1693,7 @@ async function runSuite() {
         .createHash('sha256')
         .update(fs.readFileSync(path.join(rootDir, 'src/constants/proteccionDatosAviso.ts')))
         .digest('hex');
-      assert.equal(rulesHash, FROZEN_FIRESTORE_RULES_SHA256, 'firestore.rules v4 debe permanecer byte-a-byte intacto');
+      assert.equal(rulesHash, FROZEN_FIRESTORE_RULES_SHA256, 'firestore.rules revisado debe permanecer byte-a-byte intacto');
       assert.equal(avisoHash, FROZEN_PROTECCION_DATOS_SHA256, 'proteccionDatosAviso.ts v4 debe permanecer byte-a-byte intacto');
 
       // 4. Verificar preservación del Bloque 2 (5fb83a0 — BrowserNotificationDispatcher en AuthProvider)

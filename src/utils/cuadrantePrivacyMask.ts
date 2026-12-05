@@ -1,27 +1,18 @@
 /**
- * Enmascaramiento de privacidad para descargas, exportaciones e impresión de cuadrantes.
- *
- * REGLAS (2026-12, idénticas para U.G. y U.S.):
- * - Administradores (Administrador Principal y ADMIN2, rol === 'ADMIN' sin impersonación):
- *   ven el dato que cada usuario eligió como alias (exacto); en ausencia de alias, el dato
- *   disponible almacenado — jamás un nombre inventado ni reconstruido.
- * - Usuarios Rol 1, Rol 2 y U.S. (no administradores):
- *   - Alias aprobado: se muestra COMPLETO (es la identidad elegida por su titular).
- *   - Sin alias aprobado: únicamente los 3 primeros caracteres + '*' para el resto.
- *   - Nunca el nombre ni el apellido completo de un tercero.
- * - Las etiquetas visibles se pre-resuelven en el llamador (getCuadranteDisplayAlias /
- *   directorio). Esta utilidad es únicamente la barrera fail-closed de último recurso.
- *
- * Esta transformación se aplica directamente al contenido generado (Excel, impresión/PDF A4,
- * Excel de diligencia con cuadrante del mes, etc.) sin modificar la base de datos ni las reglas
- * operativas de U.G. / U.S.
+ * Opciones de salida de cuadrantes. Los nombres completos solo se permiten en
+ * una descarga explícita de cuadrante con rol ADMIN ya verificado por la vista.
+ * Todas las demás salidas fallan cerradas. Esta política no es autorización,
+ * y no cambia los datos persistidos ni garantiza que otras rutas estén cubiertas.
  */
 
 import { MASK_VISIBLE_PREFIX, maskDisplayName } from './nameMask';
+import { maskPersonalLabel } from './personalDisplayPrivacy';
 
 export interface CuadranteExportPrivacyOptions {
   /** true únicamente para administradores (Administrador Principal y ADMIN2). */
   isAdmin: boolean;
+  /** Solo para descarga directa de cuadrante por ADMIN autenticado, nunca vista previa. */
+  isAdminScheduleExport?: boolean;
   /** Identificador interno de persona del usuario que descarga o imprime el cuadrante. */
   viewerPersonaId?: string | null;
   /** Alias/identificadores propios de respaldo cuando un registro histórico carece de personaId. */
@@ -51,6 +42,7 @@ export function maskThirdPartyAlias(rawText: string): string {
  */
 export function buildCuadranteExportPrivacyOptions(params: {
   isAdmin: boolean;
+  isAdminScheduleExport?: boolean;
   viewerPersonaId?: string | null;
   viewerAliases?: Array<string | null | undefined>;
 }): CuadranteExportPrivacyOptions {
@@ -60,6 +52,7 @@ export function buildCuadranteExportPrivacyOptions(params: {
 
   return {
     isAdmin: params.isAdmin === true,
+    isAdminScheduleExport: params.isAdmin === true && params.isAdminScheduleExport === true,
     viewerPersonaId: params.viewerPersonaId ? String(params.viewerPersonaId).trim() : null,
     viewerAliases: normalizedAliases.length > 0 ? normalizedAliases : undefined,
   };
@@ -104,21 +97,7 @@ export function isOwnCuadranteEntry(
   return false;
 }
 
-/**
- * Formatea una etiqueta visible para su escritura en un cuadrante descargado o impreso.
- *
- * Contrato (2026-12): los llamadores DEBEN entregar `rawAlias` pre-resuelto según el rol
- * del observador (getCuadranteDisplayAlias con { isAdmin } correspondiente al directorio).
- * - options ausente (rol indeterminable)  -> fail-closed: se enmascara el texto recibido.
- * - options.isAdmin === true               -> se devuelve el texto recibido tal cual
- *   (alias exacto aprobado o dato disponible; lo aportaron los llamadores).
- * - options.isAdmin === false (ordinario)  -> se devuelve el texto recibido tal cual
- *   (alias aprobado completo o nombre enmascarado `Mar***` ya pre-resuelto).
- *
- * Esta función ya NO decide entre «propio» y «tercero»: desde 2026-12 la visibilidad
- * ordinaria es uniforme para self y terceros (alias aprobado íntegro; si no hay alias,
- * solo prefijo + '*'), por lo que no existe privilegio de «propio» en la descarga.
- */
+/** Formatea un texto legado; sin permiso explícito, siempre oculto. */
 export function formatAliasForCuadranteExport(
   rawAlias: string,
   targetPersonaId?: string | null,
@@ -126,10 +105,6 @@ export function formatAliasForCuadranteExport(
 ): string {
   const safeText = typeof rawAlias === 'string' ? rawAlias.trim() : '';
   if (!safeText) return '';
-
-  if (!options) {
-    // Rol indeterminable: fail-closed.
-    return maskDisplayName(safeText);
-  }
-  return safeText;
+  if (options?.isAdmin === true && options?.isAdminScheduleExport === true) return safeText;
+  return maskPersonalLabel(safeText);
 }

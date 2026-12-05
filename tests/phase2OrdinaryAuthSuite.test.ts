@@ -1,3 +1,4 @@
+// Huella de reglas actualizada tras restringir la cola de sincronización U.S. a ADMIN.
 /**
  * Suite integral Fase 2 (Opción A — 100% Zero-IAM / Firebase Spark 0 €)
  *
@@ -27,7 +28,7 @@ import {
   decodeFirestoreValue,
   encodeFirestoreFields,
 } from '../server/firestoreRestClient';
-import { createZeroIamServerStore } from '../server/zeroIamServerStore';
+import { createZeroIamServerStore } from './helpers/legacyZeroIamStore';
 import {
   activarAccesoCuentaAdmin,
   activarAccesoLoteAdmin,
@@ -1021,7 +1022,7 @@ async function run() {
       assert.equal(admin1EstadoDespues.passwordAuthStatus, 'ACTIVE');
     });
 
-    await test('A-02: ADMIN 2 histórico -> activación temporal CSPRNG -> primer login con bloqueo -> cambio obligatorio -> logout -> re-login ADMIN', async () => {
+    await test('A-02: ADMIN 2 histórico -> acceso inicial -> cambio voluntario -> re-login ADMIN', async () => {
       setAuthSessionToken(admin1OrdinaryToken);
 
       const actAdmin2 = await activarAccesoCuentaAdmin({
@@ -1054,18 +1055,18 @@ async function run() {
       assert.equal(firstLogin.cuenta?.requiereCambioCredenciales, true);
       assert.equal(firstLogin.authSessionInfo?.isCanonicalPasswordIdentity, true);
 
-      // Bloqueo obligatorio en rutas operativas antes del cambio
-      const blockedBeforeChange = await httpJson(
+      // La versión histórica no bloquea al ADMIN por cambio inicial pendiente.
+      assert.equal(firstLogin.passwordChangeRequired, false);
+      const perfilBeforeChange = await httpJson(
         appBaseUrl,
-        'POST',
-        '/api/admin/indices/sincronizar',
-        { Authorization: `Bearer ${firstLogin.sessionToken}` },
-        {}
+        'GET',
+        '/api/perfil',
+        { Authorization: `Bearer ${firstLogin.sessionToken}` }
       );
-      assert.equal(blockedBeforeChange.status, 403);
-      assert.equal(blockedBeforeChange.json.code, 'PASSWORD_CHANGE_REQUIRED');
+      assert.equal(perfilBeforeChange.status, 200);
+      assert.equal(mockFs.docs.get('cuentas/admin-2-uid')?.requiereCambioCredenciales, true);
 
-      // Cambio obligatorio a nueva contraseña personal de ADMIN 2
+      // El cambio de contraseña sigue disponible sin reescribir el vínculo.
       const newPersonalPwd = 'ClaveGestionDos#2026!';
       const changed = await changePasswordViaServer({
         currentPassword: tempPwd,
@@ -1601,7 +1602,7 @@ async function run() {
         .digest('hex');
       assert.equal(
         rulesSha,
-        '55482fe4bce52416f041490dd2a1dcdd29dc65fc85685f59b67bdc9a5b29ba24',
+        'e27e2da97e862fea57e09a5c6131baca83187b7b957e12e084f253950cdad138',
         'firestore.rules NO debe haberse modificado'
       );
 

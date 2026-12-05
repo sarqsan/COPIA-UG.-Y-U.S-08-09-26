@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import { aplicarEdicionUSConfirmada } from '../src/utils/edicionServicioUS';
+const base = { id: 'dia', cuadranteId: 'cuadrante', fecha: '2026-01-01', diurno: { horaInicio: '07:00', titulares: [{ personaIdReal: 'a', estadoAsignacion: 'REALIZADO', historial: 'se conserva' }] }, nocturno: { titulares: [] }, presentes: [], ausencias: [], observaciones: 'original' };
+const edit = structuredClone(base);
+edit.diurno.titulares[0].personaIdReal = 'b';
+const servidor = { ...structuredClone(base), observaciones: 'cambio independiente', otroMetadato: 'conservar' };
+const resultado = aplicarEdicionUSConfirmada(base, servidor, edit);
+assert.equal(resultado.diurno.titulares[0].personaIdReal, 'b');
+assert.equal(resultado.diurno.titulares[0].historial, 'se conserva');
+assert.equal(resultado.observaciones, 'cambio independiente');
+assert.equal(resultado.otroMetadato, 'conservar');
+const competidor = structuredClone(servidor); competidor.diurno.titulares[0].personaIdReal = 'c';
+assert.throws(() => aplicarEdicionUSConfirmada(base, competidor, edit), /cambiado/);
+assert.throws(() => aplicarEdicionUSConfirmada(base, servidor, { ...edit, id: 'otro' }), /identificar/);
+assert.deepEqual(base.diurno.titulares[0], { personaIdReal: 'a', estadoAsignacion: 'REALIZADO', historial: 'se conserva' });
+console.log('[PASS] Edición U.S. conserva metadatos y rechaza conflictos.');

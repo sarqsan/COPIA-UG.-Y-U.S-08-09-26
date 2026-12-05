@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { maskPersonalLabel } from '../../utils/personalDisplayPrivacy';
 import { Patrulla, EstadoPatrulla } from '../../types/patrullaTypes';
 import { cambiarEstadoPatrulla, eliminarPatrulla } from '../../services/patrullaService';
 import {
@@ -178,7 +179,7 @@ export const PatrullaDetalleModal: React.FC<PatrullaDetalleModalProps> = ({
                 </div>
                 <div>
                   <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    {patrulla.personaNombre}
+                    {maskPersonalLabel(patrulla.personaNombre)}
                   </div>
                   <div className="text-xs text-slate-500">{patrulla.personaEmpleo}</div>
                 </div>
@@ -205,24 +206,24 @@ export const PatrullaDetalleModal: React.FC<PatrullaDetalleModalProps> = ({
               <p className="text-amber-800/90 dark:text-amber-300/90">
                 Titular original:{' '}
                 <strong>
-                  {patrulla.personaOriginalNombre} ({patrulla.personaOriginalEmpleo})
+                  {maskPersonalLabel(patrulla.personaOriginalNombre)} ({patrulla.personaOriginalEmpleo})
                 </strong>
               </p>
               {patrulla.motivoSustitucion && (
                 <p className="text-amber-800/90 dark:text-amber-300/90 italic">
-                  Motivo: "{patrulla.motivoSustitucion}"
+                  Motivo libre oculto por privacidad.
                 </p>
               )}
               {patrulla.modificadoPorNombre && (
                 <p className="text-[10px] text-amber-700 dark:text-amber-400">
-                  Modificado por {patrulla.modificadoPorNombre} el{' '}
+                  Modificado por {maskPersonalLabel(patrulla.modificadoPorNombre)} el{' '}
                   {new Date(patrulla.fechaModificacion || '').toLocaleString()}
                 </p>
               )}
               {patrulla.estado === 'REALIZADA' && (
                 <div className="flex items-center gap-1.5 text-emerald-800 dark:text-emerald-300 font-bold pt-1 border-t border-amber-200/60 dark:border-amber-900/40 text-[11px]">
                   <CheckCircle className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                  <span>Realizada efectivamente por: {patrulla.personaSustitutaNombre || patrulla.personaNombre}</span>
+                  <span>Realizada efectivamente por: {maskPersonalLabel(patrulla.personaSustitutaNombre || patrulla.personaNombre)}</span>
                 </div>
               )}
             </div>
@@ -233,7 +234,7 @@ export const PatrullaDetalleModal: React.FC<PatrullaDetalleModalProps> = ({
             <div className="flex justify-between">
               <span>Creado por:</span>
               <strong className="text-slate-700 dark:text-slate-300">
-                {patrulla.creadoPorNombre}
+                {maskPersonalLabel(patrulla.creadoPorNombre)}
               </strong>
             </div>
             <div className="flex justify-between">
@@ -287,7 +288,7 @@ export const PatrullaDetalleModal: React.FC<PatrullaDetalleModalProps> = ({
                 <span>¿Seguro que quieres eliminar esta patrulla? Esta acción eliminará definitivamente el registro.</span>
               </div>
               <p className="text-[11px] text-red-700 dark:text-red-300 leading-relaxed">
-                Se eliminará permanentemente de Firestore el documento de la <strong>Patrulla #{patrulla.numeroSecuencial}</strong> ({patrulla.fecha} • {patrulla.personaNombre}). El contador general no se reiniciará para evitar colisiones.
+                Se eliminará permanentemente de Firestore el documento de la <strong>Patrulla #{patrulla.numeroSecuencial}</strong> ({patrulla.fecha} • {maskPersonalLabel(patrulla.personaNombre)}). El contador general no se reiniciará para evitar colisiones.
               </p>
               <div className="flex justify-end gap-2 pt-1.5">
                 <button

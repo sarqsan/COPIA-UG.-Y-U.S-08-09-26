@@ -1,3 +1,4 @@
+import { AprobacionCambioError } from './server/planAprobacionCambio.js';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
@@ -6,6 +7,7 @@ import crypto from 'crypto';
 import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
+import { requiresInitialCredentialChange } from './src/utils/initialCredentialPolicy.js';
 
 import {
   assertProductionSecurityConfig,
@@ -81,18 +83,9 @@ import {
 import {
   FirebaseIdTokenVerificationError,
   getConfiguredFirebaseProjectId,
-  verifyFirebaseIdTokenZeroIam,
   type VerifyFirebaseIdTokenOptions,
 } from './server/firebaseIdTokenVerifier.js';
-import {
-  getVapidConfig,
-  validateWebPushSubscription,
-  type WebPushSubscriptionInput,
-} from './server/webPushVapidService.js';
-import {
-  runWithZeroIamAuthContext,
-  type ZeroIamRequestAuthContext,
-} from './server/zeroIamServerStore.js';
+import type { RequestAuthContext } from './server/authMiddleware.js';
 import {
   AdminPasswordResetError,
   createAdminPasswordResetServiceFromEnv,
@@ -152,8 +145,9 @@ import {
   resolveApprovedAlias,
   validateFreeAlias,
 } from './src/utils/aliasHelper.js';
+import { isNeutralPlaceholderLabel } from './src/utils/nameMask.js';
+import { maskPersonalLabel } from './src/utils/personalDisplayPrivacy.js';
 import {
-  countDegradedProjectedIdentities,
   hasUsableProjectedIdentity,
 } from './src/utils/projectedIdentity.js';
 import {
@@ -196,6 +190,7 @@ import {
   buildMaintenanceStatus,
   createMaintenanceMiddleware,
   isServerMaintenanceModeEnabled,
+  configuredMaintenanceOwnerUid,
 } from './server/maintenanceMode.js';
 import { MAINTENANCE_STATUS_PATH } from './src/constants/maintenance.js';
 
@@ -212,6 +207,8 @@ const IS_PRODUCTION = isStrictProductionEnv() || HAS_BUILT_FRONTEND;
 
 export interface CreateServerAppOptions {
   store?: ServerDataStore;
+  /** Ensayo de acceso Firebase con almacén Admin SDK; no modifica cuentas. */
+  firebaseClientAuth?: boolean;
   disableRateLimit?: boolean;
   documentoVerifyMaxRequests?: number;
   allowedOrigins?: string[];
@@ -276,10 +273,9 @@ function buildDataProtectionStatus(
 }
 
 export async function createServerApp(options: CreateServerAppOptions = {}) {
-  // Zero-IAM: en producción real solo se exigen AUTH_SESSION_SECRET y CSV_HMAC_SECRET.
-  // FIREBASE_SERVICE_ACCOUNT_JSON y GOOGLE_APPLICATION_CREDENTIALS dejan de ser obligatorias.
+  // La configuración de producción debe permitir la conexión real del servidor.
   if (!options.store) {
-    assertProductionSecurityConfig({ requireFirebaseAdmin: false });
+    assertProductionSecurityConfig({ requireFirebaseAdmin: true });
   }
 
   const app = express();
@@ -515,6 +511,19 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     })
   );
   const isZeroIamMode = Boolean(store.isZeroIamMode);
+  const firebaseClientAuth = isZeroIamMode || Boolean(
+    store.isFirebaseAdminReady && (options.firebaseClientAuth === true || !options.store)
+  );
+  // El almacén Admin verifica con Admin Auth. Solo un almacén de pruebas
+  // explícito puede proporcionar el adaptador del verificador histórico.
+  const nativeTokenVerifier = store.isFirebaseAdminReady
+    ? store.verifyNativeFirebaseIdToken
+    : options.store && store.verifyLegacyFirebaseToken
+      ? (token: string) => store.verifyLegacyFirebaseToken!(token, options.zeroIamVerifyOptions)
+      : undefined;
+  if (firebaseClientAuth && (!nativeTokenVerifier || !store.resolveAuthenticatedAccountByFirebaseUid)) {
+    throw new Error('El almacén no implementa verificación de ID tokens o resolución de cuentas.');
+  }
   const allowedOrigins = (options.allowedOrigins ?? getAllowedCorsOrigins()).map((o) =>
     normalizeOriginUrl(o)
   );
@@ -523,8 +532,10 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     store.persistSecurityAudit(entry);
 
   const requireAuth = createRequireAuthMiddleware({
-    zeroIamMode: isZeroIamMode,
-    zeroIamVerifyOptions: options.zeroIamVerifyOptions,
+    zeroIamMode: firebaseClientAuth,
+    runWithRequestAuthContext: store.runWithRequestAuthContext,
+    verifyNativeFirebaseIdToken: nativeTokenVerifier,
+    allowVerifiedFirebaseUid: (uid) => !isServerMaintenanceModeEnabled() || uid === configuredMaintenanceOwnerUid(),
     resolveZeroIamAccount: store.resolveAuthenticatedAccountByFirebaseUid
       ? (firebaseUid) => store.resolveAuthenticatedAccountByFirebaseUid!(firebaseUid)
       : undefined,
@@ -776,6 +787,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     createMaintenanceMiddleware({
       requireAuth,
       requireAdmin,
+      isZeroIamMode: firebaseClientAuth,
     })
   );
 
@@ -967,7 +979,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       //                El servidor verifica RS256, comprueba revocación y resuelve
       //                la cuenta vía /cuentas o /auth_links bajo firestore.rules.
       // =====================================================================
-      if (isZeroIamMode) {
+      if (firebaseClientAuth) {
         const authHeader = String(req.headers.authorization || '').trim();
         const headerToken = authHeader.toLowerCase().startsWith('bearer ')
           ? authHeader.slice(7).trim()
@@ -988,10 +1000,8 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
         let verified;
         try {
-          verified = await verifyFirebaseIdTokenZeroIam(rawIdToken, {
-            projectId: getConfiguredFirebaseProjectId(),
-            ...(options.zeroIamVerifyOptions || {}),
-          });
+          if (!nativeTokenVerifier) throw new FirebaseIdTokenVerificationError('CERTS_UNAVAILABLE', 'Verificador Firebase no configurado.');
+          verified = await nativeTokenVerifier(rawIdToken);
         } catch (verifyErr: any) {
           const vCode =
             verifyErr instanceof FirebaseIdTokenVerificationError ? verifyErr.code : 'INVALID_SIGNATURE';
@@ -1028,12 +1038,18 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           });
         }
 
-        const loginCtx: ZeroIamRequestAuthContext = {
+        if (isServerMaintenanceModeEnabled() && verified.uid !== configuredMaintenanceOwnerUid()) {
+          return res.status(403).json({ success: false, code: 'MAINTENANCE_MODE', error: 'Acceso reservado durante el mantenimiento.' });
+        }
+
+        const loginCtx: RequestAuthContext = {
           firebaseIdToken: rawIdToken,
           firebaseUid: verified.uid,
         };
 
-        return await runWithZeroIamAuthContext(loginCtx, async () => {
+        const runLogin = store.runWithRequestAuthContext
+          ?? (<T>(_ctx: RequestAuthContext, fn: () => T): T => fn());
+        return await runLogin(loginCtx, async () => {
             let account;
             try {
               account = await store.resolveAuthenticatedAccountByFirebaseUid!(verified.uid);
@@ -1094,6 +1110,9 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
               });
             }
 
+            if (isServerMaintenanceModeEnabled() && account.rol !== 'ADMIN') {
+              return res.status(403).json({ success: false, code: 'MAINTENANCE_MODE', error: 'Acceso reservado durante el mantenimiento.' });
+            }
             if (!account.activo) {
               recordSecurityAudit(
                 req,
@@ -1226,7 +1245,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
                 actorRol: account.rol,
                 outcome: 'SUCCESS',
                 detail:
-                  'Inicio de sesión verificado con Firebase ID Token RS256 emitido en cliente (Zero-IAM).',
+                  'Inicio de sesión verificado con Firebase Authentication.',
               },
               persistAudit
             );
@@ -1243,7 +1262,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             return res.status(200).json({
               success: true,
               authMode: 'firebase-id-token',
-              passwordChangeRequired: Boolean(account.requiereCambioCredenciales),
+              passwordChangeRequired: requiresInitialCredentialChange(account),
               sessionToken: rawIdToken,
               firebaseIdToken: rawIdToken,
               firebaseRefreshToken: null,
@@ -1738,7 +1757,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         // - Compatibilidad controlada: llamadas directas con newPassword (p. ej. pruebas REST).
         // - BLINDAJE ANTI-FALSO POSITIVO: jamás confirmar cambio de contraseña si la sesión
         //   pertenece a Google o a un identificador distinto del técnico canónico `<username>@grupo.local`.
-        if (isZeroIamMode) {
+        if (firebaseClientAuth) {
           const requestedNewUsername =
             typeof newUsername === 'string' ? normalizeAccountUsername(newUsername) : '';
           const currentHistoricalUsername = resolveHistoricalAccountUsername(account);
@@ -2143,6 +2162,9 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     requireAuth,
     rejectIfImpersonating,
     async (req: AuthenticatedRequest, res: Response) => {
+      if (isServerMaintenanceModeEnabled()) {
+        return res.status(409).json({ success: false, code: 'MAINTENANCE_ACCEPTANCE_PAUSED', error: 'El registro de nuevas constancias está suspendido durante el mantenimiento para preservar el historial existente.' });
+      }
       try {
         const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
         const disallowed = findDisallowedProfileFields(body, ['aceptado', 'version', 'textoId']);
@@ -2348,7 +2370,27 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         }
 
         const ownPersonaId = req.authUser!.personaId || null;
-        const ownAccount = ownPersonaId
+        // La ficha no siempre contiene el alias aprobado: puede estar en la
+        // cuenta histórica. Leemos solo campos mínimos de cuentas vinculadas a
+        // las personas de esta unidad y no elegimos entre duplicados ambiguos.
+        const sameUnit = filtrada.filter((p) =>
+          (p.tipoServicio === 'US' || p.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA') === ownUnit
+        );
+        const needsIdentity = sameUnit.filter((p) => {
+          const alias = resolveApprovedAlias(p);
+          return !alias || isNeutralPlaceholderLabel(alias);
+        });
+        const identityHints = store.listAccountIdentityHints
+          ? await store.listAccountIdentityHints(needsIdentity.map((p) => p.id))
+          : [];
+        const hintsByPersona = new Map<string, typeof identityHints>();
+        for (const hint of identityHints) {
+          if (hint.activo !== true) continue;
+          const list = hintsByPersona.get(hint.personaId) || [];
+          list.push(hint);
+          hintsByPersona.set(hint.personaId, list);
+        }
+        const ownAccount = !store.listAccountIdentityHints && ownPersonaId
           ? await store.getAccountByUid(req.authUser!.uid).catch(() => null)
           : null;
         const ownAccountApprovedAlias = resolveApprovedAlias(ownAccount);
@@ -2363,11 +2405,19 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             const pUnit: TipoServicio =
               p.tipoServicio === 'US' || p.grupo === 'US_SEGURIDAD' ? 'US' : 'GUARDIA';
             const isSelf = Boolean(ownPersonaId && p.id === ownPersonaId);
-            const approvedAlias =
-              resolveApprovedAlias(
-                p,
-                isSelf && ownAccountApprovedAlias ? { alias: ownAccountApprovedAlias } : null
-              ) || undefined;
+            const hints = hintsByPersona.get(p.id) || [];
+            const hint = hints.length === 1 ? hints[0] : undefined;
+            const hintAlias = typeof hint?.alias === 'string' && !isNeutralPlaceholderLabel(hint.alias)
+              ? hint.alias : undefined;
+            const personaAlias = resolveApprovedAlias(p);
+            const approvedAlias = personaAlias && !isNeutralPlaceholderLabel(personaAlias)
+              ? personaAlias
+              : hintAlias?.trim() || (isSelf && ownAccountApprovedAlias && !isNeutralPlaceholderLabel(ownAccountApprovedAlias)
+                ? ownAccountApprovedAlias : undefined);
+            const personaName = typeof p.nombre === 'string' ? p.nombre.trim() : '';
+            const fallbackName = typeof hint?.nombre === 'string' && !isNeutralPlaceholderLabel(hint.nombre)
+              ? hint.nombre : '';
+            const usableName = personaName && !isNeutralPlaceholderLabel(personaName) ? personaName : fallbackName;
             // En Zero-IAM `listPersonasByUnit` ya devuelve la proyección mínima
             // segura (alias o nombre enmascarado): hay que conservarla. En el
             // resto de stores se reciben fichas completas y corresponde
@@ -2378,19 +2428,16 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
               ? getApprovedVisibleAlias({ alias: approvedAlias }, pUnit)
               : isZeroIamMode
                 ? projectedLabel || getNeutralTemporaryAlias(pUnit)
-                : getApprovedVisibleAlias(p, pUnit);
+                : maskPersonalLabel(usableName) || getNeutralTemporaryAlias(pUnit);
 
             const projectedIdentityState =
               (p as any).identidadEstado === 'ok' ||
               (p as any).identidadEstado === 'sin_datos'
                 ? (p as any).identidadEstado
                 : undefined;
-            const visibleAlias = approvedAlias
-              ? getApprovedVisibleAlias({ alias: approvedAlias }, pUnit)
-              : typeof (p as any).aliasVisible === 'string' &&
-                  (p as any).aliasVisible.trim()
-                ? (p as any).aliasVisible.trim()
-                : visibleLabel;
+            const visibleAlias = isZeroIamMode && !approvedAlias && typeof (p as any).aliasVisible === 'string'
+              ? (p as any).aliasVisible.trim() || visibleLabel
+              : visibleLabel;
             return {
               id: p.id,
               ...(approvedAlias ? { alias: approvedAlias } : {}),
@@ -2421,7 +2468,10 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             };
           });
 
-        const directorioDegradadoCount = countDegradedProjectedIdentities(proyectadas);
+        // No presentar fichas activas sin identidad utilizable como directorio completo.
+        const directorioDegradadoCount = proyectadas.filter(
+          (p) => p.activo !== false && !hasUsableProjectedIdentity(p)
+        ).length;
         return res.status(200).json({
           success: true,
           proyeccionMinima: true,
@@ -5247,6 +5297,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         const cuentaUid = String(body.cuentaUid || '').trim();
         const modeRaw = String(body.mode || 'GENERATE').trim().toUpperCase();
         const confirmed = body.confirm === true || body.confirmacion === true;
+        const requiereCambio = !(modeRaw === 'MANUAL' && body.passwordPermanente === true);
 
         if (!cuentaUid) {
           return res.status(400).json({
@@ -5480,7 +5531,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
         const isSelf = account.uid === req.authUser!.uid;
         const fieldsToUpdate: Partial<StoredAccountRecord> = {
-          requiereCambioCredenciales: true,
+          requiereCambioCredenciales: requiereCambio,
           ...(!isSelf
             ? {
                 tokenValidAfter: computeNextTokenValidAfterValue(
@@ -5539,7 +5590,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             actorUid: req.authUser!.uid,
             actorRol: req.authUser!.rol,
             outcome: 'SUCCESS',
-            detail: `Contraseña restablecida administrativamente sobre la identidad EXISTENTE ${isSelf ? 'del propio administrador' : `de la cuenta histórica ${account.uid}`} (vía=${via}, modo=${modeRaw}, cambioObligatorio=true). UID, vínculos, unidad, rol y personaId preservados.`,
+            detail: `Contraseña restablecida administrativamente sobre la identidad EXISTENTE ${isSelf ? 'del propio administrador' : `de la cuenta histórica ${account.uid}`} (vía=${via}, modo=${modeRaw}, cambioObligatorio=${requiereCambio}). UID, vínculos, unidad, rol y personaId preservados.`,
           },
           persistAudit
         );
@@ -5553,7 +5604,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           canonicalEmail,
           identityEmail: result.email,
           authUid: result.uid,
-          requiereCambioCredenciales: true,
+          requiereCambioCredenciales: requiereCambio,
           via,
           preservedUid: result.uid === account.uid,
           // NUNCA se sustituye el uid histórico de la cuenta ni el uid de la identidad.
@@ -5565,13 +5616,15 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           cuenta: sanitizeAccountForClient(resetAccount),
           ...(modeRaw === 'GENERATE' ? { temporaryPassword: newPassword } : {}),
           message:
-            'Contraseña restablecida sobre la identidad existente. El usuario deberá establecer una contraseña personal en su próximo acceso.',
+            requiereCambio
+              ? 'Contraseña restablecida. El usuario deberá establecer una contraseña personal en su próximo acceso.'
+              : 'Contraseña actualizada para el acceso del usuario.',
         });
       } catch (err: any) {
         console.error('[Admin Restablecer Password] Error interno:', err?.message || err);
         return res.status(500).json({
           success: false,
-          error: 'No se pudo completar el restablecimiento. La cuenta y sus vínculos NO han sido modificados.',
+          error: 'No se pudo confirmar el resultado completo. La contraseña podría haberse cambiado en Firebase; comprueba el acceso antes de volver a intentarlo.',
         });
       }
     }
@@ -5839,6 +5892,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         const cuentaUid = String(body.cuentaUid || '').trim();
         const confirmed = body.confirm === true || body.confirmacion === true;
         const modeRaw = String(body.mode || 'GENERATE').trim().toUpperCase();
+        const requiereCambio = !(modeRaw === 'MANUAL' && body.passwordPermanente === true);
         if (modeRaw !== 'GENERATE' && modeRaw !== 'MANUAL') {
           return res.status(400).json({
             success: false,
@@ -6167,7 +6221,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
         const fieldsToUpdate: Partial<StoredAccountRecord> = {
           email: canonicalEmail,
-          requiereCambioCredenciales: true,
+          requiereCambioCredenciales: requiereCambio,
           ...(hasHistoricalIdentifier ? {} : { username: derived.derivedUsername }),
           ...(account.uid !== req.authUser!.uid
             ? {
@@ -6241,7 +6295,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             actorUid: req.authUser!.uid,
             actorRol: req.authUser!.rol,
             outcome: 'SUCCESS',
-            detail: `Activación inicial (${modeRaw === 'MANUAL' ? 'contraseña elegida por administración' : 'apellido+rol'}) para cuenta histórica ${account.uid} (rol=${account.rol}, personaId=${account.personaId}). Cambio obligatorio en el primer acceso. La contraseña NO se registra.`,
+            detail: `Activación inicial (${modeRaw === 'MANUAL' ? 'contraseña elegida por administración' : 'apellido+rol'}) para cuenta histórica ${account.uid} (rol=${account.rol}, personaId=${account.personaId}). Cambio obligatorio=${requiereCambio}. La contraseña NO se registra.`,
           },
           persistAudit
         );
@@ -6253,7 +6307,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           nombre: account.nombre,
           rol: account.rol,
           canonicalEmail,
-          requiereCambioCredenciales: true,
+          requiereCambioCredenciales: requiereCambio,
           accountState,
           cuenta: sanitizeAccountForClient({ ...account, ...fieldsToUpdate }),
           initialCredentials: {
@@ -6262,7 +6316,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           },
           message:
             modeRaw === 'MANUAL'
-              ? 'Activación inicial completada con la contraseña elegida. Entrégala al usuario: en su primer acceso la aplicación le obligará a establecer una contraseña personal.'
+              ? (requiereCambio ? 'Activación inicial completada. El usuario deberá establecer una contraseña personal.' : 'Acceso activado con la contraseña elegida.')
               : 'Activación inicial completada. Entrega las credenciales iniciales al usuario: en su primer acceso la aplicación le obligará a establecer una contraseña personal.',
         });
         });
@@ -6270,7 +6324,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         console.error('[Admin Activación Inicial] Error interno:', err?.message || err);
         return res.status(500).json({
           success: false,
-          error: 'No se pudo completar la activación inicial. No se ha modificado ninguna credencial existente.',
+          error: 'No se pudo confirmar la activación completa. Puede haberse creado una identidad en Firebase; revisa el estado antes de reintentar.',
         });
       }
     }
@@ -6853,6 +6907,10 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     async (req: AuthenticatedRequest, res: Response) => {
       setNoStoreSensitiveHeaders(res);
       try {
+        if (!store.linkLegacyAccountToFirebaseAuth) {
+          return res.status(503).json({ success: false, code: 'AUTH_LINK_UNAVAILABLE', error: 'Alta detenida: no se puede guardar el vínculo de acceso.' });
+        }
+
         const body = (req.body || {}) as Record<string, unknown>;
         const grupoRaw = String(body.grupo || 'U.G.').trim();
         const validGrupo: Grupo =
@@ -7085,7 +7143,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
         const nowIso = new Date().toISOString();
         let firebaseUid: string;
-        if (isZeroIamMode) {
+        if (firebaseClientAuth) {
           const createdAuth = await signUpWithEmailPasswordRest(cleanEmail, rawPassword, {
             fetchImpl: options.authRestFetchImpl,
           });
@@ -7094,7 +7152,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           firebaseUid = `admin-${cleanUsername}-${crypto.randomBytes(4).toString('hex')}`;
         }
 
-        const scryptCreds = isZeroIamMode ? null : hashPasswordScrypt(rawPassword);
+        const scryptCreds = firebaseClientAuth ? null : hashPasswordScrypt(rawPassword);
         const newAdminAccount: StoredAccountRecord = {
           id: firebaseUid,
           uid: firebaseUid,
@@ -7222,6 +7280,59 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     }
   );
 
+  // Confirmación explícita de términos: la identidad viene únicamente de la
+  // sesión verificada; el Admin SDK vuelve a comprobar cuenta, vínculo y ficha.
+  app.get('/api/cambios/:id/acuerdo', requireAuth, requireDataProtection, rejectIfImpersonating,
+    async (req: AuthenticatedRequest, res: Response) => {
+      if (store.storeMode !== 'firebase-admin' || !store.consultarAcuerdoCambio || !req.authUser?.firebaseUid) {
+        return res.status(503).json({ success: false, error: 'La consulta del acuerdo no está disponible.' });
+      }
+      try {
+        const result = await store.consultarAcuerdoCambio({ solicitudId: req.params.id, cuentaUid: req.authUser.uid, firebaseUid: req.authUser.firebaseUid });
+        res.setHeader('Cache-Control', 'no-store');
+        return res.status(200).json({ success: true, ...result });
+      } catch {
+        return res.status(409).json({ success: false, error: 'No se puede consultar este acuerdo. Comprueba tu sesión y el estado de la solicitud.' });
+      }
+    });
+  app.post('/api/cambios/:id/acuerdo/confirmar', requireAuth, requireDataProtection, rejectIfImpersonating,
+    async (req: AuthenticatedRequest, res: Response) => {
+      if (store.storeMode !== 'firebase-admin' || !store.confirmarAcuerdoCambio || !req.authUser?.firebaseUid) {
+        return res.status(503).json({ success: false, error: 'La confirmación del acuerdo no está disponible.' });
+      }
+      if (req.body?.confirmacionExplicita !== true || typeof req.body?.huellaMostrada !== 'string') {
+        return res.status(400).json({ success: false, error: 'Debes revisar y confirmar expresamente el acuerdo.' });
+      }
+      try {
+        const result = await store.confirmarAcuerdoCambio({ solicitudId: req.params.id, cuentaUid: req.authUser.uid,
+          firebaseUid: req.authUser.firebaseUid, huellaMostrada: req.body.huellaMostrada });
+        return res.status(200).json({ success: true, ...result });
+      } catch {
+        return res.status(409).json({ success: false, error: 'No se pudo confirmar el acuerdo. Comprueba tu sesión y vuelve a revisar los términos.' });
+      }
+    });
+
+  // La aprobación no se ejecuta con almacenes heredados o sin transacción Admin.
+  app.post('/api/admin/cambios/:id/aprobar', requireAuth, requireAdmin, requireDataProtection, rejectIfImpersonating,
+    async (req: AuthenticatedRequest, res: Response) => {
+      // Solo el almacén Admin con transacción ejecuta la autorización. Los
+      // almacenes heredados nunca pueden degradar a escrituras parciales.
+      if (store.storeMode !== 'firebase-admin' || !store.aprobarCambioTransaccional) {
+        return res.status(503).json({ success: false, code: 'APROBACION_CAMBIO_NO_DISPONIBLE', error: 'La aprobación transaccional no está disponible.' });
+      }
+      try {
+        const result = await store.aprobarCambioTransaccional(req.params.id, {
+          uid: req.authUser!.uid, nombre: req.authUser!.nombre, firebaseUid: req.authUser!.firebaseUid,
+        });
+        return res.status(200).json({ success: true, ...result });
+      } catch (error: any) {
+        if (error instanceof AprobacionCambioError) return res.status(409).json({ success: false, code: error.code, error: error.message });
+        console.error('[Aprobación cambio] Error en transacción:', error?.code || 'desconocido');
+        return res.status(503).json({ success: false, code: 'APROBACION_CAMBIO_INCIERTA',
+          error: 'No se pudo confirmar la aprobación. Comprueba el estado de la solicitud antes de reintentar.' });
+      }
+    });
+
   // =========================================================================
   // 6. SELLADO CRIPTOGRÁFICO Y VERIFICACIÓN INDEPENDIENTE DE CSV (R-05)
   // =========================================================================
@@ -7240,6 +7351,15 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             success: false,
             error: 'Faltan campos obligatorios del documento de cambio para el sellado.',
           });
+        }
+
+        // El sellado de solicitudes ya no puede anticiparse a la aprobación.
+        // Solo se mantiene el uso independiente de las diligencias manuales U.S.
+        if (typeof documento.id !== 'string' || !documento.id.startsWith('doc-mod-us-') ||
+            typeof documento.solicitudId !== 'string' || !/^mod-us-\d{4}-\d{2}-\d{2}$/.test(documento.solicitudId) ||
+            documento.personaA.id !== 'US_ADMIN' || documento.personaB?.id !== 'US_PERSONAL') {
+          return res.status(503).json({ success: false, code: 'APROBACION_CAMBIO_PAUSADA',
+            error: 'El sellado de solicitudes está pausado hasta disponer de una aprobación atómica.' });
         }
 
         const safePrefix = prefijo === 'US-CSV' ? 'US-CSV' : 'CSV';
@@ -7405,6 +7525,10 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
         return res.status(200).json(result);
       } catch (err: any) {
+        if (err?.code === 'RESTAURACION_EN_CURSO') {
+          return res.status(409).json({ success: false, code: 'RESTAURACION_EN_CURSO', datosModificados: false,
+            error: 'Hay una restauración en curso o pendiente de recuperación. Revisa su estado antes de continuar.' });
+        }
         if (err instanceof BackupIntegrityError || err?.code === 'BACKUP_INTEGRITY_ERROR') {
           recordSecurityAudit(
             req,
@@ -7437,11 +7561,13 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             success: false,
             code: 'EMERGENCY_BACKUP_FAILED',
             datosModificados: false,
+            datosPreviamenteParciales: err.restauracionYaParcial === true,
             backupId: err.backupId,
-            backupEmergenciaId: err.backupEmergenciaId,
+            backupEmergenciaId: err.restauracionYaParcial ? err.respaldoRecuperacionId : err.backupEmergenciaId,
             tipoServicio: err.tipoServicio,
-            error:
-              'Restauración detenida antes de modificar datos: no se pudo almacenar o verificar el respaldo previo de emergencia.',
+            error: err.restauracionYaParcial
+              ? 'No se ha podido reintentar la recuperación. Los datos ya estaban parcialmente restaurados; conserva el respaldo íntegro indicado y vuelve a intentar la recuperación.'
+              : 'Restauración detenida antes de modificar datos: no se pudo almacenar o verificar el respaldo previo de emergencia.',
           });
         }
         if (err instanceof PartialRestoreError || err?.code === 'RESTORE_PARTIAL_FAILURE') {
@@ -7480,384 +7606,10 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     }
   );
 
-  // =========================================================================
-  // 8. NOTIFICACIONES PUSH — WEB PUSH VAPID (ZERO-IAM 0 €) + COMPATIBILIDAD FCM v1
-  //    (I-03: RESOLUCIÓN AUTORITATIVA EN SERVIDOR Y CIFRADO AES-256-GCM DE SUSCRIPCIONES)
-  // =========================================================================
-
-  app.get('/api/push/vapid-public-key', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
-    const vapid = getVapidConfig();
-    if (!vapid) {
-      return res.status(200).json({
-        success: true,
-        configured: false,
-        publicKey: null,
-      });
-    }
-    return res.status(200).json({
-      success: true,
-      configured: true,
-      publicKey: vapid.publicKey,
-    });
+  // Clientes antiguos reciben una respuesta explícita; no se accede a suscripciones históricas.
+  app.use('/api/push', (_req, res) => {
+    res.status(410).json({ success: false, code: 'PUSH_REMOVED', error: 'Las notificaciones push se han retirado.' });
   });
-
-  app.post(
-    '/api/push/subscribe',
-    requireAuth,
-    requireDataProtection,
-    rejectIfImpersonating,
-    async (req: AuthenticatedRequest, res: Response) => {
-      try {
-        const validation = validateWebPushSubscription(req.body?.subscription ?? req.body);
-        if (!validation.valid || !validation.subscription) {
-          return res.status(400).json({
-            success: false,
-            error: validation.error || 'Suscripción Web Push inválida.',
-          });
-        }
-        if (!store.registerWebPushSubscription) {
-          return res.status(501).json({
-            success: false,
-            error: 'Registro Web Push VAPID no disponible en este modo de almacén.',
-          });
-        }
-        const registered = await store.registerWebPushSubscription({
-          uid: req.authUser!.uid,
-          personaId: req.authUser!.personaId ?? null,
-          rol: req.authUser!.rol === 'ADMIN' ? 'ADMIN' : 'USUARIO',
-          tipoServicio: req.authUser!.tipoServicio === 'US' ? 'US' : 'GUARDIA',
-          activo: true,
-          subscription: validation.subscription,
-        });
-        recordSecurityAudit(
-          req,
-          {
-            event: 'REGISTRO_WEB_PUSH_VAPID',
-            actorUid: req.authUser!.uid,
-            actorRol: req.authUser!.rol,
-            outcome: 'SUCCESS',
-            detail: `Suscripción Web Push VAPID cifrada y registrada (${registered.subscriptionId}).`,
-          },
-          persistAudit
-        );
-        return res.status(201).json({
-          success: true,
-          subscriptionId: registered.subscriptionId,
-          totalActive: registered.totalActive,
-        });
-      } catch (err: any) {
-        return res.status(500).json({
-          success: false,
-          error: 'No se pudo registrar la suscripción Web Push.',
-        });
-      }
-    }
-  );
-
-  app.post(
-    '/api/push/unsubscribe',
-    requireAuth,
-    rejectIfImpersonating,
-    async (req: AuthenticatedRequest, res: Response) => {
-      try {
-        const subscriptionId = String(req.body?.subscriptionId || '').trim();
-        if (!subscriptionId) {
-          return res.status(400).json({ success: false, error: 'Se requiere subscriptionId.' });
-        }
-        if (!store.unregisterWebPushSubscription) {
-          return res.status(200).json({ success: true, removed: false });
-        }
-        const removed = await store.unregisterWebPushSubscription(
-          req.authUser!.uid,
-          subscriptionId
-        );
-        return res.status(200).json({ success: true, removed });
-      } catch {
-        return res.status(500).json({
-          success: false,
-          error: 'No se pudo revocar la suscripción Web Push.',
-        });
-      }
-    }
-  );
-
-  app.post(
-    '/api/push/send',
-    requireAuth,
-    requireDataProtection,
-    rejectIfImpersonating,
-    emailPushLimiter,
-    async (req: AuthenticatedRequest, res: Response) => {
-      try {
-        const {
-          tokens,
-          subscriptions: rawSubscriptions,
-          payload,
-          destinatarioUid,
-          destinatarioPersonaId,
-          esParaAdmin,
-          esParaTodos,
-          tipoServicio,
-        } = req.body || {};
-
-        // 1. Retirada definitiva del chat interno (prioridad máxima para todos los roles -> HTTP 410)
-        const requestedTab = String(payload?.linkTab || '').trim().toLowerCase();
-        const requestedTipo = String(payload?.tipo || '').trim().toUpperCase();
-        if (
-          requestedTab === 'chat' ||
-          requestedTipo === 'MENSAJE_ADMINISTRATIVO' ||
-          requestedTipo === 'MENSAJE_CHAT'
-        ) {
-          recordSecurityAudit(
-            req,
-            {
-              event: 'DEPRECATED_CHAT_PUSH_BLOCKED',
-              outcome: 'DENIED',
-              detail: `Intento bloqueado de enviar notificación push exclusiva de chat interno (tipo=${requestedTipo || 'N/A'}, linkTab=${requestedTab || 'N/A'}).`,
-            },
-            persistAudit
-          );
-          return res.status(410).json({
-            success: false,
-            code: 'CHAT_NOTIFICATIONS_REMOVED',
-            error: 'Las notificaciones exclusivas del chat interno han sido retiradas definitivamente.',
-          });
-        }
-
-        const isAdminSender = req.authUser!.rol === 'ADMIN';
-        const senderUnit: 'GUARDIA' | 'US' =
-          req.authUser!.tipoServicio === 'US' ? 'US' : 'GUARDIA';
-
-        const safePayload = {
-          titulo: String(payload?.titulo || 'Gestor Operativo').slice(0, 120),
-          mensaje: String(payload?.mensaje || 'Tienes una nueva actualización operativa.').slice(0, 240),
-          linkTab: String(payload?.linkTab || 'cuadrantes').slice(0, 40),
-          referenciaId: String(payload?.referenciaId || '').slice(0, 80),
-          notificacionId: String(payload?.notificacionId || '').slice(0, 80),
-          tipo: String(payload?.tipo || 'AVISO_IMPORTANTE').slice(0, 60),
-        };
-
-        let resolvedRawTokens: string[] = [];
-        let resolvedWebPushSubs: Array<{ id: string; subscription: WebPushSubscriptionInput }> = [];
-
-        if (!isAdminSender) {
-          // I-03: Los usuarios ordinarios NUNCA pueden suministrar tokens FCM ni suscripciones arbitrarias
-          if (tokens !== undefined || rawSubscriptions !== undefined) {
-            recordSecurityAudit(
-              req,
-              {
-                event: 'PUSH_ARBITRARY_TOKENS_BLOCKED',
-                actorUid: req.authUser!.uid,
-                actorRol: req.authUser!.rol,
-                outcome: 'DENIED',
-                detail: 'Usuario ordinario intentó suministrar destinos push arbitrarios en /api/push/send.',
-              },
-              persistAudit
-            );
-            return res.status(403).json({
-              success: false,
-              code: 'ARBITRARY_TOKENS_FORBIDDEN',
-              error:
-                'Los usuarios ordinarios no pueden indicar tokens ni suscripciones push directamente; el servidor resuelve los destinatarios autorizados.',
-            });
-          }
-
-          if (esParaTodos === true) {
-            recordSecurityAudit(
-              req,
-              {
-                event: 'PUSH_BROADCAST_FORBIDDEN',
-                actorUid: req.authUser!.uid,
-                actorRol: req.authUser!.rol,
-                outcome: 'DENIED',
-                detail: 'Usuario ordinario intentó enviar una notificación push masiva (esParaTodos).',
-              },
-              persistAudit
-            );
-            return res.status(403).json({
-              success: false,
-              code: 'BROADCAST_PUSH_FORBIDDEN',
-              error: 'Solo un administrador puede enviar notificaciones masivas.',
-            });
-          }
-
-          const hasTarget = Boolean(
-            esParaAdmin === true ||
-              (typeof destinatarioUid === 'string' && destinatarioUid.trim()) ||
-              (typeof destinatarioPersonaId === 'string' && destinatarioPersonaId.trim())
-          );
-          if (!hasTarget) {
-            return res.status(400).json({
-              success: false,
-              error:
-                'Debes indicar un destinatario operativo válido (esParaAdmin, destinatarioUid o destinatarioPersonaId).',
-            });
-          }
-
-          const targetQuery = {
-            destinatarioUid: typeof destinatarioUid === 'string' ? destinatarioUid.trim() : null,
-            destinatarioPersonaId:
-              typeof destinatarioPersonaId === 'string' ? destinatarioPersonaId.trim() : null,
-            esParaAdmin: esParaAdmin === true,
-            esParaTodos: false,
-          };
-
-          // En modo Zero-IAM resuelve exclusivamente en /push_buzones cifrados;
-          // en modo Admin SDK / memoria resuelve tanto FCM como Web Push VAPID
-          const fcmResolution = !isZeroIamMode
-            ? await store.resolvePushTargetTokens(targetQuery)
-            : { found: false, targetAccount: null, tokens: [] };
-          const vapidResolution = store.resolveWebPushTargetSubscriptions
-            ? await store.resolveWebPushTargetSubscriptions(targetQuery)
-            : { found: false, targetAccount: null, subscriptions: [] };
-
-          const resolvedFound = fcmResolution.found || vapidResolution.found;
-          const resolvedTargetAccount =
-            fcmResolution.targetAccount || vapidResolution.targetAccount;
-
-          if (!esParaAdmin) {
-            const unifiedUnavailableResponse = {
-              success: false,
-              code: 'PUSH_TARGET_UNAVAILABLE_OR_FORBIDDEN',
-              error: 'No está permitido o no es posible enviar la notificación al destinatario indicado.',
-            };
-
-            if (!resolvedFound || !resolvedTargetAccount || !resolvedTargetAccount.activo) {
-              recordSecurityAudit(
-                req,
-                {
-                  event: 'PUSH_TARGET_NOT_FOUND',
-                  actorUid: req.authUser!.uid,
-                  actorRol: req.authUser!.rol,
-                  outcome: 'DENIED',
-                  detail: 'Destinatario de notificación push inexistente o inactivo.',
-                },
-                persistAudit
-              );
-              return res.status(403).json(unifiedUnavailableResponse);
-            }
-
-            const targetIsAdmin = resolvedTargetAccount.rol === 'ADMIN';
-            if (!targetIsAdmin && resolvedTargetAccount.tipoServicio !== senderUnit) {
-              recordSecurityAudit(
-                req,
-                {
-                  event: 'PUSH_CROSS_UNIT_BLOCKED',
-                  actorUid: req.authUser!.uid,
-                  actorRol: req.authUser!.rol,
-                  outcome: 'DENIED',
-                  detail: `Intento bloqueado de notificación push hacia otra unidad (${senderUnit} -> ${resolvedTargetAccount.tipoServicio}).`,
-                },
-                persistAudit
-              );
-              return res.status(403).json(unifiedUnavailableResponse);
-            }
-          }
-
-          resolvedRawTokens = fcmResolution.tokens;
-          resolvedWebPushSubs = vapidResolution.subscriptions;
-        } else {
-          // ADMIN: admite resolución estructurada en servidor o lista explícita de tokens administrativos
-          const hasStructuredTarget = Boolean(
-            esParaTodos === true ||
-              esParaAdmin === true ||
-              (typeof destinatarioUid === 'string' && destinatarioUid.trim()) ||
-              (typeof destinatarioPersonaId === 'string' && destinatarioPersonaId.trim())
-          );
-
-          if (hasStructuredTarget && tokens === undefined) {
-            const unitFilter: 'GUARDIA' | 'US' | undefined =
-              tipoServicio === 'US' ? 'US' : tipoServicio === 'GUARDIA' ? 'GUARDIA' : undefined;
-            const targetQuery = {
-              destinatarioUid: typeof destinatarioUid === 'string' ? destinatarioUid.trim() : null,
-              destinatarioPersonaId:
-                typeof destinatarioPersonaId === 'string' ? destinatarioPersonaId.trim() : null,
-              esParaAdmin: esParaAdmin === true,
-              esParaTodos: esParaTodos === true,
-              tipoServicio: unitFilter,
-            };
-            if (!isZeroIamMode) {
-              const fcmRes = await store.resolvePushTargetTokens(targetQuery);
-              resolvedRawTokens = fcmRes.tokens;
-            }
-            if (store.resolveWebPushTargetSubscriptions) {
-              const vapidRes = await store.resolveWebPushTargetSubscriptions(targetQuery);
-              resolvedWebPushSubs = vapidRes.subscriptions;
-            }
-          } else {
-            if (!Array.isArray(tokens) || tokens.length === 0 || tokens.length > 500) {
-              return res.status(400).json({
-                success: false,
-                error: 'Se requiere una lista válida de entre 1 y 500 tokens o un destinatario estructurado.',
-              });
-            }
-            resolvedRawTokens = tokens;
-          }
-        }
-
-        // 2. Priorizar Web Push VAPID cuando existen suscripciones Web Push registradas (Zero-IAM 0 €)
-        if (resolvedWebPushSubs.length > 0 && store.sendWebPushVapid) {
-          const vapidRes = await store.sendWebPushVapid(resolvedWebPushSubs, safePayload);
-          if (vapidRes.mode === 'web-push-vapid') {
-            return res.status(200).json({
-              success: true,
-              mode: 'web-push-vapid',
-              sentCount: vapidRes.sentCount,
-              failureCount: vapidRes.failureCount,
-              expiredSubscriptionIds: vapidRes.expiredSubscriptionIds,
-            });
-          }
-          if (isZeroIamMode && vapidRes.mode === 'unconfigured') {
-            return res.status(503).json({
-              success: false,
-              mode: 'web-push-vapid-unconfigured',
-              sentCount: 0,
-              error:
-                'Web Push VAPID requiere configurar VAPID_PUBLIC_KEY y VAPID_PRIVATE_KEY en Vercel.',
-            });
-          }
-        }
-
-        const safeTokens = resolvedRawTokens
-          .filter((t): t is string => typeof t === 'string' && t.trim().length > 0 && !t.startsWith('dev-'))
-          .slice(0, 500);
-
-        if (safeTokens.length === 0) {
-          return res.status(200).json({
-            success: true,
-            mode: isZeroIamMode ? 'no-web-push-subscriptions' : 'no-fcm-tokens',
-            sentCount: 0,
-            failureCount: 0,
-          });
-        }
-
-        const fcmResult = await store.sendFcmV1Multicast(safeTokens, safePayload);
-        if (fcmResult.mode === 'unconfigured') {
-          return res.status(503).json({
-            success: false,
-            mode: 'fcm-v1-unconfigured',
-            sentCount: 0,
-            error:
-              'FCM HTTP v1 requiere cuenta de servicio; usa Web Push VAPID en modo Zero-IAM configurando VAPID_PUBLIC_KEY y VAPID_PRIVATE_KEY.',
-          });
-        }
-
-        return res.status(200).json({
-          success: true,
-          mode: fcmResult.mode,
-          sentCount: fcmResult.sentCount,
-          failureCount: fcmResult.failureCount,
-          invalidTokens: fcmResult.invalidTokens,
-        });
-      } catch (err: any) {
-        console.error('[Push Delivery] Error controlado:', err?.message || err);
-        return res.status(502).json({
-          success: false,
-          error: 'No se pudo enviar la notificación push.',
-        });
-      }
-    }
-  );
 
   // =========================================================================
   // 9. ENVÍO DE DOCUMENTO EXCEL POR GMAIL (ADMIN + BLOQUE 4 + SIN CORREO HARDCODEADO)

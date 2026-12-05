@@ -64,5 +64,8 @@ export function buildTokenSet(privateKeyPem) {
       accesoSuspendido: a.accesoSuspendido === true,
     };
   }
+  // Segundo ADMIN sintético para verificar que el rol por sí solo no concede acceso.
+  const other = { uid: 'e2e-uid-admin-otro', email: 'e2eotro@grupo.local', password: 'SoloPrueba#2026!', username: 'e2eotheradmin', nombre: 'ZZ E2E Otro Admin', rol: 'ADMIN', tipoServicio: 'GUARDIA' };
+  out.e2eotheradmin = { ...other, idToken: mintIdToken(privateKeyPem, other), refreshToken: `e2e-refresh-${other.uid}` };
   return out;
 }

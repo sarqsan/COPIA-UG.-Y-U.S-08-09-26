@@ -6,7 +6,7 @@ import { calcularMetricasCuadranteUS } from './cuadranteUSMetricsService';
 import { clasificarDiaUS } from './cuadranteUSCalendarHelper';
 import { getFestivoInfoUS } from './festivosUSService';
 import { CuadranteExportPrivacyOptions } from '../utils/cuadrantePrivacyMask';
-import { getCuadranteDisplayAlias } from '../utils/cuadranteDisplayHelper';
+import { personalLabelForScheduleOutput } from '../utils/personalDisplayPrivacy';
 
 const BORDER_THIN_GRAY: Partial<ExcelJS.Borders> = {
   top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
@@ -503,8 +503,9 @@ export const generarWorkbookCuadranteUS = (
 
       // 2. Identificación visible (alias aprobado o texto neutro, con enmascaramiento para no administradores)
       const cNom = ws.getCell(filaActual, 2);
-      cNom.value = getCuadranteDisplayAlias(p, 'US', {
-        isAdmin: privacyOptions?.isAdmin === true,
+      cNom.value = personalLabelForScheduleOutput(p, {
+        isVerifiedAdmin: privacyOptions?.isAdmin === true,
+        isAdminScheduleExport: privacyOptions?.isAdminScheduleExport === true,
       });
       cNom.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
       cNom.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };

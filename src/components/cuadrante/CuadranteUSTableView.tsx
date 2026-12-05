@@ -1,3 +1,4 @@
+import { maskPersonalLabel } from '../../utils/personalDisplayPrivacy';
 import { useState, useMemo, FC } from 'react';
 import { ServicioDiaUS } from '../../types/usTypes';
 import { Persona, CuadranteMaestro } from '../../types';
@@ -56,19 +57,19 @@ export const CuadranteUSTableView: FC<CuadranteUSTableViewProps> = ({
 
       // Buscar por alias visible aprobado de personas asignadas
       const d1 = s.diurno?.titulares?.[0]?.personaIdReal
-        ? getApprovedAliasUS(personasMap.get(s.diurno.titulares[0].personaIdReal), { isAdmin })
+        ? maskPersonalLabel(getApprovedAliasUS(personasMap.get(s.diurno.titulares[0].personaIdReal), { isAdmin }))
         : '';
       const d2 = s.diurno?.titulares?.[1]?.personaIdReal
-        ? getApprovedAliasUS(personasMap.get(s.diurno.titulares[1].personaIdReal), { isAdmin })
+        ? maskPersonalLabel(getApprovedAliasUS(personasMap.get(s.diurno.titulares[1].personaIdReal), { isAdmin }))
         : '';
       const n1 = s.nocturno?.titulares?.[0]?.personaIdReal
-        ? getApprovedAliasUS(personasMap.get(s.nocturno.titulares[0].personaIdReal), { isAdmin })
+        ? maskPersonalLabel(getApprovedAliasUS(personasMap.get(s.nocturno.titulares[0].personaIdReal), { isAdmin }))
         : '';
       const n2 = s.nocturno?.titulares?.[1]?.personaIdReal
-        ? getApprovedAliasUS(personasMap.get(s.nocturno.titulares[1].personaIdReal), { isAdmin })
+        ? maskPersonalLabel(getApprovedAliasUS(personasMap.get(s.nocturno.titulares[1].personaIdReal), { isAdmin }))
         : '';
       const imag = s.imaginaria?.personaIdReal
-        ? getApprovedAliasUS(personasMap.get(s.imaginaria.personaIdReal), { isAdmin })
+        ? maskPersonalLabel(getApprovedAliasUS(personasMap.get(s.imaginaria.personaIdReal), { isAdmin }))
         : '';
 
       return (
@@ -94,7 +95,7 @@ export const CuadranteUSTableView: FC<CuadranteUSTableViewProps> = ({
 
   const getPersonaNombre = (personaId?: string) => {
     if (!personaId) return 'Sin asignar';
-    return resolveApprovedAliasById(personasMap, personaId, 'US', { isAdmin });
+    return maskPersonalLabel(resolveApprovedAliasById(personasMap, personaId, 'US', { isAdmin }));
   };
 
   return (
@@ -355,7 +356,7 @@ export const CuadranteUSTableView: FC<CuadranteUSTableViewProps> = ({
                           }`}
                           title={`${aus.tipo === 'V' ? 'Vacaciones' : aus.tipo === 'P' ? 'Permiso' : 'Asuntos Propios'}`}
                         >
-                          {aus.tipo}: {resolveApprovedAliasById(personasMap, aus.personaId, 'US', { isAdmin })}
+                          {aus.tipo}: {maskPersonalLabel(resolveApprovedAliasById(personasMap, aus.personaId, 'US', { isAdmin }))}
                         </span>
                       ))}
                     </div>

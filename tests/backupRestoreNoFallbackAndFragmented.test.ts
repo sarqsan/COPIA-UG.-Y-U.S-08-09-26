@@ -654,7 +654,7 @@ async function runSuite() {
     // ------------------------------------------------------------------
     // PRUEBA 4: Error de red o timeout aborta inmediatamente sin activar fallback
     // ------------------------------------------------------------------
-    await test('4. Error de red y timeout abortan inmediatamente sin activar fallback ni modificar datos', async () => {
+    await test('4. Error de red y timeout no activan fallback; el resultado remoto es incierto', async () => {
       const beforeStore = snapshotStoreState(store);
       const beforeLocal = snapshotLocalStorage();
 
@@ -672,7 +672,8 @@ async function runSuite() {
       assert.equal(netErr.httpStatus, 0);
       assert.equal(netErr.code, 'NETWORK_ERROR');
       assert.equal(netErr.networkError, true);
-      assert.equal(netErr.datosModificados, false);
+      assert.equal(netErr.datosModificados, undefined);
+      assert.match(netErr.message, /incierto/i);
       assert.equal(snapshotStoreState(store), beforeStore);
       assert.equal(snapshotLocalStorage(), beforeLocal);
 
@@ -692,9 +693,31 @@ async function runSuite() {
       assert.equal(timeoutErr.httpStatus, 0);
       assert.equal(timeoutErr.code, 'NETWORK_TIMEOUT');
       assert.equal(timeoutErr.networkError, true);
-      assert.equal(timeoutErr.datosModificados, false);
+      assert.equal(timeoutErr.datosModificados, undefined);
+      assert.match(timeoutErr.message, /incierto/i);
       assert.equal(snapshotStoreState(store), beforeStore);
       assert.equal(snapshotLocalStorage(), beforeLocal);
+    });
+
+    await test('4c. Una restauración parcial conserva y muestra el identificador del respaldo recuperable', async () => {
+      (globalThis as any).fetch = async () => ({ ok: false, status: 500, json: async () => ({
+        success: false, code: 'RESTORE_PARTIAL_FAILURE', backupEmergenciaId: 'backup-emerg-sintetico',
+        error: 'La restauración sufrió un fallo parcial entre lotes.',
+      }) });
+      let parcial: any;
+      try { await restaurarRespaldo('BKP-DIARIO-US-2026-08-01', adminInfo); } catch (err) { parcial = err; }
+      assert.equal(parcial.code, 'RESTORE_PARTIAL_FAILURE');
+      assert.equal(parcial.datosModificados, undefined);
+      assert.match(parcial.message, /backup-emerg-sintetico/);
+      (globalThis as any).fetch = async () => ({ ok: false, status: 503, json: async () => ({
+        success: false, code: 'EMERGENCY_BACKUP_FAILED', datosModificados: false,
+        datosPreviamenteParciales: true, backupEmergenciaId: 'backup-emerg-sintetico',
+      }) });
+      let recuperacion: any;
+      try { await restaurarRespaldo('BKP-DIARIO-US-2026-08-01', adminInfo); } catch (err) { recuperacion = err; }
+      assert.equal(recuperacion.datosModificados, undefined);
+      assert.match(recuperacion.message, /parcialmente restaurados/i);
+      assert.match(recuperacion.message, /backup-emerg-sintetico/);
     });
 
     // ------------------------------------------------------------------

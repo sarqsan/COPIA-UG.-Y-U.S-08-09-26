@@ -1,15 +1,16 @@
+// Fixture histórica de pruebas; no se importa desde la aplicación desplegable.
+// No constituye un almacén admitido en el servidor de producción.
 import crypto from 'crypto';
-import { AsyncLocalStorage } from 'async_hooks';
-import type { Persona } from '../src/types/index.js';
+import type { Persona } from '../../src/types/index.js';
 import type {
   AliasDecisionRecord,
   AliasProposalRecord,
   AliasProposalStatus,
   DataProtectionAcceptanceRecord,
-} from '../src/constants/proteccionDatosAviso.js';
-import type { CustomAliasPolicyConfig } from './aliasPolicyService.js';
-import type { SecurityAuditEntry } from './authMiddleware.js';
-import type { AttemptTracker, InvitationRecord } from './securityConfig.js';
+} from '../../src/constants/proteccionDatosAviso.js';
+import type { CustomAliasPolicyConfig } from '../../server/aliasPolicyService.js';
+import type { SecurityAuditEntry } from '../../server/authMiddleware.js';
+import type { AttemptTracker, InvitationRecord } from '../../server/securityConfig.js';
 import {
   AuthLinkConflictError,
   BackupIntegrityError,
@@ -32,78 +33,39 @@ import {
   type AdminBackupRestoreResult,
   type AuthLinkMethod,
   type AuthLinkRecord,
-  type PushTargetResolutionResult,
   type ServerDataStore,
   type StoredAccountRecord,
-} from './firebaseAdminStore.js';
+} from '../../server/firebaseAdminStore.js';
 import {
   FirestoreRestClient,
   FirestoreRestError,
   type FirestoreRestConfig,
   type FirestoreRestWriteOp,
-} from './firestoreRestClient.js';
+} from '../../server/firestoreRestClient.js';
 import {
   getConfiguredFirebaseProjectId,
   verifyFirebaseIdTokenZeroIam,
   type VerifyFirebaseIdTokenOptions,
-} from './firebaseIdTokenVerifier.js';
-import {
-  computeSubscriptionId,
-  decryptWebPushSubscription,
-  encryptWebPushSubscription,
-  sendWebPushVapidMulticast,
-  type VapidConfig,
-  type WebPushDispatchPayload,
-  type WebPushMulticastResult,
-  type WebPushSendFn,
-  type WebPushSubscriptionInput,
-} from './webPushVapidService.js';
-import { getApprovedVisibleAlias } from '../src/utils/aliasHelper.js';
-import { isNeutralPlaceholderLabel, maskDisplayName } from '../src/utils/nameMask.js';
+} from '../../server/firebaseIdTokenVerifier.js';
+import { getApprovedVisibleAlias } from '../../src/utils/aliasHelper.js';
+import { isNeutralPlaceholderLabel, maskDisplayName } from '../../src/utils/nameMask.js';
 import {
   getProjectedIdentityState,
   hasUsableProjectedIdentity,
   isDegradedProjectedIdentity,
-} from '../src/utils/projectedIdentity.js';
+} from '../../src/utils/projectedIdentity.js';
 import {
   PROJECTED_IDENTITY_STATE_FIELD,
   type ProjectedIdentityState,
-} from '../src/constants/dataIntegrity.js';
+} from '../../src/constants/dataIntegrity.js';
 
-/**
- * Contexto autenticado aislado por petición HTTP para arquitectura Zero-IAM.
- * Cada operación de Firestore REST utiliza EXCLUSIVAMENTE el Firebase ID Token
- * verificado de la petición en curso, sometido estrictamente a `firestore.rules`.
- */
-export interface ZeroIamRequestAuthContext {
-  firebaseIdToken: string;
-  firebaseUid: string;
-  cuentaUid?: string;
-  rol?: 'ADMIN' | 'USUARIO';
-  personaId?: string | null;
-  tipoServicio?: 'GUARDIA' | 'US';
-}
-
-const zeroIamContextStorage = new AsyncLocalStorage<ZeroIamRequestAuthContext>();
-
-export function runWithZeroIamAuthContext<T>(
-  ctx: ZeroIamRequestAuthContext,
-  fn: () => T
-): T {
-  return zeroIamContextStorage.run(ctx, fn);
-}
-
-export function getZeroIamAuthContext(): ZeroIamRequestAuthContext | undefined {
-  return zeroIamContextStorage.getStore();
-}
-
-export function updateZeroIamAuthContext(
-  patch: Partial<ZeroIamRequestAuthContext>
-): void {
-  const current = zeroIamContextStorage.getStore();
-  if (!current) return;
-  Object.assign(current, patch);
-}
+// Compatibilidad temporal para los consumidores de la implementación anterior.
+import {
+  runWithZeroIamAuthContext, getZeroIamAuthContext, updateZeroIamAuthContext,
+  type ZeroIamRequestAuthContext,
+} from '../../server/firebaseRequestContext.js';
+export { runWithZeroIamAuthContext, getZeroIamAuthContext, updateZeroIamAuthContext } from '../../server/firebaseRequestContext.js';
+export type { ZeroIamRequestAuthContext } from '../../server/firebaseRequestContext.js';
 
 export class ZeroIamRulesTransitionPendingError extends Error {
   readonly code = 'RULES_TRANSITION_PENDING';
@@ -296,8 +258,6 @@ export interface ZeroIamStoreOptions {
   emulatorHost?: string;
   fetchImpl?: typeof fetch;
   idTokenVerifyOptions?: VerifyFirebaseIdTokenOptions;
-  vapidConfigOverride?: VapidConfig | null;
-  webPushSendFn?: WebPushSendFn;
   onBeforeRateLimitTransaction?: (ctx: { bucket: string; docPath: string }) => void | Promise<void>;
 }
 
@@ -409,6 +369,12 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
   const store: ServerDataStore = {
     isFirebaseAdminReady: false,
     isZeroIamMode: true,
+    runWithRequestAuthContext: runWithZeroIamAuthContext,
+    verifyLegacyFirebaseToken: (token, verifyOptions) => verifyFirebaseIdTokenZeroIam(token, {
+      projectId: options.projectId || getConfiguredFirebaseProjectId(),
+      ...(options.idTokenVerifyOptions || {}),
+      ...(verifyOptions || {}),
+    }),
     storeMode: 'zero-iam-firestore-rest',
 
     async resolveAuthenticatedAccountByFirebaseUid(firebaseUid: string) {
@@ -1914,183 +1880,6 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
       return merged;
     },
 
-    // Registro de suscripción Web Push VAPID cifrada AES-256-GCM en /push_buzones/{uid}
-    async registerWebPushSubscription(params) {
-      const ctx = requireAuthCtx();
-      const subId = computeSubscriptionId(params.subscription.endpoint);
-      const encrypted = encryptWebPushSubscription(params.subscription);
-      const existing = await rest.getDocument(`push_buzones/${params.uid}`, ctx.firebaseIdToken);
-      const prevMap: Record<string, string> =
-        existing.exists &&
-        existing.data?.subscriptionsMap &&
-        typeof existing.data.subscriptionsMap === 'object'
-          ? { ...existing.data.subscriptionsMap }
-          : {};
-      prevMap[subId] = encrypted;
-
-      // Acotar máximo 8 dispositivos activos por cuenta
-      const entries = Object.entries(prevMap);
-      const trimmedEntries = entries.slice(-8);
-      const finalMap: Record<string, string> = {};
-      for (const [k, v] of trimmedEntries) {
-        finalMap[k] = v;
-      }
-
-      await rest.setDocument(
-        `push_buzones/${params.uid}`,
-        {
-          uid: params.uid,
-          personaId: params.personaId ?? null,
-          rol: params.rol,
-          tipoServicio: params.tipoServicio,
-          activo: params.activo,
-          subscriptionsMap: finalMap,
-          updatedAt: new Date().toISOString(),
-        },
-        ctx.firebaseIdToken
-      );
-
-      return { subscriptionId: subId, totalActive: Object.keys(finalMap).length };
-    },
-
-    async unregisterWebPushSubscription(uid: string, subscriptionId: string) {
-      const ctx = requireAuthCtx();
-      const existing = await rest.getDocument(`push_buzones/${uid}`, ctx.firebaseIdToken);
-      if (!existing.exists) return false;
-      const prevMap: Record<string, string> =
-        existing.data?.subscriptionsMap && typeof existing.data.subscriptionsMap === 'object'
-          ? { ...existing.data.subscriptionsMap }
-          : {};
-      if (!(subscriptionId in prevMap)) return false;
-      delete prevMap[subscriptionId];
-      await rest.setDocument(
-        `push_buzones/${uid}`,
-        {
-          uid: existing.data.uid || uid,
-          personaId: existing.data.personaId ?? null,
-          rol: existing.data.rol,
-          tipoServicio: existing.data.tipoServicio,
-          activo: existing.data.activo,
-          subscriptionsMap: prevMap,
-          updatedAt: new Date().toISOString(),
-        },
-        ctx.firebaseIdToken
-      );
-      return true;
-    },
-
-    async resolveWebPushTargetSubscriptions(params) {
-      const ctx = requireAuthCtx();
-      const idToken = ctx.firebaseIdToken;
-
-      const extractSubsFromDoc = (
-        docData: Record<string, any>
-      ): Array<{ id: string; subscription: WebPushSubscriptionInput }> => {
-        const map = docData?.subscriptionsMap;
-        if (!map || typeof map !== 'object') return [];
-        const out: Array<{ id: string; subscription: WebPushSubscriptionInput }> = [];
-        for (const [subId, blob] of Object.entries(map)) {
-          const decrypted = decryptWebPushSubscription(String(blob || ''));
-          if (decrypted) {
-            out.push({ id: subId, subscription: decrypted });
-          }
-        }
-        return out;
-      };
-
-      if (params.esParaTodos) {
-        const allDocs = params.tipoServicio
-          ? await rest.runQuery({
-              collectionId: 'push_buzones',
-              filters: [
-                { field: 'activo', op: 'EQUAL', value: true },
-                { field: 'tipoServicio', op: 'EQUAL', value: params.tipoServicio },
-              ],
-              idToken,
-            })
-          : await rest.runQuery({
-              collectionId: 'push_buzones',
-              filters: [{ field: 'activo', op: 'EQUAL', value: true }],
-              idToken,
-            });
-        const subs = allDocs.flatMap((d) => extractSubsFromDoc(d.data));
-        return { found: allDocs.length > 0, targetAccount: null, subscriptions: subs };
-      }
-
-      if (params.esParaAdmin) {
-        const adminDocs = await rest.runQuery({
-          collectionId: 'push_buzones',
-          filters: [
-            { field: 'rol', op: 'EQUAL', value: 'ADMIN' },
-            { field: 'activo', op: 'EQUAL', value: true },
-          ],
-          idToken,
-        });
-        const subs = adminDocs.flatMap((d) => extractSubsFromDoc(d.data));
-        return { found: adminDocs.length > 0, targetAccount: null, subscriptions: subs };
-      }
-
-      let targetDoc: { id: string; data: Record<string, any> } | null = null;
-      if (params.destinatarioUid) {
-        try {
-          const snap = await rest.getDocument(`push_buzones/${params.destinatarioUid}`, idToken);
-          if (snap.exists) targetDoc = { id: snap.id, data: snap.data };
-        } catch (err: any) {
-          if (err instanceof FirestoreRestError && err.status === 403) {
-            // Destinatario de otra unidad -> el caller devolverá 403 homogéneo (3.I)
-            return { found: false, targetAccount: null, subscriptions: [] };
-          }
-          throw err;
-        }
-      } else if (params.destinatarioPersonaId) {
-        const filters: Array<{ field: string; op: 'EQUAL'; value: any }> = [
-          { field: 'personaId', op: 'EQUAL', value: params.destinatarioPersonaId },
-        ];
-        if (ctx.rol !== 'ADMIN') {
-          filters.push({
-            field: 'tipoServicio',
-            op: 'EQUAL',
-            value: ctx.tipoServicio === 'US' ? 'US' : 'GUARDIA',
-          });
-        }
-        const docs = await rest.runQuery({
-          collectionId: 'push_buzones',
-          filters,
-          limit: 1,
-          idToken,
-        });
-        if (docs.length > 0) targetDoc = docs[0];
-      }
-
-      if (!targetDoc) {
-        return { found: false, targetAccount: null, subscriptions: [] };
-      }
-
-      const d = targetDoc.data;
-      return {
-        found: true,
-        targetAccount: {
-          uid: String(d.uid || targetDoc.id),
-          personaId: typeof d.personaId === 'string' ? d.personaId : null,
-          rol: d.rol === 'ADMIN' ? 'ADMIN' : 'USUARIO',
-          tipoServicio: d.tipoServicio === 'US' ? 'US' : 'GUARDIA',
-          activo: d.activo === true,
-        },
-        subscriptions: d.activo === true ? extractSubsFromDoc(d) : [],
-      };
-    },
-
-    async sendWebPushVapid(subscriptions, payload: WebPushDispatchPayload): Promise<WebPushMulticastResult> {
-      return sendWebPushVapidMulticast(subscriptions, payload, {
-        vapidConfigOverride: options.vapidConfigOverride,
-        sendNotificationFn: options.webPushSendFn,
-      });
-    },
-
-    async resolvePushTargetTokens(): Promise<PushTargetResolutionResult> {
-      return { found: false, targetAccount: null, tokens: [] };
-    },
-
     async createFirebaseCustomToken() {
       // Zero-IAM NO emite Custom Tokens (no tiene clave privada de Service Account).
       // El cliente opera con Firebase Auth nativo y Firebase ID Tokens RS256 reales.
@@ -2129,16 +1918,6 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
       } catch {
         return null;
       }
-    },
-
-    async sendFcmV1Multicast() {
-      return {
-        delivered: false,
-        mode: 'unconfigured',
-        sentCount: 0,
-        failureCount: 0,
-        invalidTokens: [],
-      };
     },
 
     // Herramienta administrativa para sincronizar todas las proyecciones Zero-IAM

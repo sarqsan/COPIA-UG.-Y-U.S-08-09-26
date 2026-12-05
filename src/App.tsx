@@ -9,6 +9,7 @@ import { BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO } from './constants/feat
 import { MAINTENANCE_MODE } from './constants/maintenance';
 import { MaintenanceView } from './components/auth/MaintenanceView';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
+import { requiresInitialCredentialChange } from './utils/initialCredentialPolicy';
 
 const AppContent: React.FC = () => {
   const {
@@ -81,9 +82,8 @@ const AppContent: React.FC = () => {
     return <LoginPage />;
   }
 
-  // Bloqueo obligatorio en frontend mientras la cuenta tenga pendiente el cambio
-  // inicial de contraseña (no eludible por recarga, hash ni perfil ADMIN/U.G./U.S.).
-  if (currentCuenta.requiereCambioCredenciales) {
+  // Como en 6c17fe0, la activación inicial bloquea usuarios, no ADMIN.
+  if (requiresInitialCredentialChange(currentCuenta)) {
     return <LoginPage forcedInitialAccount={currentCuenta} />;
   }
 

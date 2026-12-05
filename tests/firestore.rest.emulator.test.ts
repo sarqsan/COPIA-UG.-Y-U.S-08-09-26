@@ -29,7 +29,7 @@ import { FirestoreRestClient, FirestoreRestError } from '../server/firestoreRest
 import {
   createZeroIamServerStore,
   runWithZeroIamAuthContext,
-} from '../server/zeroIamServerStore';
+} from './helpers/legacyZeroIamStore';
 import { computeSha256Utf8 } from '../server/securityConfig';
 import {
   getProteccionDatosTextoCompleto,

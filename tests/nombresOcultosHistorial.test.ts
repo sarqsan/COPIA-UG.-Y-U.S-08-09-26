@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { AuditLogTable } from '../src/components/historial/AuditLogTable';
+import { PatrullaDetalleModal } from '../src/components/patrullas/PatrullaDetalleModal';
+const nombres = ['ADMIN SINTETICO UNO', 'PERSONA SINTETICA DOS', 'TERCERO SINTETICO TRES'];
+const logs = [{ id: 'audit-1', timestamp: '2026-01-01T10:00:00Z', adminNombre: nombres[0], personaNombre: nombres[1], accion: 'MODIFICAR_PERSONA', detalles: nombres.join(', '), cambios: [{ campo: 'nombre', anterior: nombres[1], nuevo: nombres[2] }] }] as any;
+const before = JSON.stringify(logs);
+const html = renderToStaticMarkup(React.createElement(AuditLogTable, { logs }));
+for (const nombre of nombres) assert.ok(!html.includes(nombre));
+assert.ok(html.includes('Datos') || html.includes('Detalles y valores históricos ocultos'));
+assert.equal(JSON.stringify(logs), before);
+const patrulla = { id: 'p-1', numeroSecuencial: 1, fecha: '2026-01-01', hora: '17:00', personaNombre: nombres[1], personaOriginalNombre: nombres[2], personaOriginalId: 'p-2', motivoSustitucion: nombres.join(', '), estado: 'REALIZADA' } as any;
+const pHtml = renderToStaticMarkup(React.createElement(PatrullaDetalleModal, { isOpen: true, onClose: () => {}, patrulla, puedeGestionar: true, adminInfo: { uid: 'admin', nombre: nombres[0] }, onSustituirClick: () => {}, onSuccess: () => {} }));
+for (const nombre of nombres) assert.ok(!pHtml.includes(nombre));
+assert.ok(pHtml.includes('Motivo libre oculto'));
+console.log('[PASS] Historial y detalle de patrulla no presentan nombres en campos libres.');

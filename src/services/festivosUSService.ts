@@ -1,4 +1,4 @@
-import { getDiaEspecialConfig, calcularDomingoPascua } from './diasEspecialesService';
+import { getDiaEspecialConfig, calcularDomingoPascua } from './diasEspecialesService.js';
 
 /**
  * SERVICIO CENTRALIZADO DE FESTIVOS PARA LA U.S.

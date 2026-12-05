@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { maskPersonalLabel } from '../../utils/personalDisplayPrivacy';
 import { Persona, Empleo } from '../../types';
 import { Patrulla, EstadoPatrulla } from '../../types/patrullaTypes';
 import {
@@ -447,7 +448,7 @@ export const PatrullasModule: React.FC<PatrullasModuleProps> = ({
                   <div className="flex items-center justify-between pt-1">
                     <div>
                       <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                        {patrulla.personaNombre}
+                        {maskPersonalLabel(patrulla.personaNombre)}
                       </div>
                       <div className="text-[10px] text-slate-400">{patrulla.personaEmpleo}</div>
                     </div>
@@ -464,7 +465,7 @@ export const PatrullasModule: React.FC<PatrullasModuleProps> = ({
                     <div className="flex items-center gap-1.5 text-[10px] text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 p-1.5 rounded-lg">
                       <Repeat className="h-3 w-3 shrink-0" />
                       <span className="truncate">
-                        Sustituye a {patrulla.personaOriginalNombre}
+                        Sustituye a {maskPersonalLabel(patrulla.personaOriginalNombre)}
                       </span>
                     </div>
                   )}

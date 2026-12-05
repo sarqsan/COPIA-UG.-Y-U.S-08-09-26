@@ -5,7 +5,7 @@ import { generarYDescargarDocumentoCambioExcel } from '../../services/documentoC
 import { enviarDocumentoCambioPorGmail } from '../../services/emailCambioEnvioService';
 import { obtenerRegistrosEnvio } from '../../services/emailPersonalConfigService';
 import { getRolUG, getApellidoUG, NOMBRE_GRUPO_UG } from '../../utils/ugNomenclatura';
-import { resolveApprovedAliasById } from '../../utils/aliasHelper';
+import { personalLabelOnScreen, maskPersonalLabel } from '../../utils/personalDisplayPrivacy';
 import { buildCuadranteExportPrivacyOptions } from '../../utils/cuadrantePrivacyMask';
 import { useAuth } from '../../firebase/context';
 import { VerDocumentoCambioModal } from './VerDocumentoCambioModal';
@@ -27,7 +27,6 @@ import {
   CheckCircle,
   AlertTriangle,
 } from 'lucide-react';
-import { maskDisplayName } from '../../utils/nameMask';
 
 interface DocumentosCambioSectionProps {
   currentPersona?: Persona | null;
@@ -133,23 +132,10 @@ export const DocumentosCambioSection: React.FC<DocumentosCambioSectionProps> = (
     };
   }, [currentPersona, isAdmin]);
 
-  const isDocUS = (doc: DocumentoCambioFirmado) =>
-    doc.personaA.grupo === 'US_SEGURIDAD' ||
-    doc.personaB.grupo === 'US_SEGURIDAD' ||
-    (doc.personaA.grupo as string) === 'U.S.' ||
-    (doc.personaB.grupo as string) === 'U.S.';
-
-  const getDocVisibleName = (
-    doc: DocumentoCambioFirmado,
-    party: 'A' | 'B'
-  ): string => {
+  const getDocVisibleName = (doc: DocumentoCambioFirmado, party: 'A' | 'B'): string => {
     const p = party === 'A' ? doc.personaA : doc.personaB;
-    const viewerId = effectivePersona?.id;
-    const viewerFull = effectiveIsAdmin || Boolean(viewerId && p.id === viewerId);
-    if (isDocUS(doc)) {
-      return resolveApprovedAliasById(sessionPersonas, p.id, 'US', { isAdmin: viewerFull });
-    }
-    return viewerFull ? p.nombre : maskDisplayName(p.nombre);
+    const persona = sessionPersonas.find((item) => item.id === p.id);
+    return persona ? personalLabelOnScreen(persona) : maskPersonalLabel(p.nombre) || 'Usuario';
   };
 
   const docsFiltrados = documentos.filter((doc) => {
@@ -160,8 +146,7 @@ export const DocumentosCambioSection: React.FC<DocumentosCambioSectionProps> = (
       getDocVisibleName(doc, 'A').toLowerCase().includes(q) ||
       getDocVisibleName(doc, 'B').toLowerCase().includes(q) ||
       doc.fechaServicioA.includes(q) ||
-      (doc.fechaServicioB && doc.fechaServicioB.includes(q)) ||
-      doc.motivo.toLowerCase().includes(q)
+      (doc.fechaServicioB && doc.fechaServicioB.includes(q))
     );
   });
 
@@ -331,7 +316,7 @@ export const DocumentosCambioSection: React.FC<DocumentosCambioSectionProps> = (
 
                   {doc.motivo && (
                     <div className="pt-2 border-t border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300 italic truncate">
-                      "{doc.motivo}"
+                      Motivo registrado; oculto en pantalla
                     </div>
                   )}
                 </div>

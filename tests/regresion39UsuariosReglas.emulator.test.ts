@@ -28,7 +28,7 @@ import http from 'node:http';
 import { initializeTestEnvironment } from '@firebase/rules-unit-testing';
 import { createServerApp } from '../server';
 import { FirestoreRestClient } from '../server/firestoreRestClient';
-import { createZeroIamServerStore } from '../server/zeroIamServerStore';
+import { createZeroIamServerStore } from './helpers/legacyZeroIamStore';
 
 const PROJECT_ID = `demo-39-users-${Date.now()}`;
 const DATABASE_ID = '(default)';
