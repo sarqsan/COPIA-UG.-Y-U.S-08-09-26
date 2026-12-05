@@ -380,7 +380,7 @@ export const UserPortalPage: React.FC = () => {
 
       // Las incidencias se leen una sola vez y se reparten por cuadrante en memoria.
       let incidenciasCargadas: IncidenciaAusencia[] = [];
-      if (confirmados.length > 0) {
+      if (userTipoServicio !== 'US' && confirmados.length > 0) {
         try {
           incidenciasCargadas = await getIncidenciasAusencia();
         } catch (e) {
@@ -409,13 +409,15 @@ export const UserPortalPage: React.FC = () => {
 
       // Una única lectura de patrullas por carga; el filtro personal se deriva en memoria.
       let todasPats: Patrulla[] = [];
-      try {
-        todasPats = await getPatrullas();
-        if (userTipoServicio !== 'US') {
+      if (userTipoServicio !== 'US') {
+        try {
+          todasPats = await getPatrullas();
           setTodasLasPatrullas(todasPats);
+        } catch (e) {
+          console.warn('No se pudieron cargar todas las patrullas:', e);
         }
-      } catch (e) {
-        console.warn('No se pudieron cargar todas las patrullas:', e);
+      } else {
+        setTodasLasPatrullas([]);
       }
 
       if (currentPersona?.id) {
@@ -539,7 +541,7 @@ export const UserPortalPage: React.FC = () => {
         : () => {};
 
     const handlePatrullasUpdate = () => {
-      if (currentPersona?.id) {
+      if (userTipoServicio !== 'US' && currentPersona?.id) {
         // Los escritores ya actualizaron memoria/localStorage antes de emitir el
         // evento; no se repite la lectura completa de la colección.
         setMisPatrullas(getPatrullasDesdeCacheLocal({ personaId: currentPersona.id }));

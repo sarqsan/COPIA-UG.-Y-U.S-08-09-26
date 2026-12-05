@@ -159,7 +159,9 @@ try {
 
 console.log('[e2e] Servidor listo. Ejecutando Playwright…');
 
-const exitCode = await run('npx', ['playwright', 'test', '--config', 'playwright.config.ts'], {
+const playwrightArgs = ['playwright', 'test', '--config', 'playwright.config.ts'];
+if (process.env.E2E_GREP) playwrightArgs.push('--grep', process.env.E2E_GREP);
+const exitCode = await run('npx', playwrightArgs, {
   E2E_BASE_URL: BASE_URL,
   E2E_ARTIFACT_DIR: artifactDir,
   E2E_PROJECT_ID,

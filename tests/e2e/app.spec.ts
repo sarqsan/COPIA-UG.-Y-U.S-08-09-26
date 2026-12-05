@@ -80,6 +80,7 @@ const STUB_CORS_HEADERS = {
 
 async function stubIdentityProvider(page) {
   await page.route('**/*.googleapis.com/**', (route) => route.abort());
+  await page.route('**/www.google.com/**', (route) => route.abort());
 
   await page.route('**/v1/accounts:signInWithPassword**', async (route) => {
     if (route.request().method() === 'OPTIONS') {
@@ -278,6 +279,159 @@ test.describe('E2E sintético (emulador) — incidencia acceso U.G./U.S.', () =>
     }
   });
 
+  for (const [unit, loginName] of [['GUARDIA', 'e2euguno'], ['US', 'e2euspe1']] as const) {
+    test(`portal completo ${unit}: aprobación remota y recuperación tras desconexión`, async ({ page, context }) => {
+      test.setTimeout(120_000);
+      const deniedUGReads: string[] = [];
+      page.on('console', msg => {
+        if (/Lectura de incidencias de Firestore diferida|Error al cargar patrullas desde Firestore/i.test(msg.text())) deniedUGReads.push(msg.text());
+      });
+      await withSyntheticChangeSchedule(unit, async db => {
+        const cid = `e2e-change-${unit.toLowerCase()}`;
+        const own = unit === 'US' ? 'e2e-p-us1' : 'e2e-p-gu1';
+        const other = `e2e-change-candidate-${unit.toLowerCase()}`;
+        const service = db.collection('cuadrantes').doc(cid).collection('servicios').doc('e2e-change-own');
+        const original = (await service.get()).data()!;
+        const fecha = original.fecha as string;
+        const requestRef = db.collection('solicitudes_cambio').doc(`e2e-snapshot-${unit.toLowerCase()}`);
+        const returnRef = db.collection('solicitudes_cambio').doc(`e2e-snapshot-return-${unit.toLowerCase()}`);
+        await requestRef.set({ id: requestRef.id, estado: 'PENDIENTE_ADMIN', tipoServicio: unit,
+          cuadranteId: cid, servicioId: service.id, fechaServicio: fecha,
+          solicitantePersonaId: own, destinatarioPersonaId: other,
+          solicitanteGrupo: unit === 'US' ? 'US_SEGURIDAD' : 'U.G.',
+          tipoCambio: 'SERVICIO', fechaSolicitud: new Date().toISOString(), motivo: 'Prueba sintética de conexión' });
+        const fechaEnServicios = page.locator('h4').filter({ hasText: fecha });
+        const btnServicios = page.getByRole('button', { name: /^Mis Servicios/ });
+        try {
+          await login(page, loginName, TOKENS[loginName].password);
+          await expect(fechaEnServicios).toBeVisible({ timeout: 30_000 });
+          await page.getByRole('button', { name: /^Permutas/ }).click();
+          await expect(page.getByText('PENDIENTE_ADMIN', { exact: true })).toBeVisible({ timeout: 30_000 });
+          await btnServicios.click();
+          await expect(fechaEnServicios).toBeVisible();
+
+          // Emula una aprobación ya confirmada en otra sesión: la transacción
+          // del servidor se verifica por separado con el emulador oficial.
+          // Aquí se observa el portal real sin recargar el navegador.
+          await context.setOffline(true);
+          const assigned = unit === 'US'
+            ? { ...original, diurno: { ...original.diurno, titulares: [{ ...original.diurno.titulares[0], personaIdReal: other }] } }
+            : { ...original, titulares: { ...original.titulares, rol1: [{ ...original.titulares.rol1[0], personaIdReal: other }] } };
+          const batch = db.batch();
+          batch.set(service, { ...assigned, tieneModificacionesManuales: true, ultimaActualizacion: new Date().toISOString() });
+          batch.update(requestRef, { estado: 'APROBADA_ADMIN' });
+          await batch.commit();
+          await expect(fechaEnServicios).toBeVisible(); // la sesión desconectada aún no ha recibido el cambio
+          await context.setOffline(false);
+          await expect(fechaEnServicios).toHaveCount(0, { timeout: 45_000 });
+          await page.getByRole('button', { name: /^Permutas/ }).click();
+          await expect(page.getByText('APROBADA_ADMIN', { exact: true })).toBeVisible({ timeout: 30_000 });
+          await btnServicios.click();
+          await expect(fechaEnServicios).toHaveCount(0);
+
+          // Una segunda aprobación, recibida con la conexión activa, devuelve
+          // el servicio. Comprueba también que la recarga no solo elimina filas.
+          await returnRef.set({ id: returnRef.id, estado: 'PENDIENTE_ADMIN', tipoServicio: unit,
+            cuadranteId: cid, servicioId: service.id, fechaServicio: fecha,
+            solicitantePersonaId: other, destinatarioPersonaId: own,
+            solicitanteGrupo: unit === 'US' ? 'US_SEGURIDAD' : 'U.G.',
+            tipoCambio: 'SERVICIO', fechaSolicitud: new Date().toISOString() });
+          await page.getByRole('button', { name: /^Permutas/ }).click();
+          await expect(page.getByText('PENDIENTE_ADMIN', { exact: true })).toBeVisible({ timeout: 30_000 });
+          await btnServicios.click();
+          const returnBatch = db.batch();
+          returnBatch.set(service, { ...original, tieneModificacionesManuales: true, ultimaActualizacion: new Date().toISOString() });
+          returnBatch.update(returnRef, { estado: 'APROBADA_ADMIN' });
+          await returnBatch.commit();
+          await expect(fechaEnServicios).toBeVisible({ timeout: 30_000 });
+          await page.reload();
+          await expect(fechaEnServicios).toBeVisible({ timeout: 30_000 });
+          if (unit === 'US') expect(deniedUGReads).toEqual([]);
+        } finally {
+          await context.setOffline(false);
+          await requestRef.delete();
+          await returnRef.delete();
+        }
+      });
+    });
+  }
+
+  for (const [unit, userOne, userTwo, ownId, otherId] of [
+    ['GUARDIA', 'e2euguno', 'e2eugdos', 'e2e-p-gu1', 'e2e-p-gu2'],
+    ['US', 'e2euspe1', 'e2euspe2', 'e2e-p-us1', 'e2e-p-us2'],
+  ] as const) {
+    test(`portal ${unit}: aprobación transaccional real en otra sesión actualiza la pantalla`, async ({ page, request }) => {
+      test.setTimeout(120_000);
+      await withSyntheticChangeSchedule(unit, async db => {
+        const cid = `e2e-change-${unit.toLowerCase()}`;
+        const service = db.collection('cuadrantes').doc(cid).collection('servicios').doc('e2e-change-own');
+        const own = (await service.get()).data()!;
+        const other = db.collection('personas').doc(otherId);
+        const previous = (await other.get()).data()!;
+        const ref = db.collection('solicitudes_cambio').doc(`e2e-portal-aprobacion-real-${unit.toLowerCase()}`);
+        const neighboring = [-1, 1].map(offset => {
+          const date = new Date(`${own.fecha}T12:00:00Z`);
+          date.setUTCDate(date.getUTCDate() + offset);
+          return date.toISOString().slice(0, 10);
+        });
+        const adjacent = neighboring.map((fecha, i) => ({ fecha, ref: service.parent.doc(`e2e-adyacente-${i}`) }));
+        const stamp = new Date(Date.now() - 60_000).toISOString();
+        let documentId: string | undefined;
+        try {
+          const setup = db.batch();
+          setup.update(other, { empleo: 'ROL 1' });
+          setup.update(db.collection('cuadrantes').doc(cid), { fechaInicio: neighboring[0], fechaFin: neighboring[1], totalDias: 3 });
+          for (const day of adjacent) setup.set(day.ref, { ...own, id: day.ref.id, fecha: day.fecha,
+            ...(unit === 'US' ? { diurno: { titulares: [] }, nocturno: { titulares: [] }, imaginaria: null }
+              : { titulares: { rol1: [], rol2: [] }, imaginarias: {} }) });
+          setup.set(ref, { id: ref.id, estado: 'PENDIENTE_ADMIN', tipoServicio: unit, modalidad: 'CAMBIO_INDIVIDUAL',
+            cuadranteId: cid, servicioId: service.id, fechaServicio: own.fecha, slotTipo: unit === 'US' ? 'diurno_1' : 'rol1_1', tipoCambio: 'SERVICIO',
+            solicitantePersonaId: ownId, destinatarioPersonaId: otherId, solicitanteGrupo: unit === 'US' ? 'US_SEGURIDAD' : 'U.G.', destinatarioGrupo: unit === 'US' ? 'US_SEGURIDAD' : 'U.G.',
+            firmaSolicitante: 'firma-sintetica-a', firmaDestinatario: 'firma-sintetica-b',
+            fechaFirmaSolicitante: stamp, fechaFirmaDestinatario: stamp, fechaSolicitud: stamp,
+            fechaExpiracion: new Date(Date.now() + 24 * 3600000).toISOString(), motivo: 'Prueba sintética portal' });
+          await setup.commit();
+          const headers = (who: string) => ({ Authorization: `Bearer ${TOKENS[who].idToken}` });
+          for (const who of [userOne, userTwo]) {
+            const terms = await request.get(`/api/cambios/${ref.id}/acuerdo`, { headers: headers(who) });
+            expect(terms.status()).toBe(200);
+            const result = await terms.json();
+            const confirm = await request.post(`/api/cambios/${ref.id}/acuerdo/confirmar`, {
+              headers: headers(who), data: { confirmacionExplicita: true, huellaMostrada: result.huellaAcuerdo },
+            });
+            expect(confirm.status()).toBe(200);
+          }
+          await login(page, userOne, TOKENS[userOne].password);
+          const row = page.locator('h4').filter({ hasText: own.fecha });
+          await expect(row).toBeVisible({ timeout: 30_000 });
+          await page.getByRole('button', { name: /^Permutas/ }).click();
+          await expect(page.getByText('PENDIENTE_ADMIN', { exact: true })).toBeVisible();
+          await page.getByRole('button', { name: /^Mis Servicios/ }).click();
+          const approval = await request.post(`/api/admin/cambios/${ref.id}/aprobar`, { headers: headers('e2eadmin'), data: {} });
+          const body = await approval.json();
+          expect(approval.status(), JSON.stringify(body)).toBe(200);
+          documentId = body.documentoId;
+          expect(body.success).toBe(true);
+          expect((await ref.get()).data()?.estado).toBe('APROBADA_ADMIN');
+          const actualizado = (await service.get()).data()!;
+          expect((unit === 'US' ? actualizado.diurno.titulares[0] : actualizado.titulares.rol1[0]).personaIdReal).toBe(otherId);
+          await expect(row).toHaveCount(0, { timeout: 30_000 });
+          await page.getByRole('button', { name: /^Permutas/ }).click();
+          await expect(page.getByText('APROBADA_ADMIN', { exact: true })).toBeVisible();
+        } finally {
+          await other.set(previous);
+          for (const day of adjacent) await day.ref.delete();
+          for (const col of ['aceptaciones_acuerdo', 'historial_aceptaciones_acuerdo']) {
+            const docs = await ref.collection(col).get();
+            await Promise.all(docs.docs.map(d => d.ref.delete()));
+          }
+          await ref.delete();
+          if (documentId) await db.collection('documentos_cambios_firmados').doc(documentId).delete();
+        }
+      });
+    });
+  }
+
   test('reconfirmación de términos históricos por ambas personas, sin autorizar el cambio', async ({ page, request }) => {
     await withSyntheticChangeSchedule('GUARDIA', async db => {
       const id = 'e2e-historico-confirmacion';
@@ -317,7 +471,11 @@ test.describe('E2E sintético (emulador) — incidencia acceso U.G./U.S.', () =>
         expect((await ref.collection('historial_aceptaciones_acuerdo').get()).size).toBe(2);
         expect((await ref.get()).data()?.estado).toBe('PENDIENTE_ADMIN');
         const approval = await request.post(`/api/admin/cambios/${id}/aprobar`, { headers: headers('e2eadmin'), data: {} });
-        expect(approval.status()).toBe(503);
+        const approvalResult = await approval.json();
+        expect(approval.status()).toBe(409);
+        expect(approvalResult.code).toBe('APROBACION_CAMBIO_RECHAZADA');
+        expect(approvalResult.error).toMatch(/Faltan las aceptaciones de ambas personas/);
+        expect((await ref.get()).data()?.estado).toBe('PENDIENTE_ADMIN');
       } finally {
         for (const col of ['aceptaciones_acuerdo', 'historial_aceptaciones_acuerdo']) {
           const docs = await ref.collection(col).get();
