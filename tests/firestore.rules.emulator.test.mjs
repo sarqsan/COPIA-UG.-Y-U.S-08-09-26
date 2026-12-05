@@ -287,6 +287,10 @@ async function main() {
         imaginariaNotificadaPersonaId: 'pers-ug-1',
         tipoServicio: 'GUARDIA',
       });
+      await db.doc('incidencias_ausencia/inc-confirm-batch').set({
+        id: 'inc-confirm-batch', titularPersonaId: 'pers-ug-2', tipoAusencia: 'AUSENCIA_SOBREVENIDA',
+        estado: 'COMUNICADA_PENDIENTE_COBERTURA', imaginariaNotificadaPersonaId: 'pers-ug-1', tipoServicio: 'GUARDIA',
+      });
       // 3.A.6: Incidencia con solo imaginariaRol2PersonaId (sin imaginariaRol1PersonaId ni imaginariaNotificadaPersonaId)
       await db.doc('incidencias_ausencia/inc-rol2-only').set({
         id: 'inc-rol2-only',
@@ -655,6 +659,31 @@ async function main() {
         fechaFin: '2026-12-02',
       })
     );
+    // El alta operativa y su aviso para Administración deben pasar o fallar juntos.
+    {
+      const batch = usDb.batch();
+      batch.set(usDb.doc('ausencias_us/aus-us-con-aviso'), {
+        id: 'aus-us-con-aviso', personaId: 'pers-us-1', tipoAusencia: 'PERMISO',
+        estado: 'PENDIENTE_ADMIN', fechaInicio: '2099-01-10', fechaFin: '2099-01-10',
+      });
+      batch.set(usDb.doc('notificaciones/aviso-aus-us'), {
+        id: 'aviso-aus-us', tipo: 'SOLICITUD_PENDIENTE_ADMIN', tipoServicio: 'US',
+        esParaAdmin: true, esParaTodos: false, linkTab: 'cuadrantes', referenciaId: 'aus-us-con-aviso',
+      });
+      await assertSucceeds(batch.commit());
+    }
+    {
+      const batch = usDb.batch();
+      batch.set(usDb.doc('ausencias_us/aus-us-lote-invalido'), {
+        id: 'aus-us-lote-invalido', personaId: 'pers-us-1', tipoAusencia: 'PERMISO', estado: 'PENDIENTE_ADMIN',
+      });
+      batch.set(usDb.doc('notificaciones/aviso-us-invalido'), {
+        id: 'aviso-us-invalido', tipo: 'SOLICITUD_PENDIENTE_ADMIN', tipoServicio: 'GUARDIA', esParaAdmin: true,
+      });
+      await assertFails(batch.commit());
+      const ausencia = await adminDb.doc('ausencias_us/aus-us-lote-invalido').get();
+      if (ausencia.exists) throw new Error('El lote rechazado no debe registrar la ausencia.');
+    }
     await assertFails(
       usDb.doc('ausencias_us/aus-us-self-approve').set({
         id: 'aus-us-self-approve',
@@ -672,6 +701,16 @@ async function main() {
         adminResolucionNombre: 'Falso Admin',
       })
     );
+    // Una persona no puede encolar escrituras privilegiadas al crear su ausencia.
+    await assertFails(usDb.doc('ausencias_us/aus-us-queue-forjada').set({
+      id: 'aus-us-queue-forjada', personaId: 'pers-us-1', tipoAusencia: 'PERMISO', estado: 'PENDIENTE_ADMIN',
+      sincronizacionCuadrantePendiente: true,
+      sincronizacionCuadranteUS: { revision: 'forjada', personaId: 'pers-us-1', fechas: ['2099-01-01'] },
+    }));
+    await assertFails(usDb.doc('ausencias_us/aus-us-queue-metadata').set({
+      id: 'aus-us-queue-metadata', personaId: 'pers-us-1', tipoAusencia: 'PERMISO', estado: 'PENDIENTE_ADMIN',
+      sincronizacionCuadranteUS: { revision: 'forjada', personaId: 'pers-us-1', fechas: ['2099-01-01'] },
+    }));
     await assertFails(usDb.doc('ausencias_us/aus-us-own').update({ estado: 'APROBADA' }));
     await assertFails(ugDb.doc('ausencias_us/aus-ug-forbidden').set({
       id: 'aus-ug-forbidden',
@@ -679,6 +718,12 @@ async function main() {
       estado: 'PENDIENTE_ADMIN',
     }));
     await assertSucceeds(adminDb.doc('ausencias_us/aus-us-own').update({ estado: 'APROBADA' }));
+    await assertSucceeds(adminDb.doc('ausencias_us/aus-us-own').update({ sincronizacionCuadrantePendiente: true,
+      sincronizacionCuadranteUS: { revision: 'revision-admin', personaId: 'pers-us-1', fechas: ['2099-01-01'] } }));
+    await assertSucceeds(adminDb.collection('ausencias_us').where('sincronizacionCuadrantePendiente', '==', true).limit(25).get());
+    await assertFails(usDb.collection('ausencias_us').where('sincronizacionCuadrantePendiente', '==', true).limit(25).get());
+    await assertFails(usDb.doc('ausencias_us/aus-us-own').update({ sincronizacionCuadrantePendiente: false }));
+    await assertSucceeds(adminDb.doc('ausencias_us/aus-us-own').update({ sincronizacionCuadrantePendiente: false, sincronizacionCuadranteUS: null }));
     await assertFails(adminDb.doc('ausencias_us/aus-us-own').delete());
 
     // 10. I-01 + C-04: imaginarias_activadas_us y compensacion_imaginarias_us
@@ -715,6 +760,22 @@ async function main() {
         tipoServicio: 'GUARDIA',
       })
     );
+    {
+      const batch = ugDb.batch();
+      batch.set(ugDb.doc('incidencias_ausencia/inc-ug-con-aviso'), {
+        id: 'inc-ug-con-aviso', titularPersonaId: 'pers-ug-1', tipoAusencia: 'AUSENCIA_SOBREVENIDA',
+        estado: 'COMUNICADA_PENDIENTE_COBERTURA', tipoServicio: 'GUARDIA',
+      });
+      batch.set(ugDb.doc('notificaciones/aviso-aus-ug'), {
+        id: 'aviso-aus-ug', tipo: 'NUEVA_INCIDENCIA_AUSENCIA', tipoServicio: 'GUARDIA',
+        esParaAdmin: true, esParaTodos: false, linkTab: 'cuadrantes', referenciaId: 'inc-ug-con-aviso',
+      });
+      batch.set(ugDb.doc('notificaciones/aviso-imag-ug'), {
+        id: 'aviso-imag-ug', tipo: 'SOLICITUD_COBERTURA', tipoServicio: 'GUARDIA',
+        destinatarioPersonaId: 'pers-ug-2', esParaTodos: false, referenciaId: 'inc-ug-con-aviso',
+      });
+      await assertSucceeds(batch.commit());
+    }
     await assertFails(
       ugDb.doc('incidencias_ausencia/inc-medical-blocked').set({
         id: 'inc-medical-blocked',
@@ -724,6 +785,24 @@ async function main() {
         diagnostico: 'Fiebre',
       })
     );
+    {
+      const batch = ugDb.batch();
+      batch.update(ugDb.doc('incidencias_ausencia/inc-confirm-batch'), {
+        estado: 'COBERTURA_ACEPTADA_PENDIENTE_ADMIN', imaginariaAceptantePersonaId: 'pers-ug-1',
+        imaginariaAceptanteNombre: 'Sintética', imaginariaAceptanteEmpleo: 'ROL 1',
+        fechaAceptacionImaginaria: '2099-01-01T00:00:00Z',
+        confirmacionImaginaria: { confirmada: true, personaId: 'pers-ug-1' },
+      });
+      batch.set(ugDb.doc('notificaciones/confirm-batch-admin'), {
+        id: 'confirm-batch-admin', tipo: 'COBERTURA_ACEPTADA', tipoServicio: 'GUARDIA',
+        esParaAdmin: true, esParaTodos: false, linkTab: 'cuadrantes', referenciaId: 'inc-confirm-batch',
+      });
+      batch.set(ugDb.doc('notificaciones/confirm-batch-titular'), {
+        id: 'confirm-batch-titular', tipo: 'COBERTURA_ACEPTADA', tipoServicio: 'GUARDIA',
+        destinatarioPersonaId: 'pers-ug-2', esParaTodos: false, referenciaId: 'inc-confirm-batch',
+      });
+      await assertSucceeds(batch.commit());
+    }
     await assertSucceeds(
       ugDb.doc('incidencias_ausencia/inc-1').update({
         estado: 'COBERTURA_ACEPTADA_PENDIENTE_ADMIN',

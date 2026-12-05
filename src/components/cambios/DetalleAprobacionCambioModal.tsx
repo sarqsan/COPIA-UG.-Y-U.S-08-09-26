@@ -723,7 +723,6 @@ export const DetalleAprobacionCambioModal: React.FC<DetalleAprobacionCambioModal
 
             {solicitud && solicitud.estado === 'PENDIENTE_ADMIN' && !mostrarRechazoForm && (
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto justify-end">
-                <span className="text-xs text-amber-700 dark:text-amber-300">La autorización está pausada hasta garantizar su aplicación atómica.</span>
                 <button
                   onClick={() => setMostrarRechazoForm(true)}
                   disabled={procesando}
@@ -735,12 +734,12 @@ export const DetalleAprobacionCambioModal: React.FC<DetalleAprobacionCambioModal
 
                 <button
                   onClick={handleAutorizar}
-                  disabled
-                  title="La autorización está pausada hasta que pueda garantizarse una aprobación atómica."
+                  disabled={procesando}
+                  title="Autorizar y aplicar el cambio de forma transaccional."
                   className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black rounded-xl shadow-md transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 min-h-[44px]"
                 >
                   <CheckCircle className="w-4 h-4" />
-                  AUTORIZACIÓN PAUSADA
+                  AUTORIZAR
                 </button>
               </div>
             )}

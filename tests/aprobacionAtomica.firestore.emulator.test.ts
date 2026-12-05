@@ -86,6 +86,24 @@ async function main() {
     await aprobarCambioTransaccional(db, historic.solId, actor);
     assert.equal((await histRef.get()).data()?.estado, 'APROBADA_ADMIN');
 
+    // El turno nocturno del día 10 alcanza el día 11. Una ausencia entonces
+    // debe impedir la aprobación sin crear documentos ni notificaciones.
+    await clear();
+    const night = await seed('US', 'ausencia-dia-siguiente');
+    const nightRef = db.collection('solicitudes_cambio').doc(night.solId);
+    const nightService = db.collection('cuadrantes').doc(night.cid).collection('servicios').doc(`${night.prefix}-s14`);
+    await nightService.update({ 'diurno.titulares': [], 'nocturno.titulares': [slot(`${night.prefix}-b`)] });
+    await nightRef.update({ servicioDevolucionSlot: 'nocturno_1' });
+    const nightSol = { ...(await nightRef.get()).data()!, id: night.solId } as any;
+    await nightRef.collection('aceptaciones_acuerdo').doc('solicitante').set(crearAceptacionAcuerdo(nightSol, 'SOLICITANTE', `${night.prefix}-a`, `${night.prefix}-uid-a`, '2026-01-01T00:00:00Z'));
+    await nightRef.collection('aceptaciones_acuerdo').doc('destinatario').set(crearAceptacionAcuerdo(nightSol, 'DESTINATARIO', `${night.prefix}-b`, `${night.prefix}-uid-b`, '2026-01-01T00:00:00Z'));
+    await db.collection('ausencias_us').doc('atomico-ausencia-noche').set({ personaId: `${night.prefix}-a`, estado: 'APROBADA', fechaInicio: '2099-01-15', fechaFin: '2099-01-15' });
+    await assert.rejects(aprobarCambioTransaccional(db, night.solId, actor), /ausencia/i);
+    assert.equal((await nightRef.get()).data()?.estado, 'PENDIENTE_ADMIN');
+    assert.equal((await db.collection('documentos_cambios_firmados').get()).size, 0);
+    assert.equal((await db.collection('notificaciones').get()).size, 0);
+    assert.equal((await nightService.get()).data()?.nocturno.titulares[0].personaIdReal, `${night.prefix}-b`);
+
     for (const unit of ['GUARDIA', 'US'] as const) {
       await clear();
       const { cid, solId, prefix } = await seed(unit, unit.toLowerCase());
@@ -208,6 +226,46 @@ async function main() {
       assert.equal((await db.collection('notificaciones').get()).size, 0);
     }
     console.log(`::notice title=Carrera de ausencia::Insertada antes de liberar la transacción: ${insertedBeforeRelease}; aprobación: ${approval[0].status}; reintentos: ${attempts}.`);
+
+    // Ruta HTTP auténtica con almacenamiento de identidad sintético y el
+    // mismo motor transaccional conectado al emulador. El cliente no envía
+    // puestos ni identidades: se leen del servidor.
+    await clear();
+    const api = await seed('US', 'ruta-http');
+    const { createServerApp } = await import('../server');
+    const { createInMemoryServerStore } = await import('../server/firebaseAdminStore');
+    const { signSessionToken } = await import('../server/securityConfig');
+    const http = await import('node:http');
+    const store: any = createInMemoryServerStore({ accounts: [
+      { uid: actor.uid, id: actor.uid, nombre: actor.nombre, username: 'admin-test', rol: 'ADMIN', activo: true,
+        tipoServicio: 'US', requiereCambioCredenciales: false } as any,
+      { uid: 'ruta-user', id: 'ruta-user', nombre: 'Usuario sintético', username: 'usuario-test', rol: 'USUARIO', activo: true,
+        tipoServicio: 'US', requiereCambioCredenciales: false } as any,
+    ] });
+    store.storeMode = 'firebase-admin';
+    store.aprobarCambioTransaccional = (id: string, session: any) => aprobarCambioTransaccional(db, id, session);
+    const { app: expressApp } = await createServerApp({ store, enableFrontendMiddleware: false, disableRateLimit: true });
+    const web = http.createServer(expressApp);
+    await new Promise<void>(resolve => web.listen(0, '127.0.0.1', resolve));
+    try {
+      const port = (web.address() as import('node:net').AddressInfo).port;
+      const url = `http://127.0.0.1:${port}/api/admin/cambios/${api.solId}/aprobar`;
+      const session = (uid: string, rol: 'ADMIN' | 'USUARIO') => signSessionToken({ uid, rol, personaId: null,
+        tipoServicio: 'US', nombre: rol === 'ADMIN' ? actor.nombre : 'Usuario sintético', username: 'test' }).token;
+      const call = (token?: string) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: '{}' });
+      assert.equal((await call()).status, 401);
+      assert.equal((await call(session('ruta-user', 'USUARIO'))).status, 403);
+      const approved = await call(session(actor.uid, 'ADMIN'));
+      const body = await approved.json() as any;
+      assert.equal(approved.status, 200, JSON.stringify(body));
+      assert.equal(body.success, true);
+      assert.equal(body.solicitud.estado, 'APROBADA_ADMIN');
+      assert.equal(body.solicitud.documentoFirmadoId, body.documentoId);
+      assert.equal((await db.collection('documentos_cambios_firmados').doc(body.documentoId).get()).exists, true);
+      assert.equal((await call(session(actor.uid, 'ADMIN'))).status, 409);
+    } finally { await new Promise<void>((resolve, reject) => web.close(err => err ? reject(err) : resolve())); }
+    console.log('[PASS] HTTP autenticada U.S.: autorización atómica y rechazo del reintento.');
+
     console.log('[PASS] Emulador Firestore: aprobación U.G./U.S., rollback y carrera de alta de ausencia.');
   } finally { await clear(); await deleteApp(app); }
 }

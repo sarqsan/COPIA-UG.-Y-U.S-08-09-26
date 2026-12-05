@@ -1,5 +1,7 @@
+import { SerializadorPorClave } from '../utils/serializadorPorClave';
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../firebase/context';
+import { detectarAprobacionesNuevas } from '../utils/detectarAprobaciones';
 import {
   CuadranteMaestro,
   ServicioDia,
@@ -14,6 +16,7 @@ import {
   getCuadrantesLoadState,
   getServiciosByCuadranteId,
   getServiciosLoadState,
+  invalidarCuadrantesTrasCambio,
 } from '../services/cuadranteService';
 import {
   getSolicitudesCambio,
@@ -165,7 +168,8 @@ export const UserPortalPage: React.FC = () => {
   const [retryingData, setRetryingData] = useState(false);
   const [coverageNotice, setCoverageNotice] = useState<ResultadoCoberturaCandidatos | null>(null);
   const [coverageLoading, setCoverageLoading] = useState(false);
-  const serviciosEnCargaRef = React.useRef<Set<string>>(new Set());
+  const serviciosEnCargaRef = React.useRef(new SerializadorPorClave());
+  const cargaPortalRef = React.useRef<Promise<void> | null>(null);
   const incidenciasCargadasRef = React.useRef<IncidenciaAusencia[]>([]);
   const coberturaSolicitadaRef = React.useRef<Set<string>>(new Set());
   const [isNotificacionesOpen, setIsNotificacionesOpen] = useState(false);
@@ -214,9 +218,10 @@ export const UserPortalPage: React.FC = () => {
     c: CuadranteMaestro | null,
     incidenciasCargadas: IncidenciaAusencia[]
   ) => {
-    if (!c || serviciosEnCargaRef.current.has(c.id)) return;
-    serviciosEnCargaRef.current.add(c.id);
-    try {
+    if (!c) return;
+    // Una recarga posterior no puede saltarse por una lectura antigua aún
+    // pendiente: espera su publicación y vuelve a consultar.
+    await serviciosEnCargaRef.current.ejecutar(c.id, async () => {
       const srvsRaw = await getServiciosByCuadranteId(c.id);
       const srvs = normalizarServiciosCuadrante(c, srvsRaw);
       setServiciosPorCuadrante((prev) => ({ ...prev, [c.id]: srvs }));
@@ -229,9 +234,7 @@ export const UserPortalPage: React.FC = () => {
         const incs = incidenciasCargadas.filter((i) => i.cuadranteId === c.id);
         return [...otras, ...incs];
       });
-    } finally {
-      serviciosEnCargaRef.current.delete(c.id);
-    }
+    });
   };
 
   /**
@@ -325,7 +328,7 @@ export const UserPortalPage: React.FC = () => {
   };
 
   // Cargar datos (Soporte Dual Cuadrante: En Vigor + Siguiente)
-  const cargarDatos = async () => {
+  const cargarDatosSinSerializar = async () => {
     try {
       // Invalida servicios ya cargados: una recarga tras permuta/cambio debe
       // reflejarse también en los demás cuadrantes al volver a seleccionarlos.
@@ -449,6 +452,16 @@ export const UserPortalPage: React.FC = () => {
     }
   };
 
+  // Una recarga posterior a una aprobación espera a que termine cualquier
+  // carga anterior y después hace su propia lectura, no comparte la vieja.
+  const cargarDatos = async () => {
+    while (cargaPortalRef.current) await cargaPortalRef.current;
+    const carga = cargarDatosSinSerializar();
+    cargaPortalRef.current = carga;
+    try { await carga; }
+    finally { if (cargaPortalRef.current === carga) cargaPortalRef.current = null; }
+  };
+
   // Al cambiar de cuadrante visible se cargan sus servicios si aún no están.
   useEffect(() => {
     const c = cuadranteSeleccionadoVista;
@@ -504,11 +517,22 @@ export const UserPortalPage: React.FC = () => {
 
 
   useEffect(() => {
+    let activo = true;
+    let estadosAnteriores = new Map<string, string>();
     cargarDatos();
 
     const unsubscribeSolicitudes = subscribeSolicitudesCambio(
       (sols) => {
         setSolicitudes(sols);
+        // La primera instantánea puede llegar después de una lectura anterior
+        // del cuadrante: también invalida aprobaciones recién descubiertas.
+        const cambios = detectarAprobacionesNuevas(estadosAnteriores, sols);
+        estadosAnteriores = cambios.estados;
+        if (cambios.cuadrantes.length) {
+          void invalidarCuadrantesTrasCambio(cambios.cuadrantes)
+            .then(() => { if (activo) return cargarDatos(); })
+            .catch(() => { if (activo) setDataLoadNotice('No se pudo actualizar el cuadrante. Reintenta la carga.'); });
+        }
       },
       undefined,
       userTipoServicio,
@@ -546,6 +570,7 @@ export const UserPortalPage: React.FC = () => {
 
     window.addEventListener('patrullas_updated', handlePatrullasUpdate);
     return () => {
+      activo = false;
       unsubscribeSolicitudes();
       unsubscribeAusenciasUS();
       window.removeEventListener('patrullas_updated', handlePatrullasUpdate);
@@ -575,9 +600,7 @@ export const UserPortalPage: React.FC = () => {
       (inc) =>
         (inc.imaginariaAceptantePersonaId === currentPersona.id ||
           inc.imaginariaNotificadaPersonaId === currentPersona.id) &&
-        (inc.estado === 'IMAGINARIA_ACTIVADA_COBERTURA' ||
-          inc.estado === 'COBERTURA_ACEPTADA_PENDIENTE_ADMIN' ||
-          inc.estado === 'RESUELTA_APROBADA')
+        inc.estado === 'RESUELTA_APROBADA'
     );
   }, [incidencias, currentPersona]);
 
@@ -1197,7 +1220,7 @@ export const UserPortalPage: React.FC = () => {
                 </p>
                 <div className="mt-2 p-2 bg-red-100 border border-red-300 rounded-lg text-[11px] font-bold text-red-900 flex items-center gap-1.5">
                   <span>ℹ️</span>
-                  <span>La confirmación en el sistema actualiza automáticamente tu estado de guardia.</span>
+                  <span>La confirmación informa a Administración; la asignación queda pendiente de ratificación.</span>
                 </div>
               </div>
             </div>
@@ -1218,7 +1241,7 @@ export const UserPortalPage: React.FC = () => {
                         {confirmada ? (
                           <span className="px-2.5 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-black rounded-md flex items-center gap-1">
                             <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
-                            IMAGINARIA ACTIVADA / COBERTURA
+                            RECEPCIÓN CONFIRMADA · PENDIENTE ADMIN
                           </span>
                         ) : (
                           <span className="px-2.5 py-0.5 bg-amber-100 text-amber-800 text-[10px] font-bold rounded-md flex items-center gap-1">
@@ -1243,7 +1266,7 @@ export const UserPortalPage: React.FC = () => {
                         </button>
                       ) : (
                         <span className="px-3 py-1.5 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold rounded-xl">
-                          ✓ Cobertura Confirmada
+                          ✓ Recepción confirmada · pendiente de Administración
                         </span>
                       )}
                     </div>

@@ -10,9 +10,9 @@ async function main() {
     setMemorySolicitudesTest([{ id: 's', estado, solicitantePersonaId: 'a', destinatarioPersonaId: 'b', fechaServicio: '2099-01-01' } as any]);
     const before = JSON.stringify([...data.entries()]);
     const result = await resolverSolicitudAdmin({ solicitudId: 's', aprobada: true, adminInfo: { uid: 'admin', nombre: 'Admin' }, personas: [] });
-    assert.equal(result.success, false); assert.match(result.message, /temporalmente bloqueada/);
+    assert.equal(result.success, false); assert.match(result.message, /iniciar sesión/);
     assert.equal(JSON.stringify([...data.entries()]), before, 'el rechazo no modifica caché ni crea documentos');
   }
-  console.log('[PASS] Ninguna solicitud entra en el circuito de aprobación no atómico.');
+  console.log('[PASS] Sin sesión no se ejecuta una aprobación ni se altera la caché.');
 }
 main().catch(err => { console.error(err); process.exitCode = 1; });

@@ -42,7 +42,8 @@ import { registrarAuditLog } from './auditService';
 import { reportDataAccessIssue, clearDataAccessIssue } from './dataAccessDiagnostics';
 import { recordFirestoreRead } from './firestoreReadUsage';
 import { guardarSolicitudConNotificaciones, prepararNotificacion, registrarNotificacionLocal, type NuevaNotificacion } from './notificacionesService';
-import { getServiciosByCuadranteId } from './cuadranteService';
+import { getServiciosByCuadranteId, invalidarCuadrantesTrasCambio } from './cuadranteService';
+import { aprobarCambioViaServer } from './authClientService';
 import { getPersonas } from './personasService';
 import { assertNotImpersonating } from '../utils/impersonationGuard';
 import { getApprovedAliasUS } from '../utils/aliasHelper';
@@ -1548,8 +1549,7 @@ export const cancelarSolicitudCambio = async (params: {
 };
 
 /**
- * Rechazo transaccional del cambio acordado.
- * La autorización está pausada hasta que se implemente su transacción completa.
+ * Rechazo o aprobación del cambio acordado mediante operaciones confirmadas.
  */
 export const resolverSolicitudAdmin = async (params: {
   solicitudId: string;
@@ -1559,7 +1559,7 @@ export const resolverSolicitudAdmin = async (params: {
   adminInfo: { uid: string; nombre: string };
   personas: Persona[];
   servicios?: ServicioDia[];
-}, motor: MotorTransicion = transicionarEnFirestore): Promise<{ success: boolean; message: string; documentoId?: string }> => {
+}, motor: MotorTransicion = transicionarEnFirestore, motorAprobacion: typeof aprobarCambioViaServer = aprobarCambioViaServer): Promise<{ success: boolean; message: string; documentoId?: string }> => {
   assertNotImpersonating('resolverSolicitudAdmin');
   const { solicitudId, aprobada, motivoRechazo, adminInfo, personas } = params;
   if (!aprobada) {
@@ -1587,13 +1587,23 @@ export const resolverSolicitudAdmin = async (params: {
     }
     return { success: resultado.success, message: resultado.message };
   }
-  // La aprobación heredada ejecutaba varias escrituras independientes y podía
-  // comunicar éxito tras un fallo. No autorizar hasta que el servidor pueda
-  // confirmar conjuntamente todos los efectos y revalidar la concurrencia.
-  return {
-    success: false,
-    message: 'La autorización está temporalmente bloqueada: todavía no se puede garantizar una aprobación atómica. La solicitud y el cuadrante no se han modificado.',
-  };
+  let resultado: Awaited<ReturnType<typeof aprobarCambioViaServer>>;
+  try { resultado = await motorAprobacion(solicitudId); }
+  catch (err: any) { return { success: false, message: err?.message || 'No se pudo confirmar la aprobación. Comprueba su estado antes de reintentar.' }; }
+  // Una respuesta incompleta nunca debe anunciar éxito ni modificar la caché.
+  if (resultado.solicitud?.id !== solicitudId || resultado.solicitud.estado !== 'APROBADA_ADMIN' ||
+      !resultado.documentoId || resultado.solicitud.documentoFirmadoId !== resultado.documentoId ||
+      !Array.isArray(resultado.cuadrantesAfectados) || resultado.cuadrantesAfectados.length === 0) {
+    return { success: false, message: 'Respuesta de aprobación no verificable. Comprueba el estado antes de reintentar.' };
+  }
+  try {
+    const idx = memorySolicitudesCache.findIndex(s => s.id === solicitudId);
+    if (idx >= 0) memorySolicitudesCache[idx] = resultado.solicitud; else memorySolicitudesCache.unshift(resultado.solicitud);
+    saveLocalCache();
+  } catch (err) { console.warn('Aprobación confirmada; no se pudo actualizar la vista de solicitudes.', err); }
+  try { await invalidarCuadrantesTrasCambio(resultado.cuadrantesAfectados); }
+  catch (err) { console.warn('Aprobación confirmada; actualiza la vista para ver el cuadrante.', err); }
+  return { success: true, message: 'Solicitud autorizada y aplicada al cuadrante.', documentoId: resultado.documentoId };
 };
 
 /**

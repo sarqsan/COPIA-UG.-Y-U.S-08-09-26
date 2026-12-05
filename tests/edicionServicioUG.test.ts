@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import { aplicarEdicionUGConfirmada } from '../src/utils/edicionServicioUG';
+const original: any = { id: 'srv', fecha: '2099-01-10', titulares: { rol1: [{ personaIdReal: 'a' }], rol2: [] }, imaginarias: { rol1: { personaIdReal: 'b' } } };
+const actualizado: any = { ...structuredClone(original), titulares: { ...original.titulares, rol1: [{ personaIdReal: 'c' }] } };
+const servidor: any = { ...structuredClone(original), otroCampoConcurrente: 'conservado' };
+const resultado = aplicarEdicionUGConfirmada(original, servidor, actualizado);
+assert.equal(resultado.titulares.rol1[0].personaIdReal, 'c');
+assert.equal(resultado.otroCampoConcurrente, 'conservado');
+assert.equal(original.titulares.rol1[0].personaIdReal, 'a');
+servidor.titulares.rol1[0].personaIdReal = 'permuta';
+assert.throws(() => aplicarEdicionUGConfirmada(original, servidor, actualizado), /cambiado/);
+assert.equal(servidor.titulares.rol1[0].personaIdReal, 'permuta');
+console.log('[PASS] Edición U.G. conserva cambios y rechaza fotografía obsoleta.');

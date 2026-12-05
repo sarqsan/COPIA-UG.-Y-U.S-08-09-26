@@ -230,7 +230,9 @@ async function main() {
     const src = readRepoFile('src/pages/UserPortalPage.tsx');
     assert.ok(src.includes('incidenciasCargadas = await getIncidenciasAusencia()'));
     // La lectura se hace una sola vez por carga y filtra por cuadrante en memoria.
-    const cargarInicio = src.indexOf('const cargarDatos = async () => {');
+    const cargarInicio = src.indexOf('const cargarDatosSinSerializar = async () => {');
+    assert.ok(cargarInicio >= 0);
+    assert.ok(src.includes('while (cargaPortalRef.current) await cargaPortalRef.current;'));
     const cargarFin = src.indexOf('// Al cambiar de cuadrante visible', cargarInicio);
     const cargarBody = src.slice(cargarInicio, cargarFin);
     assert.equal((cargarBody.match(/await getIncidenciasAusencia\(/g) || []).length, 1);
@@ -312,7 +314,9 @@ async function main() {
   await test('Q-09 AdminDashboard deduplica recargas operativas y el foco ya no es un bucle de lecturas', () => {
     const src = readRepoFile('src/pages/AdminDashboardPage.tsx');
     assert.ok(src.includes('const operationalLoadRef'));
-    assert.ok(src.includes('if (operationalLoadRef.current.inFlight)'));
+    assert.ok(src.includes('while (operationalLoadRef.current.inFlight)'));
+    assert.ok(src.includes('if (!options?.force) return operationalLoadRef.current.inFlight;'));
+    assert.ok(src.includes('await operationalLoadRef.current.inFlight;'));
     assert.ok(src.includes('cargarDatosOperativos({ force: true })'));
     assert.ok(src.includes('Date.now() - operationalLoadRef.current.lastStartedAt >= 60_000'));
     assert.ok(!src.includes("window.addEventListener('notificaciones_updated', handleActualizacion)"));
@@ -554,7 +558,8 @@ async function main() {
     const invalidaciones = src.match(/invalidateSolicitudesAusenciaUSCache\(\)/g) || [];
     assert.ok(invalidaciones.length >= 7, `invalidaciones esperadas >=7, hay ${invalidaciones.length}`);
     // Las decisiones de administración no se toman sobre una caché de 15 s.
-    assert.ok(src.includes('getSolicitudesAusenciaUS({ force: true })'));
+    assert.ok(src.includes('leerSolicitudes: typeof getSolicitudesAusenciaUS = getSolicitudesAusenciaUS'));
+    assert.ok((src.match(/leerSolicitudes\(\{ force: true \}\)/g) || []).length >= 3);
     assert.ok(src.includes('ausenciasUsReadInFlight'));
   });
 
@@ -580,10 +585,10 @@ async function main() {
     const svc = readRepoFile('src/services/ausenciasUSService.ts');
     assert.ok(svc.includes('let reconstructionInFlight'));
     assert.ok(svc.includes("if (options?.isAdmin === true) {"));
-    assert.ok(svc.includes('if (options?.isAdmin === true && !isImpersonating() && !MAINTENANCE_MODE) {'));
+    const reconstruccion = svc.slice(svc.indexOf('const reconstruirAusenciasUSDesdeCuadrantesInternal'), svc.indexOf('export const reconstruirAusenciasUSDesdeCuadrantes'));
+    assert.ok(reconstruccion.length > 0 && !/\b(setDoc|updateDoc|writeBatch)\s*\(/.test(reconstruccion));
     assert.ok(svc.includes('const hasNewRecords ='));
     assert.ok(svc.includes('if (hasNewRecords) {'));
-    assert.ok(svc.includes('if (!alreadyProcessed) {'));
     assert.ok(svc.includes('lastRecoveryAlreadyRepresented'));
     assert.ok(svc.includes('auditReconstructionAttempted'));
     const dashboard = readRepoFile('src/pages/AdminDashboardPage.tsx');

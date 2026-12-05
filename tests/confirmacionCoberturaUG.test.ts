@@ -1,0 +1,21 @@
+import assert from 'node:assert/strict';
+import { planificarConfirmacionCoberturaUG, planificarRatificacionCoberturaUG } from '../src/utils/confirmacionCoberturaUG';
+const inc: any = { id: 'inc', estado: 'COMUNICADA_PENDIENTE_COBERTURA', titularPersonaId: 'titular', titularNombre: 'Titular', fechaServicio: '2099-01-10', puesto: 'ROL 1', imaginariaNotificadaPersonaId: 'imag' };
+const imag: any = { id: 'imag', nombre: 'Persona de imaginaria', empleo: 'ROL 1' };
+const before = JSON.stringify(inc);
+const cambios = planificarConfirmacionCoberturaUG(inc, imag, '2099-01-09T00:00:00.000Z');
+assert.equal(cambios.estado, 'COBERTURA_ACEPTADA_PENDIENTE_ADMIN');
+assert.equal(cambios.imaginariaAceptantePersonaId, 'imag');
+assert.equal(JSON.stringify(inc), before, 'el plan no debe mutar incidencia ni cuadrante');
+assert.throws(() => planificarConfirmacionCoberturaUG({ ...inc, estado: 'RESUELTA_APROBADA' }, imag, ''), /pendiente/);
+assert.throws(() => planificarConfirmacionCoberturaUG(inc, { ...imag, id: 'otra' }, ''), /imaginaria notificada/);
+assert.throws(() => planificarConfirmacionCoberturaUG(inc, { ...imag, empleo: 'ROL 2' }, ''), /ROL 1/);
+console.log('[PASS] La recepción queda pendiente de Administración y no altera el servicio.');
+
+const pendiente: any = { ...inc, estado: 'COBERTURA_ACEPTADA_PENDIENTE_ADMIN', slotTipo: 'rol1_1', servicioId: 'srv', imaginariaAceptantePersonaId: 'imag' };
+const actual: any = { id: 'srv', fecha: inc.fechaServicio, titulares: { rol1: [{ personaIdOriginal: 'titular', personaIdReal: 'titular' }], rol2: [] }, imaginarias: { rol1: { personaIdReal: 'imag' } } };
+const ratificada = planificarRatificacionCoberturaUG(pendiente, actual, [{ ...imag, activo: true }], '2099-01-10T00:00:00Z', 'admin');
+assert.equal(ratificada.titulares.rol1[0].personaIdReal, 'imag');
+assert.equal(actual.titulares.rol1[0].personaIdReal, 'titular');
+assert.throws(() => planificarRatificacionCoberturaUG(pendiente, { ...actual, titulares: { ...actual.titulares, rol1: [{ personaIdOriginal: 'titular', personaIdReal: 'persona-permutada' }] } }, [{ ...imag, activo: true }], '', 'admin'), /titular real/);
+console.log('[PASS] Ratificación respeta al titular real y conserva una permuta posterior.');

@@ -196,6 +196,22 @@ async function main() {
     assert.equal((unit === 'US' ? cross.docs.get('cuadrantes/cuad2/servicios/s14')!.diurno.titulares[0] : cross.docs.get('cuadrantes/cuad2/servicios/s14')!.titulares.rol1[0]).personaIdReal, 'a');
     assert.ok(cross.docs.get('cuadrantes/cuad2')?.[unit === 'US' ? 'metricasEquilibrioUS' : 'metricasEquilibrio']);
   }
+  // El segundo día de una guardia/nocturno también debe estar libre.
+  const overnightUS = fixture('US', true);
+  overnightUS.docs.set('ausencias_us/overnight', { personaId: 'a', estado: 'APROBADA', fechaInicio: '2099-01-11', fechaFin: '2099-01-11' });
+  const overnightBefore = structuredClone(overnightUS.docs);
+  await assert.rejects(run(overnightUS), /ausencia/i);
+  assert.deepEqual(overnightUS.docs, overnightBefore, 'Una ausencia en el día siguiente aborta sin escrituras.');
+  const dayUS = fixture('US');
+  dayUS.docs.set('ausencias_us/next-day', { personaId: 'b', estado: 'APROBADA', fechaInicio: '2099-01-11', fechaFin: '2099-01-11' });
+  await run(dayUS);
+  assert.equal(dayUS.docs.get('solicitudes_cambio/sol')?.estado, 'APROBADA_ADMIN', 'Una ausencia posterior no bloquea un turno diurno ya terminado.');
+  const overnightUG = fixture('GUARDIA');
+  overnightUG.docs.set('incidencias_ausencia/overnight', { titularPersonaId: 'b', estado: 'COMUNICADA_PENDIENTE_COBERTURA', fechaServicio: '2099-01-11' });
+  const ugBefore = structuredClone(overnightUG.docs);
+  await assert.rejects(run(overnightUG), /incidencia/i);
+  assert.deepEqual(overnightUG.docs, ugBefore, 'Una incidencia el día siguiente impide comprometer una guardia de 24 horas.');
+
   const same = fixture('US', true); await run(same);
   assert.equal(same.docs.get('cuadrantes/cuad/servicios/s10')?.diurno.titulares[0].personaIdReal, 'b');
   assert.equal(same.docs.get('cuadrantes/cuad/servicios/s10')?.nocturno.titulares[0].personaIdReal, 'a');

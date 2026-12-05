@@ -102,18 +102,27 @@ export function planificarAprobacionCambio(p: DatosPlanAprobacion): { unidad: Ti
   }
   const puestos = validarPuestosCambio(s, p.servicios);
   if (!puestos.valido) fail(puestos.motivo || 'No se pueden verificar los puestos.');
-  const afectados = [{ persona: b!.id, fecha: s.fechaServicio }, ...(s.servicioDevolucionFecha ? [{ persona: a!.id, fecha: s.servicioDevolucionFecha }] : [])];
+  // Una guardia U.G. dura hasta el día siguiente. En U.S. el turno
+  // nocturno y la imaginaria también atraviesan medianoche; comprobar solo
+  // la fecha inicial permitiría asignar a una persona ausente al día siguiente.
+  const fechasOcupadas = (fecha: string, slot: SlotServicioTipo): string[] =>
+    unidad === 'GUARDIA' || slot.startsWith('nocturno_') || slot === 'imaginaria_us'
+      ? [fecha, getOffsetDate(fecha, 1)] : [fecha];
+  const afectados = [
+    { persona: b!.id, fechas: fechasOcupadas(s.fechaServicio, s.slotTipo) },
+    ...(s.servicioDevolucionFecha ? [{ persona: a!.id, fechas: fechasOcupadas(s.servicioDevolucionFecha, s.servicioDevolucionSlot!) }] : []),
+  ];
   if (unidad === 'US') {
     for (const ausencia of p.ausenciasUS.filter(x => x && afectados.some(y => y.persona === x.personaId))) {
       if (ausencia.eliminadoLogico === true || ausencia.estado === 'RECHAZADA' || ausencia.estado === 'CANCELADA') continue;
       if (!fechaValida(ausencia.fechaInicio) || !fechaValida(ausencia.fechaFin) || ausencia.fechaInicio > ausencia.fechaFin) fail('Hay una ausencia U.S. con fechas incompletas; es necesaria una revisión.');
-      if (afectados.some(x => x.persona === ausencia.personaId && x.fecha >= ausencia.fechaInicio && x.fecha <= ausencia.fechaFin)) fail('Hay una ausencia o permiso que coincide con el servicio.');
+      if (afectados.some(x => x.persona === ausencia.personaId && x.fechas.some(fecha => fecha >= ausencia.fechaInicio && fecha <= ausencia.fechaFin))) fail('Hay una ausencia o permiso que coincide con el servicio.');
     }
   } else {
     for (const incidencia of p.incidenciasUG.filter(x => x && afectados.some(y => y.persona === x.titularPersonaId))) {
       if (incidencia.eliminadoLogico === true || incidencia.estado === 'RESUELTA_RECHAZADA' || incidencia.estado === 'CANCELADA') continue;
       if (!fechaValida(incidencia.fechaServicio)) fail('Hay una incidencia U.G. con fecha incompleta; es necesaria una revisión.');
-      if (afectados.some(x => x.persona === incidencia.titularPersonaId && (x.fecha === incidencia.fechaServicio || (Array.isArray(incidencia.serviciosAfectadosFechas) && incidencia.serviciosAfectadosFechas.includes(x.fecha))))) fail('Hay una incidencia de ausencia que coincide con el servicio.');
+      if (afectados.some(x => x.persona === incidencia.titularPersonaId && x.fechas.some(fecha => fecha === incidencia.fechaServicio || (Array.isArray(incidencia.serviciosAfectadosFechas) && incidencia.serviciosAfectadosFechas.includes(fecha))))) fail('Hay una incidencia de ausencia que coincide con el servicio.');
     }
   }
   const tipoA = isImag(s.slotTipo) ? 'IMAGINARIA' : 'SERVICIO';

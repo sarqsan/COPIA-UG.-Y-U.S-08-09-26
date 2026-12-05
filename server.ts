@@ -7315,10 +7315,9 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
   // La aprobación no se ejecuta con almacenes heredados o sin transacción Admin.
   app.post('/api/admin/cambios/:id/aprobar', requireAuth, requireAdmin, requireDataProtection, rejectIfImpersonating,
     async (req: AuthenticatedRequest, res: Response) => {
-      // Pausa explícita hasta acreditar el motor en el emulador y revisar los
-      // escritores concurrentes de cuadrantes y ausencias. No activar por env.
-      const transaccionVerificada = false;
-      if (!transaccionVerificada || store.storeMode !== 'firebase-admin' || !store.aprobarCambioTransaccional) {
+      // Solo el almacén Admin con transacción ejecuta la autorización. Los
+      // almacenes heredados nunca pueden degradar a escrituras parciales.
+      if (store.storeMode !== 'firebase-admin' || !store.aprobarCambioTransaccional) {
         return res.status(503).json({ success: false, code: 'APROBACION_CAMBIO_NO_DISPONIBLE', error: 'La aprobación transaccional no está disponible.' });
       }
       try {

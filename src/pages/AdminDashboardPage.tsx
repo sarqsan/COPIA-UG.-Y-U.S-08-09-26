@@ -134,8 +134,11 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   }) => {
     const now = Date.now();
     // Deduplica ráfagas concurrentes (montaje + eventos) compartiendo la promesa.
-    if (operationalLoadRef.current.inFlight) {
-      return operationalLoadRef.current.inFlight;
+    while (operationalLoadRef.current.inFlight) {
+      if (!options?.force) return operationalLoadRef.current.inFlight;
+      // Una recarga tras autorización no puede conformarse con una petición
+      // iniciada antes de esa autorización.
+      await operationalLoadRef.current.inFlight;
     }
     operationalLoadRef.current.lastStartedAt = now;
     const includeRealtimeCollections = options?.includeRealtimeCollections !== false;
@@ -277,7 +280,8 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const incidenciasActivas = (incidencias || []).filter(
     (i) =>
       i.estado === 'COMUNICADA_PENDIENTE_COBERTURA' ||
-      i.estado === 'COBERTURA_ACEPTADA_PENDIENTE_ADMIN'
+      i.estado === 'COBERTURA_ACEPTADA_PENDIENTE_ADMIN' ||
+      i.estado === 'IMAGINARIA_ACTIVADA_COBERTURA'
   );
 
   const [procesandoAccionId, setProcesandoAccionId] = useState<string | null>(null);
@@ -726,12 +730,12 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                     </button>
                     <button
                       onClick={() => handleAprobarCambio(sol)}
-                      disabled
-                      title="La autorización está pausada hasta que pueda garantizarse una aprobación atómica."
+                      disabled={procesandoAccionId === sol.id}
+                      title="Autorizar y aplicar el cambio de forma transaccional."
                       className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-xs transition flex items-center gap-1 cursor-pointer"
                     >
                       <CheckCircle className="w-3.5 h-3.5" />
-                      Autorización pausada
+                      Autorizar
                     </button>
                     <button
                       onClick={() => handleRechazarCambio(sol)}
@@ -772,12 +776,12 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                   </p>
                   {inc.alertaMasDeDosServicios && (
                     <p className="text-[11px] text-amber-800 dark:text-amber-300 font-bold bg-amber-100 dark:bg-amber-950/60 p-1.5 rounded-lg">
-                      ⚠️ ALERTA: Afecta a {inc.serviciosAfectadosCount || '> 2'} servicios. Sigue cubierto por imaginarias.
+                      ⚠️ ALERTA: Afecta a {inc.serviciosAfectadosCount || '> 2'} servicios. Revisa y gestiona cada cobertura.
                     </p>
                   )}
                 </div>
 
-                {inc.estado === 'COBERTURA_ACEPTADA_PENDIENTE_ADMIN' && (
+                {(inc.estado === 'COBERTURA_ACEPTADA_PENDIENTE_ADMIN' || inc.estado === 'IMAGINARIA_ACTIVADA_COBERTURA') && (
                   <button
                     onClick={() => handleRatificarCobertura(inc)}
                     className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-xs transition flex items-center gap-1 self-end sm:self-auto cursor-pointer"

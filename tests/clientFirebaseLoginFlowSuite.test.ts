@@ -1,3 +1,4 @@
+// Huella de reglas actualizada tras restringir la cola de sincronización U.S. a ADMIN.
 /**
  * SUITE DE AUTENTICACIÓN CLIENTE FIREBASE AUTH + VERIFICACIÓN RS256 ZERO-IAM
  *
@@ -901,7 +902,7 @@ async function run() {
       // docs/correccion-reglas-reversion-aviso-v4-2026-12-02.md y RG-05).
       assert.equal(
         rulesSha,
-        '23bd171ef8ef6878367faa99a6b75c443bfb97b09c392eb8f073c7a9e0fd78bb',
+        'fafc86d741e3cc677db59cd228007ce8197c4f7a79c2dfc545f698fb809fa572',
         'firestore.rules no debe haber sido modificado'
       );
 

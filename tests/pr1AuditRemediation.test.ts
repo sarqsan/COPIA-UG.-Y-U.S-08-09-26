@@ -1440,10 +1440,9 @@ async function runSuite() {
         ausSrc.includes('if (options?.isAdmin === true)'),
         'M-05: La lectura de auditLogs en reconstruirAusenciasUSDesdeCuadrantes debe requerir isAdmin === true'
       );
-      assert.ok(
-        ausSrc.includes('if (options?.isAdmin === true && !isImpersonating() && !MAINTENANCE_MODE)'),
-        '3.F: Las escrituras setDoc de reconstrucción masiva deben estar estrictamente reservadas a isAdmin === true'
-      );
+      const reconstruccion = ausSrc.slice(ausSrc.indexOf('const reconstruirAusenciasUSDesdeCuadrantesInternal'), ausSrc.indexOf('export const reconstruirAusenciasUSDesdeCuadrantes'));
+      assert.ok(reconstruccion.length > 0 && !/\b(setDoc|updateDoc|writeBatch)\s*\(/.test(reconstruccion),
+        '3.F: Una reconstrucción de lectura nunca debe sobrescribir ausencias activas ni resucitar anuladas');
       const portalSrc = fs.readFileSync(path.join(repoRoot, 'src/pages/UserPortalPage.tsx'), 'utf8');
       assert.ok(
         portalSrc.includes('isAdmin: false'),

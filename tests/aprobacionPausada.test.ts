@@ -1,46 +1,35 @@
+// Prueba del cliente HTTP: no suplanta la prueba de transacción con Firestore.
 import assert from 'node:assert/strict';
 import { aprobarSolicitudAdmin, resolverSolicitudAdmin, setMemorySolicitudesTest } from '../src/services/cambiosService';
-import { setMemoryServiciosTest } from '../src/services/cuadranteService';
-
+import { setAuthSessionToken } from '../src/services/authClientService';
 const storage = new Map<string, string>();
-let writes = 0;
-(globalThis as any).localStorage = {
-  getItem: (k: string) => storage.get(k) ?? null,
-  setItem: (k: string, v: string) => { writes++; storage.set(k, v); },
-  removeItem: (k: string) => { writes++; storage.delete(k); },
-};
+(globalThis as any).localStorage = { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => storage.set(k, v), removeItem: (k: string) => storage.delete(k) };
 (globalThis as any).window = { localStorage: (globalThis as any).localStorage, dispatchEvent: () => true, addEventListener: () => {}, removeEventListener: () => {} };
-let requests = 0;
-(globalThis as any).fetch = async () => { requests++; throw new Error('No se debe acceder a red'); };
-
 async function main() {
+  setAuthSessionToken('sesion-sintetica');
   for (const unidad of ['GUARDIA', 'US'] as const) {
-    const sol: any = { id: `cambio-${unidad}`, estado: 'PENDIENTE_ADMIN', tipoServicio: unidad,
-      cuadranteId: `c-${unidad}`, servicioId: 's', fechaServicio: '2099-01-01', slotTipo: unidad === 'US' ? 'diurno_1' : 'rol1_1',
-      solicitantePersonaId: 'a', destinatarioPersonaId: 'b' };
-    const srv: any = unidad === 'US'
-      ? { id: 's', cuadranteId: sol.cuadranteId, fecha: sol.fechaServicio, diurno: { titulares: [{ personaIdOriginal: 'a', personaIdReal: 'a' }] } }
-      : { id: 's', cuadranteId: sol.cuadranteId, fecha: sol.fechaServicio, titulares: { rol1: [{ personaIdOriginal: 'a', personaIdReal: 'a' }], rol2: [] }, imaginarias: {} };
+    const sol: any = { id: `cambio-${unidad}`, estado: 'PENDIENTE_ADMIN', tipoServicio: unidad, cuadranteId: `c-${unidad}`, servicioId: 's', fechaServicio: '2099-01-01', slotTipo: unidad === 'US' ? 'diurno_1' : 'rol1_1', solicitantePersonaId: 'a', destinatarioPersonaId: 'b' };
     setMemorySolicitudesTest([sol]);
-    setMemoryServiciosTest(sol.cuadranteId, [srv]);
-    const beforeStorage = JSON.stringify([...storage.entries()]);
-    const beforeData = JSON.stringify({ sol, srv });
-    const beforeWrites = writes;
-    // Dos intentos concurrentes y ambas entradas públicas deben fallar sin efectos.
-    const results = await Promise.all([
-      aprobarSolicitudAdmin({ solicitud: sol, cuadranteId: sol.cuadranteId, adminInfo: { uid: 'admin', nombre: 'Admin' }, servicios: [srv], personas: [] }),
-      resolverSolicitudAdmin({ solicitudId: sol.id, aprobada: true, adminInfo: { uid: 'admin', nombre: 'Admin' }, servicios: [srv], personas: [] }),
-    ]);
-    for (const result of results) {
-      assert.equal(result.success, false);
-      assert.match(result.message, /temporalmente bloqueada/);
-      assert.equal(result.documentoId, undefined);
-    }
-    assert.equal(JSON.stringify({ sol, srv }), beforeData, `${unidad}: sin mutación en memoria`);
-    assert.equal(JSON.stringify([...storage.entries()]), beforeStorage, `${unidad}: sin modificación de caché`);
-    assert.equal(writes, beforeWrites, `${unidad}: sin escrituras locales`);
-    assert.equal(requests, 0, `${unidad}: sin solicitudes HTTP`);
+    const before = JSON.stringify([...storage.entries()]);
+    let requests = 0;
+    (globalThis as any).fetch = async (url: string, options: any) => {
+      requests++; assert.equal(url, `/api/admin/cambios/${sol.id}/aprobar`); assert.equal(options.method, 'POST');
+      assert.equal(options.headers.Authorization, 'Bearer sesion-sintetica');
+      return new Response(JSON.stringify({ success: false, error: 'El puesto ha cambiado.' }), { status: 409 });
+    };
+    const fail = await aprobarSolicitudAdmin({ solicitud: sol, cuadranteId: sol.cuadranteId, adminInfo: { uid: 'admin', nombre: 'Admin' } });
+    assert.equal(fail.success, false); assert.match(fail.message, /puesto ha cambiado/);
+    assert.equal(JSON.stringify([...storage.entries()]), before); assert.equal(sol.estado, 'PENDIENTE_ADMIN');
+    (globalThis as any).fetch = async () => { throw new Error('red no disponible'); };
+    const uncertain = await resolverSolicitudAdmin({ solicitudId: sol.id, aprobada: true, adminInfo: { uid: 'admin', nombre: 'Admin' }, personas: [] });
+    assert.equal(uncertain.success, false); assert.match(uncertain.message, /Comprueba el estado/); assert.equal(JSON.stringify([...storage.entries()]), before);
+    (globalThis as any).fetch = async () => new Response(JSON.stringify({ success: true, solicitud: { ...sol, estado: 'APROBADA_ADMIN', documentoFirmadoId: 'doc' }, documentoId: 'doc', cuadrantesAfectados: [sol.cuadranteId] }), { status: 200 });
+    const success = await aprobarSolicitudAdmin({ solicitud: sol, cuadranteId: sol.cuadranteId, adminInfo: { uid: 'admin', nombre: 'Admin' } });
+    assert.equal(success.success, true); assert.equal(success.documentoId, 'doc');
+    assert.ok(JSON.stringify([...storage.values()]).includes('APROBADA_ADMIN'));
+    assert.equal(requests, 1);
   }
-  console.log('[PASS] Aprobación pausada en U.G. y U.S.: intentos concurrentes sin efectos locales ni HTTP.');
+  setAuthSessionToken(null);
+  console.log('[PASS] Cliente de aprobación: respuesta confirmada, fallo y resultado incierto sin éxito ficticio.');
 }
 main().catch(err => { console.error(err); process.exitCode = 1; });

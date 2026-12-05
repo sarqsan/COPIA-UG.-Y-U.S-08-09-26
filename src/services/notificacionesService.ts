@@ -183,6 +183,25 @@ export const guardarSolicitudConNotificaciones = async (solicitud: Record<string
   }
 };
 
+/** Alta de ausencia y aviso de revisión: se confirman en el mismo lote.
+ * No determina automáticamente la cobertura; Administración debe revisarla.
+ */
+export const guardarAusenciaConNotificaciones = async (
+  coleccion: 'ausencias_us' | 'incidencias_ausencia', ausencia: Record<string, any>, avisos: NuevaNotificacion[]
+): Promise<void> => {
+  assertNotImpersonating('registrarAusencia');
+  if (!ausencia.id || !avisos.some(aviso => aviso.esParaAdmin === true)) {
+    throw new Error('La ausencia necesita identificación y aviso para administración.');
+  }
+  const notificaciones = avisos.map(prepararNotificacion);
+  const batch = writeBatch(db);
+  batch.set(doc(db, coleccion, ausencia.id), sanitizeForFirestore(ausencia));
+  for (const aviso of notificaciones) batch.set(doc(db, NOTIFICACIONES_COLLECTION, aviso.id), sanitizeForFirestore(aviso));
+  await batch.commit();
+  try { notificaciones.forEach(registrarNotificacionLocal); }
+  catch (err) { console.warn('Ausencia confirmada; no se pudo actualizar la caché de avisos.', err); }
+};
+
 export const crearNotificacion = async (params: NuevaNotificacion): Promise<Notificacion> => {
   assertNotImpersonating('crearNotificacion');
   const notificacion = prepararNotificacion(params);

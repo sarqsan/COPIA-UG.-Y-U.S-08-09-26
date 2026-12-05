@@ -1,3 +1,4 @@
+// Huella de reglas actualizada tras restringir la cola de sincronización U.S. a ADMIN.
 /**
  * SUITE DE VERIFICACIÓN INTEGRAL:
  * 1. Retirada inmediata y completa de la opción visible de acceso con Google en la pantalla de login.
@@ -42,7 +43,7 @@ const REPO_ROOT = process.cwd();
 // Actualización posterior: RG-05 ahora verifica denegación por defecto, sin borrar datos. Huella verificada por
 // FR-08/FR-19 (tests/firestoreRulesVerification.test.ts) y por la suite de emulador.
 const EXPECTED_FIRESTORE_RULES_SHA256 =
-  '23bd171ef8ef6878367faa99a6b75c443bfb97b09c392eb8f073c7a9e0fd78bb';
+  'fafc86d741e3cc677db59cd228007ce8197c4f7a79c2dfc545f698fb809fa572';
 const EXPECTED_AVISO_FILE_SHA256 =
   '09868a8a1dd5f5d7274f422b2a5862e578119d8c504a7d769ba90ffd432dd666';
 const EXPECTED_AVISO_TEXT_SHA256 =

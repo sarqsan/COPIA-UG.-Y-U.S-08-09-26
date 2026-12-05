@@ -2432,3 +2432,26 @@ export async function confirmarAcuerdoCambioViaServer(id: string, huellaMostrada
     throw new Error(`${error?.message || 'No se pudo confirmar el acuerdo.'} Comprueba su estado antes de reintentar.`);
   }
 }
+
+/** Autorización confirmada solo por el servidor: nunca aplica datos enviados por el navegador. */
+export async function aprobarCambioViaServer(id: string): Promise<{ solicitud: import('../types').SolicitudCambio; documentoId: string; cuadrantesAfectados: string[] }> {
+  if (!getAuthSessionToken()) throw new Error('Debes volver a iniciar sesión.');
+  let res: Response;
+  try {
+    res = await fetch(`/api/admin/cambios/${encodeURIComponent(id)}/aprobar`, {
+      method: 'POST', headers: buildAuthenticatedHeaders(), body: '{}', cache: 'no-store',
+    });
+  } catch {
+    throw new Error('No se pudo confirmar la aprobación. Comprueba el estado antes de reintentar.');
+  }
+  let data: any;
+  try { data = await res.json(); } catch { throw new Error('Respuesta de aprobación no verificable. Comprueba el estado antes de reintentar.'); }
+  if (!res.ok || data?.success !== true) throw new Error(data?.error || 'No se pudo confirmar la aprobación. Comprueba el estado antes de reintentar.');
+  if (data.solicitud?.id !== id || data.solicitud?.estado !== 'APROBADA_ADMIN' ||
+      typeof data.documentoId !== 'string' || !data.documentoId || data.solicitud.documentoFirmadoId !== data.documentoId ||
+      !Array.isArray(data.cuadrantesAfectados) || data.cuadrantesAfectados.length === 0 ||
+      data.cuadrantesAfectados.some((x: unknown) => typeof x !== 'string' || !x || x.includes('/'))) {
+    throw new Error('Respuesta de aprobación no verificable. Comprueba el estado antes de reintentar.');
+  }
+  return { solicitud: data.solicitud, documentoId: data.documentoId, cuadrantesAfectados: data.cuadrantesAfectados };
+}

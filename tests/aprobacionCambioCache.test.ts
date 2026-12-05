@@ -12,11 +12,11 @@ async function main() {
   setMemoryCuadrantesTest([{ id: 'c', tipoServicio: 'GUARDIA', fechaInicio: '2099-01-01', fechaFin: '2099-01-31', estado: 'CONFIRMADO' } as any]);
   setMemoryServiciosTest('c', [servicio]); setMemorySolicitudesTest([sol]);
   const result = await resolverSolicitudAdmin({ solicitudId: sol.id, aprobada: true, adminInfo: { uid: 'admin', nombre: 'Admin' }, personas, servicios: [servicio] });
-  assert.equal(result.success, false); assert.match(result.message, /temporalmente bloqueada/);
+  assert.equal(result.success, false); assert.match(result.message, /iniciar sesión/);
   const cached = await getSolicitudCambioById(sol.id);
   assert.equal(cached?.estado, 'PENDIENTE_ADMIN');
   assert.equal(cached?.fechaResolucionAdmin, undefined); assert.equal(cached?.adminResolucionUid, undefined);
   assert.equal(cached?.documentoFirmadoId, undefined); assert.equal(sol.fechaResolucionAdmin, undefined);
-  console.log('[PASS] Una aprobación pausada no modifica la solicitud en caché.');
+  console.log('[PASS] Una aprobación sin sesión no modifica la solicitud en caché.');
 }
 main().catch(err => { console.error(err); process.exitCode = 1; });

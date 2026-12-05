@@ -1,3 +1,4 @@
+// Huella de reglas actualizada tras restringir la cola de sincronización U.S. a ADMIN.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -719,7 +720,7 @@ async function main() {
       .digest('hex');
     assert.equal(
       rulesHash,
-      '23bd171ef8ef6878367faa99a6b75c443bfb97b09c392eb8f073c7a9e0fd78bb',
+      'fafc86d741e3cc677db59cd228007ce8197c4f7a79c2dfc545f698fb809fa572',
       'firestore.rules v4 no debe haberse modificado'
     );
 

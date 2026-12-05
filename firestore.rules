@@ -458,7 +458,7 @@ service cloud.firestore {
           'estado' in reqData &&
           reqData.personaId == pid &&
           reqData.estado in ['PENDIENTE_ADMIN', 'PENDIENTE'] &&
-          !reqData.keys().hasAny(['adminResolucionNombre', 'fechaResolucion'])
+          !reqData.keys().hasAny(['adminResolucionNombre', 'fechaResolucion', 'sincronizacionCuadrantePendiente', 'sincronizacionCuadranteUS'])
         )
       );
     }
