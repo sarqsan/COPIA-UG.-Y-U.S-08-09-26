@@ -358,3 +358,28 @@ ahora correctamente no puede crear solicitudes en nombre de otros. La semilla
 de ese test se ha trasladado al Admin SDK del emulador y se mantiene la lectura
 con token real; debe repetirse el CI para confirmar el arreglo. También se
 corrigió el arranque ESM del servidor y pasó la prueba específica de Vercel.
+
+Repetición `47502195198` sobre `ffd9f04`: el job de aprobación y reglas con
+emulador oficial y el E2E sintético completo pasaron. El job principal continúa
+fallando en `npm test`: hay expectativas históricas de autorización exitosa que
+no corresponden a la pausa. En la ejecución local independiente de todos los
+bloques también aparecen pruebas antiguas que exigen que `firestore.rules` no
+cambie, además de expectativas de aprobación; no se han alterado para simular
+éxito. El arranque ESM corregido pasó su prueba específica 3/3.
+
+No debe habilitarse la aprobación ni considerarse lista la rama para producción:
+la prueba de inserción posterior no valida los escritores de ausencias y sigue
+sin acreditarse el acuerdo histórico sobre términos exactos. El resultado del
+E2E existente no cubre la aprobación completa porque esta sigue pausada.
+
+El propietario indicó que una ausencia comunicada después de una permuta debe
+registrarse, avisar a Administración y gestionar la cobertura; no debe
+bloquearse ni ocultarse. Se preparó un planificador conservador U.G./U.S. y un
+**prototipo interno no conectado** de alta U.S.: reevalúa los servicios
+confirmados en la transacción que registra la ausencia y crea un aviso de
+revisión si hay asignaciones afectadas o datos incompletos. No cambia puestos,
+no implementa la cobertura completa y todavía no sustituye las rutas reales de
+ausencias. Incluye casos antes, después y simultáneos frente a la aprobación en
+el emulador alternativo local; queda pendiente el CI con emulador oficial y,
+sobre todo, integrar y verificar todos los escritores reales, U.G. y U.S.,
+incluidos los privilegiados. La aprobación sigue pausada.

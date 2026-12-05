@@ -93,7 +93,7 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm install -g firebase-tools
       - name: Transacción U.G. y U.S. con Firestore oficial
-        run: firebase emulators:exec --config firebase.emulator.json --project demo-ug-us-rules-test --only firestore "npx tsx tests/aprobacionAtomica.firestore.emulator.test.ts && npx tsx tests/transicionesCambio.firestore.emulator.test.ts && node tests/firestore.rules.emulator.test.mjs"
+        run: firebase emulators:exec --config firebase.emulator.json --project demo-ug-us-rules-test --only firestore "npx tsx tests/planCoberturaAusencia.test.ts && npx tsx tests/aprobacionAtomica.firestore.emulator.test.ts && npx tsx tests/transicionesCambio.firestore.emulator.test.ts && node tests/firestore.rules.emulator.test.mjs"
 
   e2e-emulator:
     name: E2E sintético (Emulador Firestore + Playwright)

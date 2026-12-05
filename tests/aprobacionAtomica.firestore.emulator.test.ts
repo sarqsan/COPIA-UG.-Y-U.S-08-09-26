@@ -4,6 +4,7 @@ import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { aprobarCambioTransaccional } from '../server/aprobacionCambioTransaccional';
 import { verifyCambioDocumentIntegrity } from '../server/securityConfig';
+import { altaAusenciaUSConCobertura } from '../server/altaAusenciaUSConCobertura';
 
 const host = process.env.FIRESTORE_EMULATOR_HOST || '';
 if (!/^(127\.0\.0\.1|localhost):\d+$/.test(host)) throw new Error('Solo se permite el emulador Firestore local.');
@@ -21,7 +22,7 @@ async function seed(unit: 'GUARDIA' | 'US', key: string) {
   batch.set(db.collection('cuadrantes').doc(cid), { id: cid, tipoServicio: unit, estado: 'CONFIRMADO', fechaInicio: '2099-01-09', fechaFin: '2099-01-15' });
   for (let n = 9; n <= 15; n++) {
     const sid = `${prefix}-s${n}`;
-    const data = unit === 'US' ? { diurno: { titulares: [slot(n === 10 ? `${prefix}-a` : n === 14 ? `${prefix}-b` : '')] }, nocturno: { titulares: [] }, imaginaria: slot('') }
+    const data = unit === 'US' ? { diurno: { titulares: [slot(n === 10 ? `${prefix}-a` : n === 14 ? `${prefix}-b` : '')] }, nocturno: { titulares: [] }, imaginaria: slot(''), presentes: [] }
       : { titulares: { rol1: [slot(n === 10 ? `${prefix}-a` : n === 14 ? `${prefix}-b` : '')], rol2: [] }, imaginarias: { rol1: slot(''), rol2: slot('') } };
     batch.set(db.collection('cuadrantes').doc(cid).collection('servicios').doc(sid), { id: sid, cuadranteId: cid, fecha: `2099-01-${String(n).padStart(2, '0')}`, ...data });
   }
@@ -98,6 +99,43 @@ async function main() {
       const returned = (await second.collection('servicios').doc(`${cross.prefix}-s14`).get()).data()!;
       assert.equal((unit === 'US' ? returned.diurno.titulares[0] : returned.titulares.rol1[0]).personaIdReal, `${cross.prefix}-a`);
     }
+    // El prototipo de alta mira los puestos actuales en la misma transacción:
+    // tras una permuta conserva la ausencia y abre revisión, y si la ausencia
+    // se registra primero la aprobación debe rechazar el conflicto.
+    await clear();
+    const after = await seed('US', 'ausencia-despues');
+    await aprobarCambioTransaccional(db, after.solId, actor);
+    const afterAbsence = { id: 'ausencia-despues', personaId: `${after.prefix}-b`, estado: 'APROBADA', fechaInicio: '2099-01-10', fechaFin: '2099-01-10' };
+    const covered = await altaAusenciaUSConCobertura(db, afterAbsence);
+    assert.equal(covered.revisionNecesaria, true);
+    assert.ok(covered.afectados.some(x => x.servicioId === `${after.prefix}-s10` && x.puesto === 'diurno_1'));
+    assert.equal((await db.collection('ausencias_us').doc(afterAbsence.id).get()).data()?.revisionCoberturaPendiente, true);
+    assert.equal((await db.collection('notificaciones').where('referenciaId', '==', afterAbsence.id).get()).size, 1);
+    assert.equal((await db.collection('solicitudes_cambio').doc(after.solId).get()).data()?.estado, 'APROBADA_ADMIN');
+
+    await clear();
+    const before = await seed('US', 'ausencia-antes');
+    await altaAusenciaUSConCobertura(db, { id: 'ausencia-antes', personaId: `${before.prefix}-b`, estado: 'APROBADA', fechaInicio: '2099-01-10', fechaFin: '2099-01-10' });
+    await assert.rejects(aprobarCambioTransaccional(db, before.solId, actor), /ausencia|permiso/i);
+    assert.equal((await db.collection('solicitudes_cambio').doc(before.solId).get()).data()?.estado, 'PENDIENTE_ADMIN');
+    assert.equal((await db.collection('documentos_cambios_firmados').get()).size, 0);
+
+    await clear();
+    const together = await seed('US', 'ausencia-simultanea');
+    const concurrentAbs = { id: 'ausencia-simultanea', personaId: `${together.prefix}-b`, estado: 'APROBADA', fechaInicio: '2099-01-10', fechaFin: '2099-01-10' };
+    const [aprobacion, ausencia] = await Promise.allSettled([
+      aprobarCambioTransaccional(db, together.solId, actor), altaAusenciaUSConCobertura(db, concurrentAbs),
+    ]);
+    assert.equal(ausencia.status, 'fulfilled', 'La ausencia debe registrarse también cuando coincide con una permuta.');
+    assert.equal((await db.collection('ausencias_us').doc(concurrentAbs.id).get()).exists, true);
+    if (aprobacion.status === 'fulfilled') {
+      assert.ok((ausencia as PromiseFulfilledResult<Awaited<ReturnType<typeof altaAusenciaUSConCobertura>>>).value.afectados.some(x => x.servicioId === `${together.prefix}-s10`));
+      assert.equal((await db.collection('notificaciones').where('referenciaId', '==', concurrentAbs.id).get()).size, 1);
+    } else {
+      assert.equal((await db.collection('solicitudes_cambio').doc(together.solId).get()).data()?.estado, 'PENDIENTE_ADMIN');
+      assert.equal((await db.collection('documentos_cambios_firmados').get()).size, 0);
+    }
+
     // Carrera contra alta de ausencia que no existía en la consulta inicial.
     // Si la inserción termina antes del commit, aprobar con la instantánea
     // anterior sería inseguro: la transacción debe abortar o volver a leer.
