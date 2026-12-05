@@ -21,6 +21,7 @@ const manifest: any = JSON.parse(fs.readFileSync(path.join(artifactDir, 'manifes
 const TOKENS: Record<string, any> = manifest.tokens;
 const PROJECT_ID = manifest.projectId;
 const MAINTENANCE_E2E = process.env.E2E_MAINTENANCE === 'true';
+const ZERO_IAM_E2E = process.env.E2E_ZERO_IAM === 'true';
 const EMULATOR_REST = `http://127.0.0.1:8080/v1/projects/${PROJECT_ID}/databases/${manifest.database}/documents`;
 
 const FAKE_MOCK_NAMES = ['Administrador 1', 'Administrador 2', 'admin1', 'admin2'];
@@ -254,6 +255,55 @@ async function withSyntheticChangeSchedule(unit: 'GUARDIA' | 'US', action: (db: 
     await deleteApp(app);
   }
 }
+
+test.describe('E2E gratuito Zero-IAM — Firestore REST bajo reglas', () => {
+  test.skip(!ZERO_IAM_E2E || MAINTENANCE_E2E, 'Solo el servidor Zero-IAM con reglas normales.');
+  for (const [unit, loginName] of [['GUARDIA', 'e2euguno'], ['US', 'e2euspe1']] as const) {
+    test(`portal ${unit}: acceso real sin credenciales Admin`, async ({ page }) => {
+      await withSyntheticChangeSchedule(unit, async db => {
+        const service = db.collection('cuadrantes').doc(`e2e-change-${unit.toLowerCase()}`).collection('servicios').doc('e2e-change-own');
+        const day = (await service.get()).data()!.fecha;
+        await login(page, loginName, TOKENS[loginName].password);
+        await expect(page.locator('h4').filter({ hasText: day })).toBeVisible({ timeout: 30_000 });
+        await expect(page.getByRole('button', { name: /Solicitar Permuta/ }).first()).toBeVisible();
+      });
+    });
+  }
+  test('las reglas impiden aprobar directamente incluso con cuenta administradora', async ({ request }) => {
+    await withSyntheticChangeSchedule('GUARDIA', async db => {
+      const ref = db.collection('solicitudes_cambio').doc('e2e-free-no-bypass');
+      await ref.set({ id: ref.id, estado: 'PENDIENTE_ADMIN', tipoServicio: 'GUARDIA',
+        cuadranteId: 'e2e-change-guardia', servicioId: 'e2e-change-own',
+        solicitantePersonaId: 'e2e-p-gu1', destinatarioPersonaId: 'e2e-p-gu2' });
+      try {
+        const result = await request.patch(`${EMULATOR_REST}/solicitudes_cambio/${ref.id}?updateMask.fieldPaths=estado`, {
+          headers: { Authorization: `Bearer ${TOKENS.e2eadmin.idToken}` },
+          data: { fields: { estado: { stringValue: 'APROBADA_ADMIN' } } },
+        });
+        expect(result.status()).toBe(403);
+        expect((await ref.get()).data()?.estado).toBe('PENDIENTE_ADMIN');
+      } finally { await ref.delete(); }
+    });
+  });
+  test('las operaciones privilegiadas no soportadas rechazan sin escribir', async ({ request }) => {
+    const admin = { Authorization: `Bearer ${TOKENS.e2eadmin.idToken}` };
+    const noAuth = await request.get('/api/auth/me');
+    expect(noAuth.status()).toBe(401);
+    const user = { Authorization: `Bearer ${TOKENS.e2euguno.idToken}` };
+    const terms = await request.get('/api/cambios/e2e-inexistente/acuerdo', { headers: user });
+    expect(terms.status()).toBe(503);
+    const confirmation = await request.post('/api/cambios/e2e-inexistente/acuerdo/confirmar', { headers: user, data: { confirmacionExplicita: true, huellaMostrada: 'ficticia' } });
+    expect(confirmation.status()).toBe(503);
+    const approval = await request.post('/api/admin/cambios/e2e-inexistente/aprobar', { headers: admin, data: {} });
+    expect(approval.status()).toBe(503);
+    expect((await approval.json()).code).toBe('APROBACION_CAMBIO_NO_DISPONIBLE');
+    const restore = await request.post('/api/admin/respaldos/restaurar', { headers: admin, data: { backupId: 'e2e-inexistente' } });
+    expect(restore.status()).toBe(503);
+    const result = await restore.json();
+    expect(result.code).toBe('RESTAURACION_NO_DISPONIBLE');
+    expect(result.datosModificados).toBe(false);
+  });
+});
 
 test.describe('E2E sintético (emulador) — incidencia acceso U.G./U.S.', () => {
   test.skip(MAINTENANCE_E2E, 'Esta suite comprueba el modo normal.');

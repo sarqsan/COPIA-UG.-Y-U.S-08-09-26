@@ -1,6 +1,6 @@
 # Estado de las aprobaciones y ausencias
 
-Este documento describe los cambios locales de esta rama; no acredita ningún despliegue ni datos o configuración de producción.
+Este documento describe los cambios locales de esta rama; no acredita ningún despliegue ni datos o configuración de producción. El objetivo actual es seguir en Starter Tier sin facturación ni claves privadas.
 
 ## Comprobado con datos sintéticos
 
@@ -9,6 +9,13 @@ Este documento describe los cambios locales de esta rama; no acredita ningún de
 - La recepción tardía de aprobaciones invalida las lecturas afectadas; las cargas del portal de un mismo cuadrante se serializan. Una prueba Playwright abre el portal real U.G. y U.S. contra el emulador, verifica la solicitud pendiente, desconecta el navegador, simula una aprobación ya confirmada y comprueba la actualización sin recarga tras reconectar. También comprueba la reasignación inversa con conexión y la persistencia al recargar. Además, para cada unidad, otro recorrido confirma los términos con ambas cuentas y llama al endpoint administrativo transaccional real en el emulador mientras el portal está abierto. La prueba específica de desconexión siembra una aprobación ya confirmada directamente con Admin SDK para controlar el momento de recepción. La primera instantánea tardía durante una lectura antigua sigue probada de forma determinista en React, no mediante retardo controlado en navegador.
 - La restauración y la aprobación se coordinan mediante un documento transaccional compartido. Las reglas normales y de mantenimiento impiden escrituras cliente en colecciones restaurables durante el bloqueo; los escritores Admin SDK revisados usan el mismo control. El emulador oficial ha probado exclusión entre instancias y recuperación de un fallo parcial real. En caso de interrupción sin resultado verificable el bloqueo no caduca automáticamente; requiere revisión administrativa antes de liberar o recuperar.
 - Las reglas locales normales y de mantenimiento se probaron con el emulador oficial. No se han verificado ni publicado las reglas activas de producción ni la identidad real del propietario.
+
+## Adaptación gratuita en curso
+
+- Sin credenciales Admin el servidor puede arrancar con Firebase ID tokens y Firestore REST sujeto a las reglas. La prueba de navegador con emulador verifica el acceso de U.G. y U.S.; no acredita el entorno real.
+- En ese modo la confirmación de términos y la aprobación de cambios siguen bloqueadas: el motor actual necesita Admin SDK y las reglas impiden transiciones directas a APROBADA_ADMIN. No debe comunicarse que las permutas aprobadas ya funcionan.
+- La restauración REST también está pausada: su implementación anterior no cumple el aislamiento distribuido. El restablecimiento administrativo de contraseña y la revocación inmediata global de tokens no están disponibles sin privilegios Admin.
+- Las pruebas del camino Admin no son prueba de que el camino gratuito ejecute esas operaciones. No fusionar ni desplegar hasta completar el rediseño y verificar reglas, acceso real y mantenimiento.
 
 ## Pendiente antes de considerar el conjunto listo para producción
 

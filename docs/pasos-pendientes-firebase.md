@@ -11,11 +11,13 @@
 
 Dime únicamente si coinciden proyecto y base, si existe la variable de credencial de servidor, y si puedes confirmar tu UID; no necesito su contraseña ni ninguna clave. No se pudo comprobar tu proyecto Vercel con la conexión actual: la consulta anterior devolvió acceso denegado.
 
-## Si falta la credencial de servidor
+## Alternativa gratuita en preparación
 
-El nuevo servidor necesita una identidad de servicio de Firebase Admin válida para el proyecto correcto, con permisos IAM efectivos para las operaciones necesarias de Firestore y Firebase Authentication. **Admin SDK no está sujeto a las reglas cliente de Firestore.** Primero comprobaremos juntos qué cuenta y permisos existen; no asignes permisos amplios a ciegas ni generes claves si la organización lo prohíbe. En Vercel normalmente se configura el JSON de cuenta de servicio como variable sensible `FIREBASE_SERVICE_ACCOUNT_JSON`, directamente en el panel y sin subir el archivo al repositorio. Crear o rotar una clave solo si hace falta y con tu autorización; el JSON completo es secreto. Una ruta `GOOGLE_APPLICATION_CREDENTIALS` solo funciona si el archivo existe de forma segura en el entorno servidor, por lo que no debe suponerse disponible en Vercel.
+El propietario ha decidido conservar el nivel gratuito, sin activar facturación ni crear claves privadas. Esta rama prepara un servidor Zero-IAM que usa el ID token del usuario y las reglas de Firestore si no hay credenciales Admin. Sigue en pruebas; no equivale funcionalmente al modo Admin ni implica que esté listo para producción.
 
-No cambies `AUTH_SESSION_SECRET` ni otras claves existentes sin revisar las consecuencias: cambiar el secreto puede impedir leer datos cifrados existentes.
+La confirmación de acuerdos, aprobación transaccional y restauración están bloqueadas en Zero-IAM. El restablecimiento administrativo de contraseñas y la revocación inmediata global también necesitan privilegios Admin. La prueba de navegador con emulador comprueba acceso U.G./U.S. y algunas restricciones, no las reglas ni los datos reales. Hay que diseñar y comprobar una alternativa segura para los flujos críticos antes de abrir el servicio. Si el entorno ya tiene credenciales Admin, su mera presencia selecciona ese modo salvo que se configure explícitamente `FIREBASE_AUTH_MODE=zero-iam`; no cambiar variables reales sin verificar y coordinar.
+
+No cambies `AUTH_SESSION_SECRET`, `CSV_HMAC_SECRET` ni otras claves existentes sin revisar las consecuencias; la rotación puede impedir leer datos cifrados o validar constancias anteriores.
 
 ## Mantenimiento y puesta en marcha
 

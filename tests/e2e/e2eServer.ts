@@ -8,6 +8,7 @@ import express from 'express';
 import { createServerApp } from '../../server';
 import { verifyFirebaseIdTokenZeroIam } from '../../server/firebaseIdTokenVerifier';
 import { createFirebaseAdminServerStore } from '../../server/firebaseAdminStore';
+import { createZeroIamServerStore } from '../../server/zeroIamServerStore';
 import { E2E_PROJECT_ID, E2E_FIRESTORE_DATABASE, E2E_KEY_ID } from './accounts.mjs';
 
 const PORT = Number(process.env.PORT || 3100);
@@ -25,12 +26,18 @@ if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(emulatorHost)) {
   process.exit(2);
 }
 
-const store = await createFirebaseAdminServerStore({
-  appName: 'e2e-admin-sdk', projectId: E2E_PROJECT_ID,
-  databaseId: E2E_FIRESTORE_DATABASE, useEmulator: true,
-});
-// Las claves de prueba nunca se inyectan al servidor productivo.
-store.verifyNativeFirebaseIdToken = (token) => verifyFirebaseIdTokenZeroIam(token, {
+// En Zero-IAM se usa REST con el token del usuario y las reglas reales; las
+// credenciales Admin solo se usan en el sembrado aislado del emulador.
+const isZeroIam = process.env.E2E_ZERO_IAM === 'true';
+const store = isZeroIam
+  ? createZeroIamServerStore({ projectId: E2E_PROJECT_ID, databaseId: E2E_FIRESTORE_DATABASE,
+      emulatorHost, idTokenVerifyOptions: { projectId: E2E_PROJECT_ID, publicKeysOverride } })
+  : await createFirebaseAdminServerStore({
+      appName: 'e2e-admin-sdk', projectId: E2E_PROJECT_ID,
+      databaseId: E2E_FIRESTORE_DATABASE, useEmulator: true,
+    });
+// Las claves públicas sintéticas nunca se inyectan al servidor productivo.
+if (!isZeroIam) store.verifyNativeFirebaseIdToken = (token) => verifyFirebaseIdTokenZeroIam(token, {
   projectId: E2E_PROJECT_ID, publicKeysOverride,
 });
 

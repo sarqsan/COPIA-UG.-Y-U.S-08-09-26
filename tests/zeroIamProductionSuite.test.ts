@@ -9,7 +9,7 @@
  *  Z-04: Preservación de cuentas heredadas (uid y personaId) mediante /auth_links sin reseteo masivo; bloqueo 501 en alta anónima
  *  Z-05: Aviso v4 inmutable (SHA-256), flujo de alias con revisión ADMIN, proyecciones mínimas (directorio, ausencias U.S., matrículas, OCR)
  *  Z-06: Sellado HMAC-SHA256, verificación autenticada y rate-limit distribuido monotónico en /cuentas/{uid}/rate_limits
- *  Z-07: Respaldos y restauración ADMIN en Zero-IAM (backup emergencia pre-restauración, >1 MiB fragmentado, 0 DELETE físicos / archivado lógico, aislamiento U.G./U.S.)
+ *  Z-07: Restauración Zero-IAM pausada sin aplicar escrituras
  *  Z-08: rutas push retiradas responden 410
  */
 
@@ -402,7 +402,7 @@ async function runSuite() {
   // -------------------------------------------------------------------------
   // Z-01: Arranque de producción estricta SIN FIREBASE_SERVICE_ACCOUNT_JSON
   // -------------------------------------------------------------------------
-  await test('Z-01: sin configuración Admin el servidor no arranca el almacén anterior ni uno ficticio', async () => {
+  await test('Z-01: sin credencial Admin arranca REST bajo reglas, nunca memoria', async () => {
     await withEnv({
       NODE_ENV: 'production', VERCEL_ENV: 'production',
       VERCEL_PROJECT_PRODUCTION_URL: 'us-app-prod.vercel.app',
@@ -411,11 +411,20 @@ async function runSuite() {
       FIREBASE_SERVICE_ACCOUNT_JSON: undefined, GOOGLE_APPLICATION_CREDENTIALS: undefined,
       FIREBASE_AUTH_MODE: 'zero-iam',
     }, async () => {
-      await assert.rejects(createDefaultServerStore(), (err: any) =>
-        err?.name === 'ProductionConfigError' &&
-        err?.missingVariables?.includes('FIREBASE_SERVICE_ACCOUNT_JSON|GOOGLE_APPLICATION_CREDENTIALS')
-      );
-      await assert.rejects(createServerApp({ enableFrontendMiddleware: false }), { name: 'ProductionConfigError' });
+      const store = await createDefaultServerStore();
+      assert.equal(store.storeMode, 'zero-iam-firestore-rest');
+      assert.equal(store.isFirebaseAdminReady, false);
+      const server = await createServerApp({ enableFrontendMiddleware: false });
+      assert.equal(server.store.storeMode, 'zero-iam-firestore-rest');
+      await withEnv({ FIREBASE_AUTH_MODE: undefined }, async () => {
+        assert.equal((await createDefaultServerStore()).storeMode, 'zero-iam-firestore-rest');
+      });
+      await withEnv({ FIREBASE_AUTH_MODE: 'admin-sdk' }, async () => {
+        await assert.rejects(createDefaultServerStore(), { name: 'ProductionConfigError' });
+      });
+      await withEnv({ AUTH_SESSION_SECRET: undefined }, async () => {
+        await assert.rejects(createServerApp({ enableFrontendMiddleware: false }), { name: 'ProductionConfigError' });
+      });
     });
   });
 
@@ -1056,9 +1065,9 @@ async function runSuite() {
         });
 
         // -------------------------------------------------------------------
-        // Z-07: Respaldos y restauración ADMIN en Zero-IAM (0 DELETE físicos, aislamiento U.G./U.S.)
+        // Z-07: Sin aislamiento distribuido de REST, la restauración se rechaza.
         // -------------------------------------------------------------------
-        await test('Z-07: Restauración ADMIN en Zero-IAM crea respaldo de emergencia, archiva lógicamente (0 DELETE físicos) y aísla U.G.', async () => {
+        await test('Z-07: Restauración Zero-IAM sin cierre distribuido está pausada sin escrituras', async () => {
           const restorePayload = {
             cuadrantes: [
               {
@@ -1107,22 +1116,13 @@ async function runSuite() {
             },
             body: JSON.stringify({ backupId: 'bkp-us-zeroiam-001', tipoServicio: 'US' }),
           });
-          assert.equal(rRestore.status, 200);
+          assert.equal(rRestore.status, 503);
           const resBody = await rRestore.json();
-          assert.equal(resBody.success, true);
-          assert.ok(resBody.backupEmergenciaId);
-          assert.equal(resBody.cuadrantesRestaurados, 1);
-
-          // 0 DELETE físicos ejecutados (respeto absoluto a allow delete: if false)
-          assert.equal(mockFs.deleteCalls.length, 0, 'Zero-IAM NO debe ejecutar DELETE físicos');
-
-          // Cuadrante sobrante U.S. archivado lógicamente (eliminadoLogico: true, estado: 'ARCHIVADO')
-          assert.equal(mockFs.docs.get('cuadrantes/cuad-us-vigente')?.eliminadoLogico, true);
-          assert.equal(mockFs.docs.get('cuadrantes/cuad-us-vigente')?.estado, 'ARCHIVADO');
-
-          // Cuadrante U.G. completamente intacto
+          assert.equal(resBody.code, 'RESTAURACION_NO_DISPONIBLE');
+          assert.equal(resBody.datosModificados, false);
+          assert.equal(mockFs.deleteCalls.length, 0);
+          assert.equal(mockFs.docs.get('cuadrantes/cuad-us-vigente')?.eliminadoLogico, undefined);
           assert.equal(mockFs.docs.get('cuadrantes/cuad-ug-intocable')?.estado, 'PUBLICADO');
-          assert.equal(mockFs.docs.get('cuadrantes/cuad-ug-intocable')?.eliminadoLogico, undefined);
         });
 
         await test('Z-08: la API push retirada no envía ni registra suscripciones', async () => {
@@ -1454,14 +1454,12 @@ async function runSuite() {
               },
               body: JSON.stringify({ backupId: 'bkp-ug-72419' }),
             });
-            assert.equal(rRestoreUg.status, 200);
+            assert.equal(rRestoreUg.status, 503);
             const restoreUgBody = await rRestoreUg.json();
-            assert.equal(restoreUgBody.success, true);
-            assert.equal(restoreUgBody.tipoServicio, 'GUARDIA');
-            assert.equal(restoreUgBody.patrullasRestauradas, 1);
-            assert.equal(restoreUgBody.ausenciasIncidenciasRestauradas, 1);
-            assert.ok(mockFs.docs.has('patrullas/pat-ug-dec-01'));
-            assert.ok(mockFs.docs.has('incidencias_ausencia/inc-ug-dec-01'));
+            assert.equal(restoreUgBody.code, 'RESTAURACION_NO_DISPONIBLE');
+            assert.equal(restoreUgBody.datosModificados, false);
+            assert.equal(mockFs.docs.has('patrullas/pat-ug-dec-01'), false);
+            assert.equal(mockFs.docs.has('incidencias_ausencia/inc-ug-dec-01'), false);
           } finally {
             srv.closeAllConnections?.();
             await new Promise<void>((resolve) => srv.close(() => resolve()));

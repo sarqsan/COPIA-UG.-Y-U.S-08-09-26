@@ -273,9 +273,10 @@ function buildDataProtectionStatus(
 }
 
 export async function createServerApp(options: CreateServerAppOptions = {}) {
-  // La configuración de producción debe permitir la conexión real del servidor.
+  // El modo Zero-IAM no necesita cuenta de servicio, pero nunca funciona sin
+  // los secretos de servidor. El selector de almacén valida Admin explícito.
   if (!options.store) {
-    assertProductionSecurityConfig({ requireFirebaseAdmin: true });
+    assertProductionSecurityConfig({ requireFirebaseAdmin: false });
   }
 
   const app = express();
@@ -514,11 +515,11 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
   const firebaseClientAuth = isZeroIamMode || Boolean(
     store.isFirebaseAdminReady && (options.firebaseClientAuth === true || !options.store)
   );
-  // El almacén Admin verifica con Admin Auth. Solo un almacén de pruebas
-  // explícito puede proporcionar el adaptador del verificador histórico.
+  // Zero-IAM verifica firma RS256 y claims contra claves públicas Firebase;
+  // Admin usa Admin Auth. Ninguno acepta tokens propios como Firebase.
   const nativeTokenVerifier = store.isFirebaseAdminReady
     ? store.verifyNativeFirebaseIdToken
-    : options.store && store.verifyLegacyFirebaseToken
+    : (isZeroIamMode || options.store) && store.verifyLegacyFirebaseToken
       ? (token: string) => store.verifyLegacyFirebaseToken!(token, options.zeroIamVerifyOptions)
       : undefined;
   if (firebaseClientAuth && (!nativeTokenVerifier || !store.resolveAuthenticatedAccountByFirebaseUid)) {
@@ -7498,6 +7499,12 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     requireDataProtection,
     rejectIfImpersonating,
     async (req: AuthenticatedRequest, res: Response) => {
+      // El restaurador REST heredado no participa del cierre distribuido; no
+      // se debe ejecutar mientras no cuente con el aislamiento y recuperación.
+      if (store.storeMode === 'zero-iam-firestore-rest') {
+        return res.status(503).json({ success: false, code: 'RESTAURACION_NO_DISPONIBLE', datosModificados: false,
+          error: 'La restauración está pausada en este modo. No se ha iniciado ninguna escritura.' });
+      }
       try {
         const { backupId } = req.body || {};
         const cleanBackupId = String(backupId || '').trim();
