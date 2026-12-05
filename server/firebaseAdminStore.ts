@@ -1,4 +1,5 @@
 import { aprobarCambioTransaccional, type ActorAprobacion, type AprobacionConfirmada } from './aprobacionCambioTransaccional.js';
+import { confirmarAcuerdoCambio, consultarAcuerdoCambio } from './confirmarAcuerdoCambio.js';
 import { verifyFirebaseIdTokenWithAdmin } from './firebaseAdminTokenVerifier.js';
 import { getConfiguredFirebaseProjectId, type VerifiedFirebaseIdToken, type VerifyFirebaseIdTokenOptions } from './firebaseIdTokenVerifier.js';
 import fs from 'fs';
@@ -623,6 +624,8 @@ export interface ServerDataStore extends PersistentLockoutStore {
   markInvitationUsed(tokenId: string, usedByUid: string): Promise<boolean>;
   /** Exclusivo de Firebase Admin; nunca sustituir por operaciones REST separadas. */
   aprobarCambioTransaccional?(solicitudId: string, actor: ActorAprobacion): Promise<AprobacionConfirmada>;
+  consultarAcuerdoCambio?(params: { solicitudId: string; cuentaUid: string; firebaseUid: string }): Promise<Awaited<ReturnType<typeof consultarAcuerdoCambio>>>;
+  confirmarAcuerdoCambio?(params: { solicitudId: string; cuentaUid: string; firebaseUid: string; huellaMostrada: string }): Promise<Awaited<ReturnType<typeof confirmarAcuerdoCambio>>>;
   getDocumentoByCodigo(codigoVerificacion: string): Promise<Record<string, any> | null>;
   saveSealedDocumento(docId: string, docData: Record<string, any>): Promise<void>;
   persistSecurityAudit(entry: SecurityAuditEntry): Promise<void>;
@@ -2045,6 +2048,8 @@ export async function createFirebaseAdminServerStore(
     async aprobarCambioTransaccional(solicitudId, actor) {
       return aprobarCambioTransaccional(adminDb, solicitudId, actor);
     },
+    async consultarAcuerdoCambio(params) { return consultarAcuerdoCambio(adminDb, params); },
+    async confirmarAcuerdoCambio(params) { return confirmarAcuerdoCambio(adminDb, params); },
 
     async findAccountByIdentifier(identifier: string) {
       const clean = normalize(identifier);

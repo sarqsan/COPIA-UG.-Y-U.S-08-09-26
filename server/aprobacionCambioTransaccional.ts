@@ -7,6 +7,7 @@ import { calcularMetricasCuadrante } from '../src/services/cuadranteMetricsServi
 import { calcularMetricasCuadranteUS } from '../src/services/cuadranteUSMetricsService.js';
 import { sealCambioDocumentServer } from './securityConfig.js';
 import { AprobacionCambioError, fechaValida, fechasNecesarias, planificarAprobacionCambio } from './planAprobacionCambio.js';
+import { verificarAceptacionAcuerdo } from './aceptacionAcuerdoCambio.js';
 
 export interface ActorAprobacion { uid: string; nombre: string; firebaseUid?: string; }
 export interface AprobacionConfirmada { solicitud: SolicitudCambio; documentoId: string; cuadrantesAfectados: string[]; }
@@ -37,6 +38,19 @@ export async function aprobarCambioTransaccional(db: Firestore, solicitudId: str
     if (sol.estado !== 'PENDIENTE_ADMIN') fail('La solicitud ya no está pendiente de autorización; comprueba su estado antes de reintentar.');
     if (!esId(sol.solicitantePersonaId) || !esId(sol.destinatarioPersonaId) || sol.solicitantePersonaId === sol.destinatarioPersonaId || !esId(sol.cuadranteId) || !esId(sol.servicioId)) fail('La solicitud no identifica correctamente las personas y el servicio.');
     const fechas = fechasNecesarias(sol);
+    // Las firmas históricas de texto no acreditan por sí mismas que ambas
+    // personas aceptaron los términos actuales. Las constancias solo pueden
+    // emitirse mediante un flujo autenticado y se verifican en esta transacción.
+    const [aceptacionA, aceptacionB] = await Promise.all([
+      tx.get(solRef.collection('aceptaciones_acuerdo').doc('solicitante')),
+      tx.get(solRef.collection('aceptaciones_acuerdo').doc('destinatario')),
+    ]);
+    const ahoraVerificacion = new Date().toISOString();
+    if (!aceptacionA.exists || !aceptacionB.exists ||
+        !verificarAceptacionAcuerdo(sol, 'SOLICITANTE', aceptacionA.data(), ahoraVerificacion) ||
+        !verificarAceptacionAcuerdo(sol, 'DESTINATARIO', aceptacionB.data(), ahoraVerificacion)) {
+      fail('No se puede acreditar la aceptación de ambos participantes para los términos actuales; se requiere una nueva confirmación.');
+    }
     // Lecturas completas, acotadas y dentro de transacción. No se usan cachés ni parámetros de cliente.
     const [personasSnap, cuadrantesSnap, ausenciasSnap, incidenciasSnap] = await Promise.all([
       tx.get(db.collection('personas').limit(MAX_DOCS + 1)),

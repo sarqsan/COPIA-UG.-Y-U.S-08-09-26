@@ -7280,6 +7280,38 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     }
   );
 
+  // Confirmación explícita de términos: la identidad viene únicamente de la
+  // sesión verificada; el Admin SDK vuelve a comprobar cuenta, vínculo y ficha.
+  app.get('/api/cambios/:id/acuerdo', requireAuth, requireDataProtection, rejectIfImpersonating,
+    async (req: AuthenticatedRequest, res: Response) => {
+      if (store.storeMode !== 'firebase-admin' || !store.consultarAcuerdoCambio || !req.authUser?.firebaseUid) {
+        return res.status(503).json({ success: false, error: 'La consulta del acuerdo no está disponible.' });
+      }
+      try {
+        const result = await store.consultarAcuerdoCambio({ solicitudId: req.params.id, cuentaUid: req.authUser.uid, firebaseUid: req.authUser.firebaseUid });
+        res.setHeader('Cache-Control', 'no-store');
+        return res.status(200).json({ success: true, ...result });
+      } catch {
+        return res.status(409).json({ success: false, error: 'No se puede consultar este acuerdo. Comprueba tu sesión y el estado de la solicitud.' });
+      }
+    });
+  app.post('/api/cambios/:id/acuerdo/confirmar', requireAuth, requireDataProtection, rejectIfImpersonating,
+    async (req: AuthenticatedRequest, res: Response) => {
+      if (store.storeMode !== 'firebase-admin' || !store.confirmarAcuerdoCambio || !req.authUser?.firebaseUid) {
+        return res.status(503).json({ success: false, error: 'La confirmación del acuerdo no está disponible.' });
+      }
+      if (req.body?.confirmacionExplicita !== true || typeof req.body?.huellaMostrada !== 'string') {
+        return res.status(400).json({ success: false, error: 'Debes revisar y confirmar expresamente el acuerdo.' });
+      }
+      try {
+        const result = await store.confirmarAcuerdoCambio({ solicitudId: req.params.id, cuentaUid: req.authUser.uid,
+          firebaseUid: req.authUser.firebaseUid, huellaMostrada: req.body.huellaMostrada });
+        return res.status(200).json({ success: true, ...result });
+      } catch {
+        return res.status(409).json({ success: false, error: 'No se pudo confirmar el acuerdo. Comprueba tu sesión y vuelve a revisar los términos.' });
+      }
+    });
+
   // La aprobación no se ejecuta con almacenes heredados o sin transacción Admin.
   app.post('/api/admin/cambios/:id/aprobar', requireAuth, requireAdmin, requireDataProtection, rejectIfImpersonating,
     async (req: AuthenticatedRequest, res: Response) => {

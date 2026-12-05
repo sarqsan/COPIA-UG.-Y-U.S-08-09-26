@@ -307,6 +307,16 @@ async function main() {
     const adminDb = testEnv.authenticatedContext('admin-1', { rol: 'ADMIN', pdVersion: CURRENT_DP_VERSION }).firestore();
     const ugDb = testEnv.authenticatedContext('ug-1', { rol: 'USUARIO', pdVersion: CURRENT_DP_VERSION }).firestore();
     const usDb = testEnv.authenticatedContext('us-1', { rol: 'USUARIO', pdVersion: CURRENT_DP_VERSION }).firestore();
+
+    section('Constancias de acuerdo solo servidor');
+    for (const db of [anonDb, adminDb, ugDb, usDb]) {
+      for (const sub of ['aceptaciones_acuerdo', 'historial_aceptaciones_acuerdo']) {
+        const ref = db.doc(`solicitudes_cambio/sol-ug-88/${sub}/solicitante`);
+        await assertFails(ref.get());
+        await assertFails(ref.set({ sello: 'falso' }));
+        await assertFails(ref.delete());
+      }
+    }
     const ugNoDpDb = testEnv.authenticatedContext('ug-sin-aviso', { rol: 'USUARIO' }).firestore();
 
     // 1. Anónimo bloqueado en todo

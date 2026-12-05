@@ -29,6 +29,7 @@ import {
 import { registrarAccionAudit } from '../services/auditService';
 import { SolicitarCambioModal } from '../components/cambios/SolicitarCambioModal';
 import { ResponderContraofertaModal } from '../components/cambios/ResponderContraofertaModal';
+import { ConfirmarAcuerdoModal } from '../components/cambios/ConfirmarAcuerdoModal';
 import { VerDocumentoCambioModal } from '../components/cambios/VerDocumentoCambioModal';
 import { DocumentosCambioSection } from '../components/cambios/DocumentosCambioSection';
 import { ComunicarAusenciaModal } from '../components/ausencias/ComunicarAusenciaModal';
@@ -154,6 +155,7 @@ export const UserPortalPage: React.FC = () => {
   const [preselectedServicioId, setPreselectedServicioId] = useState<string | undefined>(undefined);
   const [preselectedSlotTipo, setPreselectedSlotTipo] = useState<SlotServicioTipo | undefined>(undefined);
   const [selectedSolContraoferta, setSelectedSolContraoferta] = useState<SolicitudCambio | null>(null);
+  const [acuerdoAConfirmar, setAcuerdoAConfirmar] = useState<string | null>(null);
   const [selectedDocFirmadoId, setSelectedDocFirmadoId] = useState<string | null>(null);
   const [isAusenciaModalOpen, setIsAusenciaModalOpen] = useState(false);
   const [isAusenciaUSModalOpen, setIsAusenciaUSModalOpen] = useState(false);
@@ -1923,6 +1925,11 @@ export const UserPortalPage: React.FC = () => {
                             </button>
                           )}
 
+                          {!isImpersonating && sol.estado === 'PENDIENTE_ADMIN' && (
+                            <button onClick={() => setAcuerdoAConfirmar(sol.id)} className="px-3 py-1.5 rounded-lg border border-blue-500 text-blue-700 text-xs font-bold">
+                              Revisar y confirmar términos
+                            </button>
+                          )}
                           {sol.estado === 'APROBADA_ADMIN' && (
                             <button
                               onClick={() => setSelectedDocFirmadoId(sol.documentoFirmadoId || sol.id)}
@@ -1983,6 +1990,11 @@ export const UserPortalPage: React.FC = () => {
                           </span>
                         </div>
 
+                        {!isImpersonating && sol.estado === 'PENDIENTE_ADMIN' && (
+                          <button onClick={() => setAcuerdoAConfirmar(sol.id)} className="px-3 py-1.5 rounded-lg border border-blue-500 text-blue-700 text-xs font-bold">
+                            Revisar y confirmar términos
+                          </button>
+                        )}
                         {/* Si el compañero envió una contraoferta */}
                         {sol.estado === 'CONTRAOFERTA_COMPAÑERO' && (
                           <div className="p-3 bg-purple-50 border border-purple-200 rounded-xl space-y-2 text-xs">
@@ -2768,6 +2780,8 @@ export const UserPortalPage: React.FC = () => {
             else if (tab === 'cuadranteGeneral' || tab === 'cuadrante') setActiveTab('cuadranteGeneral');
           }}
         />
+
+        {!isImpersonating && acuerdoAConfirmar && <ConfirmarAcuerdoModal solicitudId={acuerdoAConfirmar} onClose={() => setAcuerdoAConfirmar(null)} />}
 
         {!isImpersonating && selectedSolContraoferta && currentPersona && (
           <ResponderContraofertaModal

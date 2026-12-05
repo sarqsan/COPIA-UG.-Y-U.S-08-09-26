@@ -5,6 +5,8 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { aprobarCambioTransaccional } from '../server/aprobacionCambioTransaccional';
 import { verifyCambioDocumentIntegrity } from '../server/securityConfig';
 import { altaAusenciaUSConCobertura } from '../server/altaAusenciaUSConCobertura';
+import { crearAceptacionAcuerdo, huellaAcuerdoCambio } from '../server/aceptacionAcuerdoCambio';
+import { confirmarAcuerdoCambio, consultarAcuerdoCambio } from '../server/confirmarAcuerdoCambio';
 
 const host = process.env.FIRESTORE_EMULATOR_HOST || '';
 if (!/^(127\.0\.0\.1|localhost):\d+$/.test(host)) throw new Error('Solo se permite el emulador Firestore local.');
@@ -27,11 +29,15 @@ async function seed(unit: 'GUARDIA' | 'US', key: string) {
     batch.set(db.collection('cuadrantes').doc(cid).collection('servicios').doc(sid), { id: sid, cuadranteId: cid, fecha: `2099-01-${String(n).padStart(2, '0')}`, ...data });
   }
   const solId = `${prefix}-sol`;
-  batch.set(db.collection('solicitudes_cambio').doc(solId), { id: solId, estado: 'PENDIENTE_ADMIN', tipoServicio: unit, modalidad: 'PERMUTA', cuadranteId: cid,
+  const sol = { id: solId, estado: 'PENDIENTE_ADMIN', tipoServicio: unit, modalidad: 'PERMUTA', cuadranteId: cid,
     servicioId: `${prefix}-s10`, fechaServicio: '2099-01-10', slotTipo: unit === 'US' ? 'diurno_1' : 'rol1_1', tipoCambio: 'SERVICIO',
     solicitantePersonaId: `${prefix}-a`, destinatarioPersonaId: `${prefix}-b`, firmaSolicitante: 'firma-a', firmaDestinatario: 'firma-b',
     fechaFirmaSolicitante: '2026-01-01T00:00:00Z', fechaFirmaDestinatario: '2026-01-01T00:00:00Z', fechaExpiracion: '2098-12-31T00:00:00Z',
-    servicioDevolucionFecha: '2099-01-14', servicioDevolucionId: `${prefix}-s14`, servicioDevolucionSlot: unit === 'US' ? 'diurno_1' : 'rol1_1', servicioDevolucionTipo: 'SERVICIO' });
+    servicioDevolucionFecha: '2099-01-14', servicioDevolucionId: `${prefix}-s14`, servicioDevolucionSlot: unit === 'US' ? 'diurno_1' : 'rol1_1', servicioDevolucionTipo: 'SERVICIO' };
+  const ref = db.collection('solicitudes_cambio').doc(solId);
+  batch.set(ref, sol);
+  batch.set(ref.collection('aceptaciones_acuerdo').doc('solicitante'), crearAceptacionAcuerdo(sol as any, 'SOLICITANTE', `${prefix}-a`, `${prefix}-uid-a`, '2026-01-01T00:00:00Z'));
+  batch.set(ref.collection('aceptaciones_acuerdo').doc('destinatario'), crearAceptacionAcuerdo(sol as any, 'DESTINATARIO', `${prefix}-b`, `${prefix}-uid-b`, '2026-01-01T00:00:00Z'));
   await batch.commit();
   return { cid, solId, prefix };
 }
@@ -40,12 +46,46 @@ async function clear() {
     const snapshot = await db.collection(name).get();
     for (const d of snapshot.docs) {
       if (name === 'cuadrantes') { const sub = await d.ref.collection('servicios').get(); await Promise.all(sub.docs.map(x => x.ref.delete())); }
+      if (name === 'solicitudes_cambio') { for (const col of ['aceptaciones_acuerdo', 'historial_aceptaciones_acuerdo']) { const sub = await d.ref.collection(col).get(); await Promise.all(sub.docs.map(x => x.ref.delete())); } }
       await d.ref.delete();
     }
   }
 }
 async function main() {
   try {
+    // Históricos: los textos de firma por sí solos no bastan. Ambas personas
+    // deben confirmar la misma versión; se conservan los recibos anteriores.
+    await clear();
+    const historic = await seed('US', 'historica');
+    const histRef = db.collection('solicitudes_cambio').doc(historic.solId);
+    await Promise.all(['solicitante', 'destinatario'].map(key => histRef.collection('aceptaciones_acuerdo').doc(key).delete()));
+    const histSol = { ...(await histRef.get()).data()!, id: historic.solId } as any;
+    const digest = huellaAcuerdoCambio(histSol);
+    await db.collection('cuentas').doc('historic-a').set({ uid: 'historic-a', personaId: `${historic.prefix}-a`, activo: true, rol: 'USUARIO' });
+    await db.collection('cuentas').doc('historic-b').set({ uid: 'historic-b', personaId: `${historic.prefix}-b`, activo: true, rol: 'USUARIO' });
+    await db.collection('cuentas').doc('historic-other').set({ uid: 'historic-other', personaId: `${historic.prefix}-c`, activo: true, rol: 'USUARIO' });
+    await assert.rejects(aprobarCambioTransaccional(db, historic.solId, actor), /nueva confirmación/i);
+    await assert.rejects(confirmarAcuerdoCambio(db, { solicitudId: historic.solId, cuentaUid: 'historic-other', firebaseUid: 'historic-other', huellaMostrada: digest }), /no participa/i);
+    await assert.rejects(confirmarAcuerdoCambio(db, { solicitudId: historic.solId, cuentaUid: 'historic-a', firebaseUid: 'historic-a', huellaMostrada: '0'.repeat(64) }), /términos han cambiado/i);
+    const identityA = { solicitudId: historic.solId, cuentaUid: 'historic-a', firebaseUid: 'historic-a' };
+    assert.equal((await consultarAcuerdoCambio(db, identityA)).confirmado, false);
+    await confirmarAcuerdoCambio(db, { ...identityA, huellaMostrada: digest });
+    await confirmarAcuerdoCambio(db, { ...identityA, huellaMostrada: digest });
+    assert.equal((await histRef.collection('historial_aceptaciones_acuerdo').get()).size, 1, 'Un reintento conserva el historial sin duplicados.');
+    assert.equal((await consultarAcuerdoCambio(db, identityA)).confirmado, true);
+    await histRef.update({ motivo: 'Términos modificados' });
+    assert.equal((await consultarAcuerdoCambio(db, identityA)).confirmado, false);
+    await assert.rejects(confirmarAcuerdoCambio(db, { ...identityA, huellaMostrada: digest }), /términos han cambiado/i);
+    await assert.rejects(aprobarCambioTransaccional(db, historic.solId, actor), /nueva confirmación/i);
+    await histRef.update({ motivo: 'Términos modificados de nuevo' });
+    const revisedDigest = (await consultarAcuerdoCambio(db, identityA)).huellaAcuerdo;
+    await confirmarAcuerdoCambio(db, { ...identityA, huellaMostrada: revisedDigest });
+    await assert.rejects(aprobarCambioTransaccional(db, historic.solId, actor), /nueva confirmación/i);
+    await confirmarAcuerdoCambio(db, { solicitudId: historic.solId, cuentaUid: 'historic-b', firebaseUid: 'historic-b', huellaMostrada: revisedDigest });
+    assert.equal((await histRef.collection('historial_aceptaciones_acuerdo').get()).size, 3);
+    await aprobarCambioTransaccional(db, historic.solId, actor);
+    assert.equal((await histRef.get()).data()?.estado, 'APROBADA_ADMIN');
+
     for (const unit of ['GUARDIA', 'US'] as const) {
       await clear();
       const { cid, solId, prefix } = await seed(unit, unit.toLowerCase());
@@ -92,7 +132,11 @@ async function main() {
         batch.set(second.collection('servicios').doc(old.id), { ...oldData, cuadranteId: second.id });
         batch.delete(old);
       }
-      batch.update(db.collection('solicitudes_cambio').doc(cross.solId), { servicioDevolucionCuadranteId: second.id });
+      const crossRef = db.collection('solicitudes_cambio').doc(cross.solId);
+      const crossSol = { ...(await crossRef.get()).data()!, servicioDevolucionCuadranteId: second.id };
+      batch.update(crossRef, { servicioDevolucionCuadranteId: second.id });
+      batch.set(crossRef.collection('aceptaciones_acuerdo').doc('solicitante'), crearAceptacionAcuerdo(crossSol as any, 'SOLICITANTE', `${cross.prefix}-a`, `${cross.prefix}-uid-a`, '2026-01-01T00:00:00Z'));
+      batch.set(crossRef.collection('aceptaciones_acuerdo').doc('destinatario'), crearAceptacionAcuerdo(crossSol as any, 'DESTINATARIO', `${cross.prefix}-b`, `${cross.prefix}-uid-b`, '2026-01-01T00:00:00Z'));
       await batch.commit();
       const across = await aprobarCambioTransaccional(db, cross.solId, actor);
       assert.deepEqual(new Set(across.cuadrantesAfectados), new Set([first.id, second.id]));

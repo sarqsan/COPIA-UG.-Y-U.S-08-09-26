@@ -383,3 +383,17 @@ ausencias. Incluye casos antes, después y simultáneos frente a la aprobación 
 el emulador alternativo local; queda pendiente el CI con emulador oficial y,
 sobre todo, integrar y verificar todos los escritores reales, U.G. y U.S.,
 incluidos los privilegiados. La aprobación sigue pausada.
+
+CI `47504466609` (commit `cf6be86`): el emulador oficial pasó los casos del
+prototipo U.S. antes, después y en paralelo con la aprobación, además de las
+reglas y transiciones; el E2E existente también pasó. El job principal sigue
+fallando por `npm test`. Esto verifica el prototipo, no los escritores reales;
+no justifica habilitarlo ni levantar la pausa de aprobación.
+
+### Reconfirmación de acuerdos y límite de cobertura
+
+Se añadió en la rama un recorrido de consulta y confirmación explícita autenticada de los términos actuales, con autorización por cuenta/persona, huella canónica y constancias de servidor en una transacción. Los cambios en los términos invalidan la constancia para esa versión; los reintentos son idempotentes y las constancias antiguas se conservan en un historial separado. Los sellos HMAC dependen de `CSV_HMAC_SECRET`: su rotación invalida las constancias existentes y requeriría volver a confirmar. No se considera probado el consentimiento histórico a partir de las antiguas firmas textuales, ni se han consultado datos reales. La reconfirmación no equivale a una firma electrónica cualificada ni aprueba la solicitud. Las solicitudes caducadas o sin plazo verificable no pueden reconfirmarse en este flujo.
+
+Se añadieron ensayos sintéticos de identidad, falta de confirmaciones, modificación de términos, conservación del historial, rollback, rutas de aceptación y denegación de acceso directo a subcolecciones por reglas. Pasaron las pruebas unitarias, lint, build, verificación estática de reglas y la prueba de transacción con Hidane (no implementa reglas oficiales). La ejecución del nuevo E2E y de reglas contra el emulador oficial depende de CI: no se ha acreditado aquí su resultado.
+
+La aprobación administrativa **sigue bloqueada**. El prototipo de registro de ausencia U.S. continúa sin conexión a los escritores reales ni validaciones completas; la gestión de cobertura U.G. y todos los escritores concurrentes aún deben integrarse. No hay garantía de aviso ni gestión de cobertura real para una ausencia sobrevenida. Hasta probar esos flujos y todas sus carreras no se puede habilitar la aprobación ni anunciar que está terminada. No se han desplegado reglas ni datos ni se ha fusionado esta rama.

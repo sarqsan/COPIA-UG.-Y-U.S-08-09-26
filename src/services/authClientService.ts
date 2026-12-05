@@ -2397,3 +2397,38 @@ export async function reactivarAccesoCuentaAdmin(params: {
     return { success: false, error: 'Error de conexión al reactivar el acceso.' };
   }
 }
+
+export interface AcuerdoCambioParaConfirmar {
+  terminos: Record<string, string | number | null>;
+  huellaAcuerdo: string;
+  parte: 'SOLICITANTE' | 'DESTINATARIO';
+  confirmado: boolean;
+}
+
+/** Carga desde el servidor la versión exacta que se va a mostrar al usuario. */
+export async function consultarAcuerdoCambioViaServer(id: string): Promise<AcuerdoCambioParaConfirmar> {
+  if (!getAuthSessionToken()) throw new Error('Debes volver a iniciar sesión.');
+  const res = await fetch(`/api/cambios/${encodeURIComponent(id)}/acuerdo`, { headers: buildAuthenticatedHeaders(), cache: 'no-store' });
+  const data = await res.json();
+  if (!res.ok || !data?.success || !data.terminos || typeof data.terminos !== 'object' ||
+      data.terminos.solicitudId !== id || !/^[a-f0-9]{64}$/.test(data.huellaAcuerdo) ||
+      !['SOLICITANTE', 'DESTINATARIO'].includes(data.parte) || typeof data.confirmado !== 'boolean') {
+    throw new Error(data?.error || 'No se han podido consultar los términos.');
+  }
+  return data;
+}
+
+export async function confirmarAcuerdoCambioViaServer(id: string, huellaMostrada: string): Promise<void> {
+  if (!getAuthSessionToken()) throw new Error('Debes volver a iniciar sesión.');
+  try {
+    const res = await fetch(`/api/cambios/${encodeURIComponent(id)}/acuerdo/confirmar`, {
+      method: 'POST', headers: buildAuthenticatedHeaders(), body: JSON.stringify({ huellaMostrada, confirmacionExplicita: true }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data?.success || data.huellaAcuerdo !== huellaMostrada) {
+      throw new Error(data?.error || 'No se pudo confirmar el acuerdo.');
+    }
+  } catch (error: any) {
+    throw new Error(`${error?.message || 'No se pudo confirmar el acuerdo.'} Comprueba su estado antes de reintentar.`);
+  }
+}

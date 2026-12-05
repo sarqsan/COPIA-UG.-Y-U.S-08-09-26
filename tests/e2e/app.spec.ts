@@ -278,6 +278,56 @@ test.describe('E2E sintético (emulador) — incidencia acceso U.G./U.S.', () =>
     }
   });
 
+  test('reconfirmación de términos históricos por ambas personas, sin autorizar el cambio', async ({ page, request }) => {
+    await withSyntheticChangeSchedule('GUARDIA', async db => {
+      const id = 'e2e-historico-confirmacion';
+      const ref = db.collection('solicitudes_cambio').doc(id);
+      const fecha = new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10);
+      await ref.set({ id, estado: 'PENDIENTE_ADMIN', tipoServicio: 'GUARDIA', modalidad: 'CAMBIO_INDIVIDUAL',
+        cuadranteId: 'e2e-change-guardia', servicioId: 'e2e-change-own', fechaServicio: fecha,
+        puesto: 'ROL 1', slotTipo: 'rol1_1', tipoCambio: 'SERVICIO',
+        solicitantePersonaId: 'e2e-p-gu1', destinatarioPersonaId: 'e2e-p-gu2',
+        solicitanteNombre: 'ZZ E2E Uno', destinatarioNombre: 'ZZ E2E Dos', solicitanteGrupo: 'U.G.', destinatarioGrupo: 'U.G.',
+        fechaSolicitud: new Date().toISOString(), fechaExpiracion: new Date(Date.now() + 48 * 3600000).toISOString(),
+        firmaSolicitante: 'firma-antigua-a', firmaDestinatario: 'firma-antigua-b' });
+      try {
+        const url = `/api/cambios/${id}/acuerdo`;
+        const headers = (name: string) => ({ Authorization: `Bearer ${TOKENS[name].idToken}` });
+        expect((await request.get(url, { headers: headers('e2euspe1') })).status()).not.toBe(200);
+        const one = await request.get(url, { headers: headers('e2euguno') });
+        expect(one.status()).toBe(200);
+        expect((await one.json()).confirmado).toBe(false);
+        await login(page, 'e2euguno', TOKENS.e2euguno.password);
+        await page.getByRole('button', { name: /^Permutas/ }).click();
+        const review = page.getByRole('button', { name: 'Revisar y confirmar términos' });
+        await expect(review).toBeVisible({ timeout: 30000 });
+        await review.click();
+        const dialog = page.getByRole('dialog', { name: 'Revisar y confirmar los términos' });
+        await expect(dialog.getByText(id, { exact: true })).toBeVisible();
+        await expect(dialog.getByRole('button', { name: 'Confirmar estos términos' })).toBeDisabled();
+        await dialog.getByRole('checkbox').check();
+        await dialog.getByRole('button', { name: 'Confirmar estos términos' }).click();
+        await expect(dialog.getByText(/Tu confirmación para estos términos está registrada/)).toBeVisible();
+        const two = await request.get(url, { headers: headers('e2eugdos') });
+        expect(two.status()).toBe(200);
+        const other = await two.json();
+        const confirm = await request.post(`${url}/confirmar`, { headers: headers('e2eugdos'), data: { confirmacionExplicita: true, huellaMostrada: other.huellaAcuerdo } });
+        expect(confirm.status()).toBe(200);
+        expect((await ref.collection('aceptaciones_acuerdo').get()).size).toBe(2);
+        expect((await ref.collection('historial_aceptaciones_acuerdo').get()).size).toBe(2);
+        expect((await ref.get()).data()?.estado).toBe('PENDIENTE_ADMIN');
+        const approval = await request.post(`/api/admin/cambios/${id}/aprobar`, { headers: headers('e2eadmin'), data: {} });
+        expect(approval.status()).toBe(503);
+      } finally {
+        for (const col of ['aceptaciones_acuerdo', 'historial_aceptaciones_acuerdo']) {
+          const docs = await ref.collection(col).get();
+          await Promise.all(docs.docs.map(d => d.ref.delete()));
+        }
+        await ref.delete();
+      }
+    });
+  });
+
   for (const [unit, loginName, masked, candidateId] of [
     ['GUARDIA', 'e2euguno', 'Far*****', 'e2e-change-candidate-guardia'],
     ['US', 'e2euspe1', 'Lin*****', 'e2e-change-candidate-us'],

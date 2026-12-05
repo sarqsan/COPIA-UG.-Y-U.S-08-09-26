@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { aprobarCambioTransaccional } from '../server/aprobacionCambioTransaccional';
 import { verifyCambioDocumentIntegrity } from '../server/securityConfig';
+import { crearAceptacionAcuerdo } from '../server/aceptacionAcuerdoCambio';
 
 type Data = Record<string, any>;
 class Ref {
@@ -76,7 +77,13 @@ function fixture(unit: 'GUARDIA' | 'US', sameDay = false) {
     servicioDevolucionFecha: sameDay ? '2099-01-10' : '2099-01-14', servicioDevolucionId: sameDay ? 's10' : 's14',
     servicioDevolucionSlot: sameDay ? 'nocturno_1' : unit === 'US' ? 'diurno_1' : 'rol1_1', servicioDevolucionTipo: 'SERVICIO' };
   db.docs.set('solicitudes_cambio/sol', sol);
+  firmarFixture(db, 'sol');
   return db;
+}
+function firmarFixture(db: MockDb, id: string) {
+  const sol = db.docs.get(`solicitudes_cambio/${id}`)! as any;
+  db.docs.set(`solicitudes_cambio/${id}/aceptaciones_acuerdo/solicitante`, crearAceptacionAcuerdo(sol, 'SOLICITANTE', sol.solicitantePersonaId, `uid-${sol.solicitantePersonaId}`, '2026-01-01T00:00:00Z'));
+  db.docs.set(`solicitudes_cambio/${id}/aceptaciones_acuerdo/destinatario`, crearAceptacionAcuerdo(sol, 'DESTINATARIO', sol.destinatarioPersonaId, `uid-${sol.destinatarioPersonaId}`, '2026-01-01T00:00:00Z'));
 }
 const run = (db: MockDb, id = 'sol') => aprobarCambioTransaccional(db as any, id, actor);
 async function main() {
@@ -117,12 +124,14 @@ async function main() {
     delete individualSol.servicioDevolucionFecha; delete individualSol.servicioDevolucionId;
     delete individualSol.servicioDevolucionSlot; delete individualSol.servicioDevolucionTipo;
     // El destinatario no tiene un servicio adyacente ni el día principal.
+    firmarFixture(individual, 'sol');
     await run(individual);
     assert.equal(individual.docs.get('solicitudes_cambio/sol')?.estado, 'APROBADA_ADMIN');
     const conflict = fixture(unit);
     const original = conflict.docs.get('solicitudes_cambio/sol')!;
     conflict.docs.set('solicitudes_cambio/sol-2', { ...structuredClone(original), id: 'sol-2', destinatarioPersonaId: 'c', modalidad: 'CAMBIO_INDIVIDUAL',
       servicioDevolucionFecha: undefined, servicioDevolucionId: undefined, servicioDevolucionSlot: undefined, servicioDevolucionTipo: undefined });
+    firmarFixture(conflict, 'sol-2');
     const decisions = await Promise.allSettled([run(conflict), run(conflict, 'sol-2')]);
     assert.equal(decisions.filter(x => x.status === 'fulfilled').length, 1, 'Dos solicitudes no pueden ocupar el mismo puesto.');
     const noSign = fixture(unit); delete noSign.docs.get('solicitudes_cambio/sol')!.firmaDestinatario;
@@ -131,6 +140,7 @@ async function main() {
     for (const [field, value] of [['modalidad', 'OTRA'], ['tipoCambio', 'INVALIDO'], ['servicioDevolucionTipo', 'INVALIDO']] as const) {
       const invalid = fixture(unit);
       invalid.docs.get('solicitudes_cambio/sol')![field] = value;
+      firmarFixture(invalid, 'sol');
       const invalidBefore = structuredClone(invalid.docs);
       await assert.rejects(run(invalid), /no (es válida|es válido)/i);
       assert.deepEqual(invalid.docs, invalidBefore);
@@ -146,9 +156,23 @@ async function main() {
     const incomplete = fixture(unit);
     incomplete.docs.get('solicitudes_cambio/sol')!.modalidad = 'CAMBIO_INDIVIDUAL';
     delete incomplete.docs.get('solicitudes_cambio/sol')!.servicioDevolucionFecha;
+    firmarFixture(incomplete, 'sol');
     const incompleteBefore = structuredClone(incomplete.docs);
     await assert.rejects(run(incomplete), /devolución está incompleta/i);
     assert.deepEqual(incomplete.docs, incompleteBefore);
+    const historical = fixture(unit);
+    historical.docs.delete('solicitudes_cambio/sol/aceptaciones_acuerdo/solicitante');
+    historical.docs.delete('solicitudes_cambio/sol/aceptaciones_acuerdo/destinatario');
+    const historicalBefore = structuredClone(historical.docs);
+    await assert.rejects(run(historical), /nueva confirmación/i); assert.deepEqual(historical.docs, historicalBefore);
+    const changedTerms = fixture(unit);
+    changedTerms.docs.get('solicitudes_cambio/sol')!.motivo = 'términos alterados';
+    const changedBefore = structuredClone(changedTerms.docs);
+    await assert.rejects(run(changedTerms), /nueva confirmación/i); assert.deepEqual(changedTerms.docs, changedBefore);
+    const forged = fixture(unit);
+    forged.docs.get('solicitudes_cambio/sol/aceptaciones_acuerdo/destinatario')!.sello = '0'.repeat(64);
+    const forgedBefore = structuredClone(forged.docs);
+    await assert.rejects(run(forged), /nueva confirmación/i); assert.deepEqual(forged.docs, forgedBefore);
     const absence = fixture(unit);
     absence.docs.set(unit === 'US' ? 'ausencias_us/aus' : 'incidencias_ausencia/aus', unit === 'US'
       ? { personaId: 'b', estado: 'APROBADA', fechaInicio: '2099-01-10', fechaFin: '2099-01-10' }
@@ -166,6 +190,7 @@ async function main() {
       cross.docs.set(`cuadrantes/cuad2/servicios/s${n}`, { ...service, cuadranteId: 'cuad2' });
     }
     cross.docs.get('solicitudes_cambio/sol')!.servicioDevolucionCuadranteId = 'cuad2';
+    firmarFixture(cross, 'sol');
     const result = await run(cross);
     assert.deepEqual(new Set(result.cuadrantesAfectados), new Set(['cuad', 'cuad2']));
     assert.equal((unit === 'US' ? cross.docs.get('cuadrantes/cuad2/servicios/s14')!.diurno.titulares[0] : cross.docs.get('cuadrantes/cuad2/servicios/s14')!.titulares.rol1[0]).personaIdReal, 'a');
