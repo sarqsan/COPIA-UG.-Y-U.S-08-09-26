@@ -54,6 +54,11 @@ import {
 } from '../src/services/cuadranteService';
 
 import { Persona, SolicitudCambio, CuadranteMaestro, ServicioDia } from '../src/types';
+import { MockDb } from './helpers/mockAprobacionDb';
+import { aprobarCambioTransaccional } from '../server/aprobacionCambioTransaccional';
+import { crearAceptacionAcuerdo } from '../server/aceptacionAcuerdoCambio';
+import { getOffsetDate } from '../src/utils/viabilidadCambio';
+import { verifyCambioDocumentIntegrity } from '../server/securityConfig';
 
 let totalTests = 0;
 let passedTests = 0;
@@ -125,6 +130,34 @@ const adminInfoPrueba = {
   nombre: 'Administrador Principal',
   rol: 'ADMIN',
 };
+
+// Ejercita la función real de servidor y su planificador sobre un almacén
+// transaccional sintético; la persistencia Firestore real se prueba en el emulador.
+async function aprobarCasoSintetico(cuadrante: CuadranteMaestro, solicitud: SolicitudCambio, servicio: any) {
+  const db = new MockDb();
+  const antes = getOffsetDate(solicitud.fechaServicio, -1);
+  const despues = getOffsetDate(solicitud.fechaServicio, 1);
+  db.docs.set('cuentas/admin-001', { uid: 'admin-001', rol: 'ADMIN', activo: true });
+  personasPrueba.forEach(p => db.docs.set(`personas/${p.id}`, p));
+  db.docs.set(`cuadrantes/${cuadrante.id}`, { ...cuadrante, fechaInicio: antes, fechaFin: despues });
+  for (const fecha of [antes, solicitud.fechaServicio, despues]) {
+    const vacio = cuadrante.tipoServicio === 'US'
+      ? { diurno: { titulares: [] }, nocturno: { titulares: [] } }
+      : { titulares: { rol1: [], rol2: [] }, imaginarias: {} };
+    const srv = fecha === solicitud.fechaServicio ? servicio : { id: `vacio-${fecha}`, cuadranteId: cuadrante.id, fecha, ...vacio };
+    db.docs.set(`cuadrantes/${cuadrante.id}/servicios/${srv.id}`, structuredClone(srv));
+  }
+  const actual = { ...solicitud, firmaSolicitante: 'firma-a', firmaDestinatario: 'firma-b',
+    fechaFirmaSolicitante: '2026-01-01T00:00:00Z', fechaFirmaDestinatario: '2026-01-01T00:00:00Z',
+    fechaExpiracion: '2099-01-01T00:00:00Z' };
+  db.docs.set(`solicitudes_cambio/${actual.id}`, actual);
+  for (const [rol, pid] of [['SOLICITANTE', actual.solicitantePersonaId], ['DESTINATARIO', actual.destinatarioPersonaId]] as const) {
+    db.docs.set(`solicitudes_cambio/${actual.id}/aceptaciones_acuerdo/${rol.toLowerCase()}`,
+      crearAceptacionAcuerdo(actual, rol, pid, `uid-${pid}`, '2026-01-01T00:00:00Z'));
+  }
+  const resultado = await aprobarCambioTransaccional(db as any, actual.id, adminInfoPrueba);
+  return { db, resultado };
+}
 
 async function ejecutarPruebas() {
   console.log('======================================================================');
@@ -461,7 +494,7 @@ async function ejecutarPruebas() {
       {
         id: 'srv-us-dia-10',
         cuadranteId: 'cuadrante-us-test',
-        fecha: '2026-11-10',
+        fecha: '2099-11-10',
         diurno: {
           titulares: [
             { personaIdOriginal: 'persona-us-1', personaIdReal: 'persona-us-1', tipoOrigen: 'ASIGNADO_AUTOMATICO' },
@@ -491,7 +524,7 @@ async function ejecutarPruebas() {
       cuadranteId: 'cuadrante-us-test',
       tipoServicio: 'US',
       servicioId: 'srv-us-dia-10',
-      fechaServicio: '2026-11-10',
+      fechaServicio: '2099-11-10',
       puesto: 'ROL 2',
       slotTipo: 'diurno_1',
       tipoCambio: 'SERVICIO',
@@ -510,33 +543,17 @@ async function ejecutarPruebas() {
       esValido: true,
     };
 
-    setMemorySolicitudesTest([solUSAprobar]);
-
-    const resAprobacion = await aprobarSolicitudAdmin({
-      solicitud: solUSAprobar,
-      adminInfo: adminInfoPrueba,
-      cuadranteId: 'cuadrante-us-test',
-      personas: personasPrueba,
-      servicios: serviciosUS,
-    });
-
-    assert(resAprobacion.success === true, `Aprobación completada con éxito: ${resAprobacion.message}`);
-    assert(Boolean(resAprobacion.documentoId), `Generado documento firmado: ${resAprobacion.documentoId}`);
-
-    const solActualizada = await getSolicitudCambioById('cambio-us-aprobar-1');
-    assert(solActualizada?.estado === 'APROBADA_ADMIN', 'La solicitud pasó a APROBADA_ADMIN');
-    assert(solActualizada?.adminResolucionNombre === 'Administrador Principal', 'Registrado nombre del administrador firmante');
-
-    // Comprobar que en el cuadrante U.S. se aplicó el cambio: personaIdReal de diurno[0] pasa a persona-us-2
-    const srvMod = serviciosUS[0];
-    assert(
-      srvMod.diurno.titulares[0].personaIdReal === 'persona-us-2',
-      `El cuadrante U.S. refleja al nuevo titular (${srvMod.diurno.titulares[0].personaIdReal}) en turno Diurno`
-    );
-    assert(
-      srvMod.diurno.titulares[0].personaIdOriginal === 'persona-us-1',
-      'El titular original se preserva intacto para trazabilidad'
-    );
+    const { db, resultado } = await aprobarCasoSintetico(cuadranteUS, solUSAprobar, serviciosUS[0]);
+    assert(resultado.solicitud.estado === 'APROBADA_ADMIN', 'Aprobación U.S. confirmada en la transacción sintética');
+    assert(Boolean(resultado.documentoId), `Generado documento firmado: ${resultado.documentoId}`);
+    const documento = db.docs.get(`documentos_cambios_firmados/${resultado.documentoId}`)!;
+    assert(verifyCambioDocumentIntegrity(documento).valido, 'Documento firmado con integridad verificable');
+    const solActualizada = db.docs.get(`solicitudes_cambio/${solUSAprobar.id}`)!;
+    assert(solActualizada.estado === 'APROBADA_ADMIN', 'La solicitud pasó a APROBADA_ADMIN');
+    assert(solActualizada.adminResolucionNombre === 'Administrador Principal', 'Registrado nombre del administrador firmante');
+    const srvMod = db.docs.get(`cuadrantes/${cuadranteUS.id}/servicios/${serviciosUS[0].id}`)!;
+    assert(srvMod.diurno.titulares[0].personaIdReal === 'persona-us-2', 'El cuadrante U.S. refleja al nuevo titular');
+    assert(srvMod.diurno.titulares[0].personaIdOriginal === 'persona-us-1', 'El titular original se preserva intacto');
   }
 
   // -------------------------------------------------------------------------
@@ -575,6 +592,10 @@ async function ejecutarPruebas() {
       adminInfo: adminInfoPrueba,
       motivoRechazo: 'Denegado por necesidades del servicio en control de accesos',
       personas: personasPrueba,
+    }, async (_id, planificar) => {
+      // Motor sintético: esta prueba no valida persistencia Firestore.
+      const plan = planificar(structuredClone(solUSRechazar));
+      return { solicitud: { ...solUSRechazar, ...plan.cambios }, message: plan.message };
     });
 
     assert(resRechazo.success === true, `Rechazo procesado con éxito: ${resRechazo.message}`);
@@ -650,7 +671,7 @@ async function ejecutarPruebas() {
       {
         id: 'srv-ug-dia-20',
         cuadranteId: 'cuadrante-ug-test',
-        fecha: '2026-11-20',
+        fecha: '2099-11-20',
         titulares: {
           rol1: [
             { personaIdOriginal: 'persona-ug-1', personaIdReal: 'persona-ug-1', tipoOrigen: 'ASIGNADO_AUTOMATICO' },
@@ -676,7 +697,7 @@ async function ejecutarPruebas() {
       cuadranteId: 'cuadrante-ug-test',
       tipoServicio: 'GUARDIA',
       servicioId: 'srv-ug-dia-20',
-      fechaServicio: '2026-11-20',
+      fechaServicio: '2099-11-20',
       puesto: 'ROL 1',
       slotTipo: 'rol1_1',
       tipoCambio: 'SERVICIO',
@@ -695,21 +716,11 @@ async function ejecutarPruebas() {
       esValido: true,
     };
 
-    setMemorySolicitudesTest([solUGRegresion]);
-
-    const resAprobUG = await aprobarSolicitudAdmin({
-      solicitud: solUGRegresion,
-      adminInfo: adminInfoPrueba,
-      cuadranteId: 'cuadrante-ug-test',
-      personas: personasPrueba,
-      servicios: serviciosUG,
-    });
-
-    assert(resAprobUG.success === true, `Aprobación de guardia 24h U.G. sigue funcionando con éxito`);
-    assert(
-      serviciosUG[0].titulares.rol1[0].personaIdReal === 'persona-ug-2',
-      'El cuadrante U.G. de 24 horas se actualiza correctamente con el titular real sustituto'
-    );
+    const { db, resultado } = await aprobarCasoSintetico(cuadranteUG, solUGRegresion, serviciosUG[0]);
+    const actualizado = db.docs.get(`cuadrantes/${cuadranteUG.id}/servicios/${serviciosUG[0].id}`)!;
+    assert(resultado.solicitud.estado === 'APROBADA_ADMIN', 'Aprobación transaccional de guardia 24h U.G.');
+    assert(actualizado.titulares.rol1[0].personaIdReal === 'persona-ug-2', 'El cuadrante U.G. refleja el titular sustituto');
+    assert(actualizado.titulares.rol1[0].personaIdOriginal === 'persona-ug-1', 'El cuadrante U.G. conserva el titular original');
     assert(
       getDescripcionTurnoSolicitud(solUGRegresion, false).includes('Guardia Ordinaria U.G. (24h)'),
       'La descripción de turno de la U.G. preserva su nomenclatura reglamentaria'

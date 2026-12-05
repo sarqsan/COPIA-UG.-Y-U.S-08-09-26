@@ -1,3 +1,4 @@
+import { personalLabelOnScreen, resolveReplacementName } from '../../utils/personalDisplayPrivacy';
 import React, { useState, useEffect } from 'react';
 import { Modal } from '../common/Modal';
 import { Empleo, Persona, Grupo, GRUPOS_VALIDOS } from '../../types';
@@ -28,6 +29,7 @@ export const PersonaFormModal: React.FC<PersonaFormModalProps> = ({
   defaultTipoServicio = 'GUARDIA',
 }) => {
   const [nombre, setNombre] = useState('');
+  const [reemplazarNombre, setReemplazarNombre] = useState(false);
   const [empleo, setEmpleo] = useState<Empleo>('ROL 2');
   const [grupo, setGrupo] = useState<Grupo>(defaultTipoServicio === 'US' ? 'US_SEGURIDAD' : 'U.G.');
   const [activo, setActivo] = useState(true);
@@ -40,7 +42,8 @@ export const PersonaFormModal: React.FC<PersonaFormModalProps> = ({
 
   useEffect(() => {
     if (personaEditar) {
-      setNombre(personaEditar.nombre || '');
+      // Nunca colocar el nombre guardado en el campo visible ni reenviar una máscara.
+      setNombre('');
       setEmpleo(personaEditar.empleo || 'ROL 2');
       setGrupo(personaEditar.grupo || (personaEditar.tipoServicio === 'US' ? 'US_SEGURIDAD' : 'U.G.'));
       setActivo(personaEditar.activo !== undefined ? personaEditar.activo : true);
@@ -58,12 +61,18 @@ export const PersonaFormModal: React.FC<PersonaFormModalProps> = ({
       setDiasAP(6);
       setDiasPermiso(0);
     }
+    setReemplazarNombre(false);
     setErrors([]);
   }, [personaEditar, isOpen, defaultTipoServicio]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!nombre.trim()) {
+    const nombreFinal = resolveReplacementName(personaEditar?.nombre, personaEditar && !reemplazarNombre ? '' : nombre);
+    if (personaEditar && reemplazarNombre && !nombre.trim()) {
+      setErrors(['Introduce el nuevo nombre o desactiva su reemplazo.']);
+      return;
+    }
+    if (!nombreFinal.trim()) {
       setErrors(['El apellido del usuario es obligatorio']);
       return;
     }
@@ -71,10 +80,10 @@ export const PersonaFormModal: React.FC<PersonaFormModalProps> = ({
     setSaving(true);
     try {
       await onSave({
-        nombre: nombre.trim().toUpperCase(),
+        nombre: (!personaEditar || reemplazarNombre) && nombre.trim() ? nombre.trim().toUpperCase() : nombreFinal,
         empleo,
         grupo,
-        telefono: '',
+        telefono: personaEditar?.telefono ?? '',
         activo,
         notas: notas.trim(),
         diasVacacionesAsignados: Number(diasVacaciones) || 0,
@@ -94,7 +103,7 @@ export const PersonaFormModal: React.FC<PersonaFormModalProps> = ({
       id="modal-persona-form"
       isOpen={isOpen}
       onClose={onClose}
-      title={personaEditar ? `Editar Persona: ${personaEditar.nombre}` : 'Nueva Persona en el Grupo'}
+      title={personaEditar ? `Editar Persona: ${personalLabelOnScreen(personaEditar)}` : 'Nueva Persona en el Grupo'}
       subtitle="El ID interno del sistema es único y permanente."
     >
       <form onSubmit={handleSubmit} className="space-y-4">
@@ -114,15 +123,24 @@ export const PersonaFormModal: React.FC<PersonaFormModalProps> = ({
           <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
             Apellido <span className="text-rose-500">*</span>
           </label>
+          {personaEditar && (
+            <label className="mb-2 flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+              <input type="checkbox" checked={reemplazarNombre} onChange={(e) => { setReemplazarNombre(e.target.checked); setNombre(''); }} />
+              Reemplazar el nombre guardado
+            </label>
+          )}
+          {(!personaEditar || reemplazarNombre) && (
           <input
             id="input-persona-nombre"
-            type="text"
+            type="password"
+            autoComplete="off"
             required
-            placeholder="Ej: GARCÍA o LÓPEZ"
+            placeholder="Introduce el apellido"
             value={nombre}
             onChange={(e) => setNombre(e.target.value)}
             className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-xs font-bold uppercase text-slate-900 focus:border-slate-400 focus:bg-white focus:outline-none dark:border-slate-800 dark:bg-slate-800 dark:text-white"
           />
+          )}
         </div>
 
         {/* Empleo */}

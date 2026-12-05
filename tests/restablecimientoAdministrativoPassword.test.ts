@@ -1480,6 +1480,42 @@ async function run() {
       assert.equal(after.requiereCambioCredenciales, true, 'debe quedar obligado a cambio');
     });
 
+    await test('Perfil: contraseña manual permanente conserva la identidad y no exige cambio', async () => {
+      const password = 'Perfil#Segura2026!';
+      const linkBefore = JSON.stringify(mockFs.docs.get(`auth_links/${garciaFbUid}`));
+      const result = await postJson(apiBase, '/api/admin/cuentas/restablecer-password', adminDirectToken, {
+        cuentaUid: 'user-pers-garcia-1', mode: 'MANUAL', temporaryPassword: password,
+        passwordPermanente: true, confirm: true,
+      });
+      assert.equal(result.status, 200, JSON.stringify(result.json));
+      assert.equal(result.json.authUid, garciaFbUid);
+      assert.equal(result.json.requiereCambioCredenciales, false);
+      assert.equal(mockFs.docs.get('cuentas/user-pers-garcia-1')!.requiereCambioCredenciales, false);
+      assert.equal(JSON.stringify(mockFs.docs.get(`auth_links/${garciaFbUid}`)), linkBefore);
+      assert.equal(mockAuth.usersByEmail.get(result.json.identityEmail)!.password, password);
+      const login = await loginViaServer({
+        identifier: 'GarcíaRol1', password, enableLegacyDomainFallback: true,
+        clientAuthAdapter: {
+          signInWithEmailAndPassword: async (technicalId, pwd) => {
+            const found = mockAuth.usersByEmail.get(technicalId);
+            if (!found || found.password !== pwd) { const err: any = new Error('auth/invalid-credential'); err.code = 'auth/invalid-credential'; throw err; }
+            return { getIdToken: async () => signTestFirebaseIdToken({ uid: found.localId, email: found.email }) };
+          },
+          signOut: async () => {},
+          fetchImpl: ((url: any, init?: any) => fetch(`${apiBase}${url}`, init)) as typeof fetch,
+        },
+      });
+      assert.equal(login.success, true, login.error);
+      assert.equal(login.cuenta?.uid, 'user-pers-garcia-1');
+      assert.equal(login.cuenta?.requiereCambioCredenciales, false);
+      const noAdmin = await postJson(apiBase, '/api/admin/cuentas/restablecer-password', usuarioToken, {
+        cuentaUid: 'user-pers-garcia-1', mode: 'MANUAL', temporaryPassword: 'NoAdmin#Clave2026!',
+        passwordPermanente: true, confirm: true,
+      });
+      assert.ok([401, 403].includes(noAdmin.status));
+      assert.equal(mockAuth.usersByEmail.get(result.json.identityEmail)!.password, password);
+    });
+
     // T-06 — El temporal permite login
     await test('T-06: la contraseña temporal restablecida permite iniciar sesión (fallback legado incluido)', async () => {
       const manual = 'Temporal#Unitaria2026!';
@@ -2176,13 +2212,15 @@ async function run() {
         cuentaUid: 'user-pers-manual-12',
         mode: 'MANUAL',
         temporaryPassword: manualPassword,
+        passwordPermanente: true,
         confirm: true,
       });
       assert.equal(manual.status, 200, JSON.stringify(manual.json));
       assert.equal(manual.json.initialCredentials?.username, 'manualrol1');
       assert.equal(manual.json.initialCredentials?.password, manualPassword);
       assert.equal(manual.json.accountState?.passwordAuthStatus, 'ACTIVE');
-      assert.equal(manual.json.cuenta?.requiereCambioCredenciales, true);
+      assert.equal(manual.json.cuenta?.requiereCambioCredenciales, false);
+      assert.equal(manual.json.requiereCambioCredenciales, false);
       assert.deepEqual(mockFs.fullCollectionReads(), []);
       assert.equal(
         mockFs.docs.get('cuentas/user-pers-manual-12')!.email,
@@ -2392,7 +2430,9 @@ async function run() {
 
     await test('T-26: mantenimiento permite reset ADMIN y falla cerrado sin privilegios ni credenciales', async () => {
       const previous = process.env.MAINTENANCE_MODE;
+      const previousOwner = process.env.MAINTENANCE_OWNER_FIREBASE_UID;
       process.env.MAINTENANCE_MODE = 'true';
+      process.env.MAINTENANCE_OWNER_FIREBASE_UID = 'admin-1-uid';
       const uid = 'user-maint-reset-29';
       const email = 'mantenimientoreset@grupo.local';
       const initial = 'Inicial#Mantenimiento29!';
@@ -2422,6 +2462,8 @@ async function run() {
       } finally {
         if (previous === undefined) delete process.env.MAINTENANCE_MODE;
         else process.env.MAINTENANCE_MODE = previous;
+        if (previousOwner === undefined) delete process.env.MAINTENANCE_OWNER_FIREBASE_UID;
+        else process.env.MAINTENANCE_OWNER_FIREBASE_UID = previousOwner;
       }
     });
 

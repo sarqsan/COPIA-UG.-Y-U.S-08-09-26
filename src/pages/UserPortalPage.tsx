@@ -1,5 +1,7 @@
+import { SerializadorPorClave } from '../utils/serializadorPorClave';
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../firebase/context';
+import { useActualizacionAprobaciones } from '../hooks/useActualizacionAprobaciones';
 import {
   CuadranteMaestro,
   ServicioDia,
@@ -14,6 +16,7 @@ import {
   getCuadrantesLoadState,
   getServiciosByCuadranteId,
   getServiciosLoadState,
+  invalidarCuadrantesTrasCambio,
 } from '../services/cuadranteService';
 import {
   getSolicitudesCambio,
@@ -29,11 +32,11 @@ import {
 import { registrarAccionAudit } from '../services/auditService';
 import { SolicitarCambioModal } from '../components/cambios/SolicitarCambioModal';
 import { ResponderContraofertaModal } from '../components/cambios/ResponderContraofertaModal';
+import { ConfirmarAcuerdoModal } from '../components/cambios/ConfirmarAcuerdoModal';
 import { VerDocumentoCambioModal } from '../components/cambios/VerDocumentoCambioModal';
 import { DocumentosCambioSection } from '../components/cambios/DocumentosCambioSection';
 import { ComunicarAusenciaModal } from '../components/ausencias/ComunicarAusenciaModal';
 import { NotificacionesModal } from '../components/notificaciones/NotificacionesModal';
-import { PushNotificationPrompt } from '../components/notificaciones/PushNotificationPrompt';
 import { DataAccessIssueBanner } from '../components/layout/DataAccessIssueBanner';
 import { CambiarPasswordModal } from '../components/auth/CambiarPasswordModal';
 import { MiPerfilAliasModal } from '../components/auth/MiPerfilAliasModal';
@@ -155,6 +158,7 @@ export const UserPortalPage: React.FC = () => {
   const [preselectedServicioId, setPreselectedServicioId] = useState<string | undefined>(undefined);
   const [preselectedSlotTipo, setPreselectedSlotTipo] = useState<SlotServicioTipo | undefined>(undefined);
   const [selectedSolContraoferta, setSelectedSolContraoferta] = useState<SolicitudCambio | null>(null);
+  const [acuerdoAConfirmar, setAcuerdoAConfirmar] = useState<string | null>(null);
   const [selectedDocFirmadoId, setSelectedDocFirmadoId] = useState<string | null>(null);
   const [isAusenciaModalOpen, setIsAusenciaModalOpen] = useState(false);
   const [isAusenciaUSModalOpen, setIsAusenciaUSModalOpen] = useState(false);
@@ -164,7 +168,8 @@ export const UserPortalPage: React.FC = () => {
   const [retryingData, setRetryingData] = useState(false);
   const [coverageNotice, setCoverageNotice] = useState<ResultadoCoberturaCandidatos | null>(null);
   const [coverageLoading, setCoverageLoading] = useState(false);
-  const serviciosEnCargaRef = React.useRef<Set<string>>(new Set());
+  const serviciosEnCargaRef = React.useRef(new SerializadorPorClave());
+  const cargaPortalRef = React.useRef<Promise<void> | null>(null);
   const incidenciasCargadasRef = React.useRef<IncidenciaAusencia[]>([]);
   const coberturaSolicitadaRef = React.useRef<Set<string>>(new Set());
   const [isNotificacionesOpen, setIsNotificacionesOpen] = useState(false);
@@ -213,9 +218,10 @@ export const UserPortalPage: React.FC = () => {
     c: CuadranteMaestro | null,
     incidenciasCargadas: IncidenciaAusencia[]
   ) => {
-    if (!c || serviciosEnCargaRef.current.has(c.id)) return;
-    serviciosEnCargaRef.current.add(c.id);
-    try {
+    if (!c) return;
+    // Una recarga posterior no puede saltarse por una lectura antigua aún
+    // pendiente: espera su publicación y vuelve a consultar.
+    await serviciosEnCargaRef.current.ejecutar(c.id, async () => {
       const srvsRaw = await getServiciosByCuadranteId(c.id);
       const srvs = normalizarServiciosCuadrante(c, srvsRaw);
       setServiciosPorCuadrante((prev) => ({ ...prev, [c.id]: srvs }));
@@ -228,9 +234,7 @@ export const UserPortalPage: React.FC = () => {
         const incs = incidenciasCargadas.filter((i) => i.cuadranteId === c.id);
         return [...otras, ...incs];
       });
-    } finally {
-      serviciosEnCargaRef.current.delete(c.id);
-    }
+    });
   };
 
   /**
@@ -324,7 +328,7 @@ export const UserPortalPage: React.FC = () => {
   };
 
   // Cargar datos (Soporte Dual Cuadrante: En Vigor + Siguiente)
-  const cargarDatos = async () => {
+  const cargarDatosSinSerializar = async () => {
     try {
       // Invalida servicios ya cargados: una recarga tras permuta/cambio debe
       // reflejarse también en los demás cuadrantes al volver a seleccionarlos.
@@ -376,7 +380,7 @@ export const UserPortalPage: React.FC = () => {
 
       // Las incidencias se leen una sola vez y se reparten por cuadrante en memoria.
       let incidenciasCargadas: IncidenciaAusencia[] = [];
-      if (confirmados.length > 0) {
+      if (userTipoServicio !== 'US' && confirmados.length > 0) {
         try {
           incidenciasCargadas = await getIncidenciasAusencia();
         } catch (e) {
@@ -405,13 +409,15 @@ export const UserPortalPage: React.FC = () => {
 
       // Una única lectura de patrullas por carga; el filtro personal se deriva en memoria.
       let todasPats: Patrulla[] = [];
-      try {
-        todasPats = await getPatrullas();
-        if (userTipoServicio !== 'US') {
+      if (userTipoServicio !== 'US') {
+        try {
+          todasPats = await getPatrullas();
           setTodasLasPatrullas(todasPats);
+        } catch (e) {
+          console.warn('No se pudieron cargar todas las patrullas:', e);
         }
-      } catch (e) {
-        console.warn('No se pudieron cargar todas las patrullas:', e);
+      } else {
+        setTodasLasPatrullas([]);
       }
 
       if (currentPersona?.id) {
@@ -446,6 +452,16 @@ export const UserPortalPage: React.FC = () => {
       console.error('Error cargando datos de usuario:', err);
       setDataLoadNotice('No se han podido cargar los datos. Reintenta antes de continuar.');
     }
+  };
+
+  // Una recarga posterior a una aprobación espera a que termine cualquier
+  // carga anterior y después hace su propia lectura, no comparte la vieja.
+  const cargarDatos = async () => {
+    while (cargaPortalRef.current) await cargaPortalRef.current;
+    const carga = cargarDatosSinSerializar();
+    cargaPortalRef.current = carga;
+    try { await carga; }
+    finally { if (cargaPortalRef.current === carga) cargaPortalRef.current = null; }
   };
 
   // Al cambiar de cuadrante visible se cargan sus servicios si aún no están.
@@ -502,17 +518,18 @@ export const UserPortalPage: React.FC = () => {
   }, [isCambioModalOpen, cuadrantesConfirmados, serviciosPorCuadrante]);
 
 
+  useActualizacionAprobaciones({
+    identidad: JSON.stringify([currentPersona?.id, currentCuenta?.uid, userTipoServicio]),
+    suscribir: callback => subscribeSolicitudesCambio(callback, undefined, userTipoServicio, currentPersona?.id),
+    publicarSolicitudes: setSolicitudes,
+    invalidar: invalidarCuadrantesTrasCambio,
+    recargar: cargarDatos,
+    informarError: () => setDataLoadNotice('No se pudo actualizar el cuadrante. Reintenta la carga.'),
+  });
+
   useEffect(() => {
     cargarDatos();
 
-    const unsubscribeSolicitudes = subscribeSolicitudesCambio(
-      (sols) => {
-        setSolicitudes(sols);
-      },
-      undefined,
-      userTipoServicio,
-      currentPersona?.id
-    );
     const unsubscribeAusenciasUS =
       userTipoServicio === 'US'
         ? subscribeAusenciasUS(
@@ -524,28 +541,12 @@ export const UserPortalPage: React.FC = () => {
         : () => {};
 
     const handlePatrullasUpdate = () => {
-      if (currentPersona?.id) {
+      if (userTipoServicio !== 'US' && currentPersona?.id) {
         // Los escritores ya actualizaron memoria/localStorage antes de emitir el
         // evento; no se repite la lectura completa de la colección.
         setMisPatrullas(getPatrullasDesdeCacheLocal({ personaId: currentPersona.id }));
       }
     };
-
-    // Navegación automática al pulsar notificación push (segundo plano o ventana abierta)
-    const handleFcmMessage = (event: MessageEvent) => {
-      if (event.data && event.data.type === 'FCM_NAVIGATE') {
-        const targetTab = event.data.linkTab;
-        if (targetTab && ['proximos', 'imaginarias', 'solicitudes', 'documentos', 'bajas', 'calendario', 'cuadranteGeneral', 'ausenciasUS', 'patrullas'].includes(targetTab)) {
-          setActiveTab(targetTab as any);
-        } else if (targetTab === 'cuadrantes') {
-          setActiveTab('calendario');
-        }
-      }
-    };
-
-    if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
-      navigator.serviceWorker.addEventListener('message', handleFcmMessage);
-    }
 
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
@@ -561,12 +562,8 @@ export const UserPortalPage: React.FC = () => {
 
     window.addEventListener('patrullas_updated', handlePatrullasUpdate);
     return () => {
-      unsubscribeSolicitudes();
       unsubscribeAusenciasUS();
       window.removeEventListener('patrullas_updated', handlePatrullasUpdate);
-      if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
-        navigator.serviceWorker.removeEventListener('message', handleFcmMessage);
-      }
     };
   }, [currentPersona?.id, currentCuenta?.uid, userTipoServicio]);
 
@@ -593,9 +590,7 @@ export const UserPortalPage: React.FC = () => {
       (inc) =>
         (inc.imaginariaAceptantePersonaId === currentPersona.id ||
           inc.imaginariaNotificadaPersonaId === currentPersona.id) &&
-        (inc.estado === 'IMAGINARIA_ACTIVADA_COBERTURA' ||
-          inc.estado === 'COBERTURA_ACEPTADA_PENDIENTE_ADMIN' ||
-          inc.estado === 'RESUELTA_APROBADA')
+        inc.estado === 'RESUELTA_APROBADA'
     );
   }, [incidencias, currentPersona]);
 
@@ -1198,7 +1193,6 @@ export const UserPortalPage: React.FC = () => {
         </div>
 
         {/* Banner no intrusivo para activar Notificaciones Push en móvil/web */}
-        <PushNotificationPrompt uid={currentCuenta?.uid} />
 
         {/* ALERTA URGENTE DE COBERTURA: Si el usuario es imaginaria de una incidencia */}
         {alertasCoberturaPendientes.length > 0 && (
@@ -1216,7 +1210,7 @@ export const UserPortalPage: React.FC = () => {
                 </p>
                 <div className="mt-2 p-2 bg-red-100 border border-red-300 rounded-lg text-[11px] font-bold text-red-900 flex items-center gap-1.5">
                   <span>ℹ️</span>
-                  <span>La confirmación en el sistema actualiza automáticamente tu estado de guardia.</span>
+                  <span>La confirmación informa a Administración; la asignación queda pendiente de ratificación.</span>
                 </div>
               </div>
             </div>
@@ -1237,7 +1231,7 @@ export const UserPortalPage: React.FC = () => {
                         {confirmada ? (
                           <span className="px-2.5 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-black rounded-md flex items-center gap-1">
                             <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
-                            IMAGINARIA ACTIVADA / COBERTURA
+                            RECEPCIÓN CONFIRMADA · PENDIENTE ADMIN
                           </span>
                         ) : (
                           <span className="px-2.5 py-0.5 bg-amber-100 text-amber-800 text-[10px] font-bold rounded-md flex items-center gap-1">
@@ -1262,7 +1256,7 @@ export const UserPortalPage: React.FC = () => {
                         </button>
                       ) : (
                         <span className="px-3 py-1.5 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold rounded-xl">
-                          ✓ Cobertura Confirmada
+                          ✓ Recepción confirmada · pendiente de Administración
                         </span>
                       )}
                     </div>
@@ -1944,6 +1938,11 @@ export const UserPortalPage: React.FC = () => {
                             </button>
                           )}
 
+                          {!isImpersonating && sol.estado === 'PENDIENTE_ADMIN' && (
+                            <button onClick={() => setAcuerdoAConfirmar(sol.id)} className="px-3 py-1.5 rounded-lg border border-blue-500 text-blue-700 text-xs font-bold">
+                              Revisar y confirmar términos
+                            </button>
+                          )}
                           {sol.estado === 'APROBADA_ADMIN' && (
                             <button
                               onClick={() => setSelectedDocFirmadoId(sol.documentoFirmadoId || sol.id)}
@@ -2004,6 +2003,11 @@ export const UserPortalPage: React.FC = () => {
                           </span>
                         </div>
 
+                        {!isImpersonating && sol.estado === 'PENDIENTE_ADMIN' && (
+                          <button onClick={() => setAcuerdoAConfirmar(sol.id)} className="px-3 py-1.5 rounded-lg border border-blue-500 text-blue-700 text-xs font-bold">
+                            Revisar y confirmar términos
+                          </button>
+                        )}
                         {/* Si el compañero envió una contraoferta */}
                         {sol.estado === 'CONTRAOFERTA_COMPAÑERO' && (
                           <div className="p-3 bg-purple-50 border border-purple-200 rounded-xl space-y-2 text-xs">
@@ -2789,6 +2793,8 @@ export const UserPortalPage: React.FC = () => {
             else if (tab === 'cuadranteGeneral' || tab === 'cuadrante') setActiveTab('cuadranteGeneral');
           }}
         />
+
+        {!isImpersonating && acuerdoAConfirmar && <ConfirmarAcuerdoModal solicitudId={acuerdoAConfirmar} onClose={() => setAcuerdoAConfirmar(null)} />}
 
         {!isImpersonating && selectedSolContraoferta && currentPersona && (
           <ResponderContraofertaModal

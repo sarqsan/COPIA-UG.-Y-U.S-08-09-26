@@ -10,7 +10,7 @@
  *  Z-05: Aviso v4 inmutable (SHA-256), flujo de alias con revisión ADMIN, proyecciones mínimas (directorio, ausencias U.S., matrículas, OCR)
  *  Z-06: Sellado HMAC-SHA256, verificación autenticada y rate-limit distribuido monotónico en /cuentas/{uid}/rate_limits
  *  Z-07: Respaldos y restauración ADMIN en Zero-IAM (backup emergencia pre-restauración, >1 MiB fragmentado, 0 DELETE físicos / archivado lógico, aislamiento U.G./U.S.)
- *  Z-08: Web Push VAPID (RFC 8291/8292, 0 €) con cifrado AES-256-GCM en /push_buzones, anti-SSRF y controles I-03 intactos
+ *  Z-08: rutas push retiradas responden 410
  */
 
 import assert from 'node:assert/strict';
@@ -18,7 +18,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import * as webpushModule from 'web-push';
 import { createServerApp } from '../server';
 import {
   createDefaultServerStore,
@@ -45,11 +44,6 @@ import {
   PROTECCION_DATOS_TEXTO_ID,
 } from '../src/constants/proteccionDatosAviso';
 import { BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO } from '../src/constants/featureFlags';
-
-const webpush: typeof webpushModule =
-  (webpushModule as any).default && typeof (webpushModule as any).default.generateVAPIDKeys === 'function'
-    ? (webpushModule as any).default
-    : webpushModule;
 
 let passed = 0;
 let failed = 0;
@@ -402,55 +396,31 @@ async function runSuite() {
   console.log(' SUITE ZERO-IAM Y PRODUCCIÓN U.S. (0 € SIN CLAVE PRIVADA IAM)');
   console.log('====================================================================\n');
 
-  const vapidKeys = webpush.generateVAPIDKeys();
   const TEST_AUTH_SECRET = 'zero-iam-prod-auth-secret-32-chars-minimum-ok-2026';
   const TEST_CSV_SECRET = 'zero-iam-prod-csv-hmac-secret-32-chars-minimum-2026';
 
   // -------------------------------------------------------------------------
   // Z-01: Arranque de producción estricta SIN FIREBASE_SERVICE_ACCOUNT_JSON
   // -------------------------------------------------------------------------
-  await test('Z-01: Arranque en producción estricta SIN FIREBASE_SERVICE_ACCOUNT_JSON ni GOOGLE_APPLICATION_CREDENTIALS activa Zero-IAM y /api/health=200', async () => {
-    await withEnv(
-      {
-        NODE_ENV: 'production',
-        VERCEL_ENV: 'production',
-        VERCEL_PROJECT_PRODUCTION_URL: 'us-app-prod.vercel.app',
-        AUTH_SESSION_SECRET: TEST_AUTH_SECRET,
-        CSV_HMAC_SECRET: TEST_CSV_SECRET,
-        CORS_ALLOWED_ORIGINS: 'https://us-app-prod.vercel.app',
-        FIREBASE_SERVICE_ACCOUNT_JSON: undefined,
-        GOOGLE_APPLICATION_CREDENTIALS: undefined,
-        FIREBASE_AUTH_MODE: undefined,
-      },
-      async () => {
-        const defaultStore = await createDefaultServerStore();
-        assert.equal(defaultStore.isZeroIamMode, true, 'Debe arrancar en modo Zero-IAM');
-        assert.equal(defaultStore.storeMode, 'zero-iam-firestore-rest');
-        assert.equal(defaultStore.isFirebaseAdminReady, false);
-
-        const { app } = await createServerApp({ enableFrontendMiddleware: false });
-        const srv = http.createServer(app);
-        await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
-        const port = (srv.address() as any).port;
-        try {
-          const res = await fetch(`http://127.0.0.1:${port}/api/health`);
-          assert.equal(res.status, 200);
-          const body = await res.json();
-          assert.equal(body.status, 'ok');
-          const serialized = JSON.stringify(body);
-          assert.ok(!serialized.includes('AUTH_SESSION_SECRET'));
-          assert.ok(!serialized.includes('FIREBASE_SERVICE_ACCOUNT_JSON'));
-        } finally {
-          srv.closeAllConnections?.();
-          await new Promise<void>((resolve) => srv.close(() => resolve()));
-        }
-      }
-    );
+  await test('Z-01: sin configuración Admin el servidor no arranca el almacén anterior ni uno ficticio', async () => {
+    await withEnv({
+      NODE_ENV: 'production', VERCEL_ENV: 'production',
+      VERCEL_PROJECT_PRODUCTION_URL: 'us-app-prod.vercel.app',
+      AUTH_SESSION_SECRET: TEST_AUTH_SECRET, CSV_HMAC_SECRET: TEST_CSV_SECRET,
+      CORS_ALLOWED_ORIGINS: 'https://us-app-prod.vercel.app',
+      FIREBASE_SERVICE_ACCOUNT_JSON: undefined, GOOGLE_APPLICATION_CREDENTIALS: undefined,
+      FIREBASE_AUTH_MODE: 'zero-iam',
+    }, async () => {
+      await assert.rejects(createDefaultServerStore(), (err: any) =>
+        err?.name === 'ProductionConfigError' &&
+        err?.missingVariables?.includes('FIREBASE_SERVICE_ACCOUNT_JSON|GOOGLE_APPLICATION_CREDENTIALS')
+      );
+      await assert.rejects(createServerApp({ enableFrontendMiddleware: false }), { name: 'ProductionConfigError' });
+    });
   });
 
   // Servidor Firestore REST v1 real para pruebas end-to-end Z-02..Z-08
   const mockFs = await startMockFirestoreRestServer();
-  const capturedWebPushes: Array<{ endpoint: string; payload: any }> = [];
 
   await withEnv(
     {
@@ -464,8 +434,6 @@ async function runSuite() {
       FIREBASE_PROJECT_ID: TEST_PROJECT_ID,
       FIRESTORE_DATABASE_ID: TEST_DB_ID,
       FIREBASE_WEB_API_KEY: 'test-web-api-key',
-      VAPID_PUBLIC_KEY: vapidKeys.publicKey,
-      VAPID_PRIVATE_KEY: vapidKeys.privateKey,
       VAPID_SUBJECT: 'mailto:admin@us-prod.local',
     },
     async () => {
@@ -634,10 +602,6 @@ async function runSuite() {
         projectId: TEST_PROJECT_ID,
         databaseId: TEST_DB_ID,
         emulatorHost: new URL(mockFs.baseUrl).host,
-        webPushSendFn: async (sub, payload) => {
-          capturedWebPushes.push({ endpoint: sub.endpoint, payload });
-          return { statusCode: 201 };
-        },
       });
 
       // Mock de Google Identity Toolkit REST para login / signUp / updatePassword
@@ -1041,12 +1005,12 @@ async function runSuite() {
             },
             body: JSON.stringify({
               documento: {
-                id: 'DOC-Z06-001',
-                solicitudId: 'SOL-Z06-001',
+                id: 'doc-mod-us-Z06-001',
+                solicitudId: 'mod-us-2026-12-01',
                 tipoCambio: 'PERMUTA',
                 fechaEmision: '2026-11-28T10:00:00.000Z',
-                personaA: { id: 'pers-us-legacy-001', nombre: 'CondorUS' },
-                personaB: { id: 'pers-us-2', nombre: 'LinceUS' },
+                personaA: { id: 'US_ADMIN', nombre: 'CondorUS' },
+                personaB: { id: 'US_PERSONAL', nombre: 'LinceUS' },
               },
             }),
           });
@@ -1161,136 +1125,12 @@ async function runSuite() {
           assert.equal(mockFs.docs.get('cuadrantes/cuad-ug-intocable')?.eliminadoLogico, undefined);
         });
 
-        // -------------------------------------------------------------------
-        // Z-08: Web Push VAPID (0 €), cifrado AES-256-GCM, anti-SSRF y controles I-03
-        // -------------------------------------------------------------------
-        await test('Z-08: Web Push VAPID (0 €) cifra suscripciones AES-256-GCM, bloquea SSRF y preserva todos los controles I-03', async () => {
-          const rVapidKey = await fetch(`${apiBase}/api/push/vapid-public-key`, {
-            headers: { Authorization: `Bearer ${legacyFbToken}` },
-          });
-          assert.equal(rVapidKey.status, 200);
-          const vkBody = await rVapidKey.json();
-          assert.equal(vkBody.configured, true);
-          assert.equal(vkBody.publicKey, vapidKeys.publicKey);
-
-          // Anti-SSRF: rechazar endpoint HTTP o localhost
-          const rSsrf = await fetch(`${apiBase}/api/push/subscribe`, {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${us2Token}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              subscription: {
-                endpoint: 'http://127.0.0.1:8080/internal-ssrf',
-                keys: { p256dh: 'AAAAAAAAAAAAAAAAAAAAAA', auth: 'BBBBBBBBBBBBBBBB' },
-              },
-            }),
-          });
-          assert.equal(rSsrf.status, 400);
-
-          // Suscripción válida HTTPS de user-us-2
-          const secretEndpoint = 'https://fcm.googleapis.com/fcm/send/example-vapid-sub-us2-001';
-          const secretP256dh = 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U';
-          const secretAuth = 'tBHItJI5svbpez7KI4CCXg';
-          const rSub = await fetch(`${apiBase}/api/push/subscribe`, {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${us2Token}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              subscription: {
-                endpoint: secretEndpoint,
-                keys: { p256dh: secretP256dh, auth: secretAuth },
-              },
-            }),
-          });
-          const rSubBody = await rSub.json();
-          assert.equal(rSub.status, 201, `rSub fallo: ${JSON.stringify(rSubBody)}`);
-
-          // Verificar que /push_buzones/user-us-2 almacena la suscripción CIFRADA (nunca en claro)
-          const mailboxDoc = mockFs.docs.get('push_buzones/user-us-2');
-          assert.ok(mailboxDoc);
-          const rawMailboxJson = JSON.stringify(mailboxDoc);
-          assert.ok(!rawMailboxJson.includes(secretEndpoint), 'El endpoint push NO debe quedar en claro en Firestore');
-          assert.ok(!rawMailboxJson.includes(secretP256dh), 'p256dh NO debe quedar en claro en Firestore');
-          assert.ok(!rawMailboxJson.includes(secretAuth), 'auth NO debe quedar en claro en Firestore');
-
-          // Usuario U.S. envía notificación a su compañero U.S. (permitido -> entregado vía Web Push VAPID)
-          const rSendOk = await fetch(`${apiBase}/api/push/send`, {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${legacyFbToken}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              destinatarioPersonaId: 'pers-us-2',
-              payload: {
-                titulo: 'Cambio de servicio U.S.',
-                mensaje: 'Tienes una nueva propuesta operativa.',
-                linkTab: 'solicitudes',
-                tipo: 'NUEVA_SOLICITUD_CAMBIO',
-              },
-            }),
-          });
-          assert.equal(rSendOk.status, 200);
-          const sendOkBody = await rSendOk.json();
-          assert.equal(sendOkBody.mode, 'web-push-vapid');
-          assert.equal(sendOkBody.sentCount, 1);
-          assert.equal(capturedWebPushes.length, 1);
-          assert.equal(capturedWebPushes[0].endpoint, secretEndpoint);
-
-          // I-03: Usuario ordinario bloqueado al intentar inyectar tokens/subscriptions (403)
-          const rInject = await fetch(`${apiBase}/api/push/send`, {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${legacyFbToken}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              subscriptions: [{ endpoint: secretEndpoint, keys: { p256dh: secretP256dh, auth: secretAuth } }],
-              payload: { titulo: 'Spoof', mensaje: 'Spoof' },
-            }),
-          });
-          assert.equal(rInject.status, 403);
-
-          // I-03: Usuario ordinario U.S. bloqueado al enviar a U.G. con respuesta homogénea 403
-          mockFs.docs.set('push_buzones/user-ug-1', {
-            uid: 'user-ug-1',
-            personaId: 'pers-ug-1',
-            rol: 'USUARIO',
-            tipoServicio: 'GUARDIA',
-            activo: true,
-            subscriptionsMap: {},
-          });
-          const rCrossUnit = await fetch(`${apiBase}/api/push/send`, {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${legacyFbToken}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              destinatarioUid: 'user-ug-1',
-              payload: { titulo: 'Aviso', mensaje: 'Cross unit' },
-            }),
-          });
-          assert.equal(rCrossUnit.status, 403);
-          assert.equal((await rCrossUnit.json()).code, 'PUSH_TARGET_UNAVAILABLE_OR_FORBIDDEN');
-
-          // Retirada de chat: bloqueado 410
-          const rChat = await fetch(`${apiBase}/api/push/send`, {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${adminToken}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              esParaTodos: true,
-              payload: { titulo: 'Chat', mensaje: 'Hola', linkTab: 'chat', tipo: 'MENSAJE_CHAT' },
-            }),
-          });
-          assert.equal(rChat.status, 410);
+        await test('Z-08: la API push retirada no envía ni registra suscripciones', async () => {
+          for (const [method, endpoint] of [['GET', 'vapid-public-key'], ['POST', 'subscribe'], ['POST', 'send'], ['POST', 'unsubscribe']]) {
+            const response = await fetch(`${apiBase}/api/push/${endpoint}`, { method, headers: { Authorization: `Bearer ${adminToken}` } });
+            assert.equal(response.status, 410);
+            assert.equal((await response.json()).code, 'PUSH_REMOVED');
+          }
         });
       } finally {
         srv.closeAllConnections?.();

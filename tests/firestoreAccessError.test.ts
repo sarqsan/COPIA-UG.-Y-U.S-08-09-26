@@ -127,9 +127,10 @@ async function main() {
       clearAdminMaintenanceIssue('indices-zero-iam');
     }
     const layout = readRepoFile('src/components/layout/AdminLayout.tsx');
-    assert.ok(layout.includes('Reintentar sincronización'));
-    assert.ok(layout.includes('Mantenimiento de datos incompleto'));
-    assert.ok(!layout.includes('sincronizarIndicesZeroIamAdmin().catch(() => {\n          clearAdminSessionFlag(syncKey);\n        });'));
+    assert.ok(!layout.includes('Reintentar sincronización'));
+    assert.ok(!layout.includes('Mantenimiento de datos incompleto'));
+    assert.ok(!layout.includes('sincronizarIndicesZeroIamAdmin'));
+
   });
 
   await test('A-08 el endpoint del directorio propaga código 403 en lugar de 500 genérico', () => {

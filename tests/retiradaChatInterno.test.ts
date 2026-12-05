@@ -14,10 +14,7 @@ import {
   esNotificacionExclusivaChat,
   getNotificaciones,
 } from '../src/services/notificacionesService';
-import {
-  enviarPushParaNotificacion,
-  formatearPayloadPushSeguro,
-} from '../src/services/pushNotificationService';
+import { formatearPayloadPushSeguro } from '../src/services/notificacionNavegador';
 import {
   ALL_SYSTEM_COLLECTIONS,
   KNOWN_LOCAL_STORAGE_DATA_KEYS,
@@ -244,22 +241,7 @@ async function run() {
   });
 
   // 5. Servicio Push compartido: bloquea chat, preserva notificaciones operativas
-  await test('5. pushNotificationService bloquea chat y mantiene payloads push para notificaciones operativas independientes', async () => {
-    const blockedRes = await enviarPushParaNotificacion({
-      notificacion: {
-        id: 'n-chat-blocked',
-        tipo: 'MENSAJE_ADMINISTRATIVO' as any,
-        titulo: 'Chat',
-        mensaje: 'No debe enviarse',
-        fechaCreacion: new Date().toISOString(),
-        leida: false,
-        linkTab: 'chat',
-      },
-      esParaTodos: true,
-    });
-    assert.equal(blockedRes.sent, false);
-    assert.equal(blockedRes.count, 0);
-
+  await test('5. El aviso local mantiene payload operativo y no enlaza al chat', async () => {
     // Payload seguro para notificación operativa
     const payloadCobertura = formatearPayloadPushSeguro({
       id: 'n-op-1',
@@ -372,7 +354,7 @@ async function run() {
           },
         });
         assert.equal(pushChat1.status, 410, `Push con linkTab=chat debe dar 410 para ${label}`);
-        assert.equal(pushChat1.json?.code, 'CHAT_NOTIFICATIONS_REMOVED');
+        assert.equal(pushChat1.json?.code, 'PUSH_REMOVED');
 
         const pushChat2 = await httpJson(baseUrl, 'POST', '/api/push/send', {
           headers,
@@ -382,61 +364,13 @@ async function run() {
           },
         });
         assert.equal(pushChat2.status, 410, `Push con tipo=MENSAJE_ADMINISTRATIVO debe dar 410 para ${label}`);
-        assert.equal(pushChat2.json?.code, 'CHAT_NOTIFICATIONS_REMOVED');
+        assert.equal(pushChat2.json?.code, 'PUSH_REMOVED');
 
-        // Push operativo independiente PERMITIDO (200) respetando endurecimiento I-03:
-        // ADMIN puede enviar tokens o destino estructurado; usuarios ordinarios deben enviar destino resuelto en servidor.
-        const pushOpBody =
-          label === 'ADMIN'
-            ? {
-                tokens: ['dev-token-1'],
-                payload: {
-                  titulo: 'Cobertura Urgente',
-                  mensaje: 'Activación de imaginaria',
-                  linkTab: 'solicitudes',
-                  tipo: 'SOLICITUD_COBERTURA',
-                },
-              }
-            : {
-                esParaAdmin: true,
-                payload: {
-                  titulo: 'Cobertura Urgente',
-                  mensaje: 'Activación de imaginaria',
-                  linkTab: 'solicitudes',
-                  tipo: 'SOLICITUD_COBERTURA',
-                },
-              };
         const pushOp = await httpJson(baseUrl, 'POST', '/api/push/send', {
-          headers,
-          body: pushOpBody,
+          headers, body: { esParaTodos: true, payload: { tipo: 'SOLICITUD_COBERTURA' } },
         });
-        assert.equal(
-          pushOp.status,
-          200,
-          `Push operativo independiente debe seguir operativo (200) para ${label}`
-        );
-        assert.equal(pushOp.json?.success, true);
-
-        if (label !== 'ADMIN') {
-          const pushArbitraryTokens = await httpJson(baseUrl, 'POST', '/api/push/send', {
-            headers,
-            body: {
-              tokens: ['fcm-token-arbitrario-tercero'],
-              payload: {
-                titulo: 'Cobertura Urgente',
-                mensaje: 'Intento con token arbitrario',
-                linkTab: 'solicitudes',
-                tipo: 'SOLICITUD_COBERTURA',
-              },
-            },
-          });
-          assert.equal(
-            pushArbitraryTokens.status,
-            403,
-            `I-03: Usuario ordinario (${label}) NO debe poder inyectar tokens FCM arbitrarios`
-          );
-          assert.equal(pushArbitraryTokens.json?.code, 'ARBITRARY_TOKENS_FORBIDDEN');
-        }
+        assert.equal(pushOp.status, 410);
+        assert.equal(pushOp.json?.code, 'PUSH_REMOVED');
       }
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));

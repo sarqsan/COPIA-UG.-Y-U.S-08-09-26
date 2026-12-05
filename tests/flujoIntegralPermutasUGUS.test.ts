@@ -36,12 +36,12 @@ const mockStorage: Record<string, string> = {};
 };
 
 import {
-  crearSolicitudCambio,
-  responderSolicitudCompanero,
-  aceptarContraofertaSolicitante,
-  cancelarSolicitudCambio,
-  aprobarSolicitudAdmin,
-  rechazarSolicitudAdmin,
+  crearSolicitudCambio as crearSolicitudCambioReal,
+  responderSolicitudCompanero as responderSolicitudCompaneroReal,
+  aceptarContraofertaSolicitante as aceptarContraofertaSolicitanteReal,
+  cancelarSolicitudCambio as cancelarSolicitudCambioReal,
+  resolverSolicitudAdmin,
+  rechazarSolicitudAdmin as rechazarSolicitudAdminReal,
   getCandidatosViablesPermuta,
   getSolicitudCambioById,
   getDocumentoFirmado,
@@ -50,12 +50,82 @@ import {
 import {
   setMemoryServiciosTest,
   clearMemoryServiciosTest,
+  getMemoryServiciosTest,
   setMemoryCuadrantesTest,
   getServiciosByCuadranteId,
   getCuadrantes,
 } from '../src/services/cuadranteService';
-import { getNotificaciones } from '../src/services/notificacionesService';
+import { getNotificaciones, crearNotificacion } from '../src/services/notificacionesService';
+
+// Simulación explícita en memoria; el envío real está cubierto en Firestore Emulator.
+const solicitudesSimuladas = new Map<string, any>();
+const crearSolicitudCambio = (params: Parameters<typeof crearSolicitudCambioReal>[0]) =>
+  crearSolicitudCambioReal({ firmaSolicitante: 'FIRMA_SOLICITANTE_TEST', ...params }, async (solicitud, avisos) => {
+    solicitudesSimuladas.set(solicitud.id, structuredClone(solicitud));
+    for (const aviso of avisos) await crearNotificacion(aviso);
+  });
+const motorSimulado: NonNullable<Parameters<typeof responderSolicitudCompaneroReal>[1]> = async (id, planificar) => {
+  const actual = solicitudesSimuladas.get(id);
+  if (!actual) throw new Error('Solicitud no encontrada en simulación');
+  const plan = planificar(structuredClone(actual));
+  const solicitud = { ...actual, ...plan.cambios };
+  solicitudesSimuladas.set(id, solicitud);
+  for (const aviso of plan.avisos) await crearNotificacion(aviso);
+  return { solicitud, message: plan.message };
+};
+const responderSolicitudCompanero = (params: Parameters<typeof responderSolicitudCompaneroReal>[0]) =>
+  responderSolicitudCompaneroReal({ firmaDestinatario: 'FIRMA_TEST', ...params }, motorSimulado);
+const aceptarContraofertaSolicitante = (params: Parameters<typeof aceptarContraofertaSolicitanteReal>[0]) =>
+  aceptarContraofertaSolicitanteReal(params, motorSimulado);
+const cancelarSolicitudCambio = (params: Parameters<typeof cancelarSolicitudCambioReal>[0]) =>
+  cancelarSolicitudCambioReal(params, motorSimulado);
+const rechazarSolicitudAdmin = (params: Parameters<typeof rechazarSolicitudAdminReal>[0]) =>
+  rechazarSolicitudAdminReal(params, motorSimulado);
 import type { Persona, SolicitudCambio } from '../src/types';
+import { MockDb } from './helpers/mockAprobacionDb';
+import { aprobarCambioTransaccional } from '../server/aprobacionCambioTransaccional';
+import { crearAceptacionAcuerdo } from '../server/aceptacionAcuerdoCambio';
+import { getOffsetDate } from '../src/utils/viabilidadCambio';
+import { verifyCambioDocumentIntegrity } from '../server/securityConfig';
+
+// Emula la persistencia de Firestore, no la decisión: la aprobación ejecuta
+// la función de servidor real, con constancias sintéticas para ambos actores.
+let aprobacionDb: MockDb | null = null;
+const aprobarSolicitudAdmin = async (params: { solicitud: SolicitudCambio; adminInfo: { uid: string; nombre: string }; cuadranteId: string; firmaAdmin?: string; personas: Persona[]; servicios: any[] }) => {
+  const actual = solicitudesSimuladas.get(params.solicitud.id);
+  if (!actual) return { success: false, message: 'Solicitud sintética inexistente.' };
+  const motor = async () => {
+    const db = new MockDb();
+    const unidad = actual.tipoServicio === 'US' ? 'US' : 'GUARDIA';
+    db.docs.set(`cuentas/${params.adminInfo.uid}`, { uid: params.adminInfo.uid, rol: 'ADMIN', activo: true });
+    params.personas.forEach(p => db.docs.set(`personas/${p.id}`, structuredClone(p)));
+    const fechas = params.servicios.map(s => s.fecha).sort();
+    const inicio = getOffsetDate(fechas[0], -1);
+    const fin = getOffsetDate(fechas[fechas.length - 1], 1);
+    db.docs.set(`cuadrantes/${params.cuadranteId}`, { id: params.cuadranteId, tipoServicio: unidad, estado: 'CONFIRMADO', fechaInicio: inicio, fechaFin: fin });
+    for (let fecha = inicio; fecha <= fin; fecha = getOffsetDate(fecha, 1)) {
+      const servicio = params.servicios.find(s => s.fecha === fecha) || {
+        id: `vacio-${fecha}`, cuadranteId: params.cuadranteId, fecha,
+        ...(unidad === 'US' ? { diurno: { titulares: [] }, nocturno: { titulares: [] } } : { titulares: { rol1: [], rol2: [] }, imaginarias: {} }),
+      };
+      db.docs.set(`cuadrantes/${params.cuadranteId}/servicios/${servicio.id}`, structuredClone(servicio));
+    }
+    db.docs.set(`solicitudes_cambio/${actual.id}`, structuredClone(actual));
+    for (const [rol, pid] of [['SOLICITANTE', actual.solicitantePersonaId], ['DESTINATARIO', actual.destinatarioPersonaId]] as const) {
+      db.docs.set(`solicitudes_cambio/${actual.id}/aceptaciones_acuerdo/${rol.toLowerCase()}`,
+        crearAceptacionAcuerdo(actual, rol, pid, `uid-${pid}`, new Date().toISOString()));
+    }
+    const resultado = await aprobarCambioTransaccional(db as any, actual.id, params.adminInfo);
+    aprobacionDb = db;
+    solicitudesSimuladas.set(actual.id, resultado.solicitud);
+    return resultado;
+  };
+  return resolverSolicitudAdmin({ solicitudId: actual.id, aprobada: true, adminInfo: params.adminInfo, personas: params.personas }, motorSimulado, motor);
+};
+const serviciosAprobados = (cid: string) => [...aprobacionDb!.docs.entries()]
+  .filter(([path]) => path.startsWith(`cuadrantes/${cid}/servicios/`)).map(([, data]) => data as any);
+const cuadranteAprobado = (cid: string) => aprobacionDb!.docs.get(`cuadrantes/${cid}`)!;
+const documentoAprobado = (id: string) => aprobacionDb!.docs.get(`documentos_cambios_firmados/${id}`)!;
 
 let total = 0;
 let passed = 0;
@@ -388,8 +458,9 @@ async function main() {
   await check('U.G.: administración autoriza y genera documento justificativo', async () => {
     assert.equal(aprUG.success, true, aprUG.message);
     assert.ok(aprUG.documentoId, 'Debe devolverse documentoId');
-    const doc = await getDocumentoFirmado(aprUG.documentoId!);
+    const doc = documentoAprobado(aprUG.documentoId!);
     assert.ok(doc, 'El documento debe quedar registrado');
+    assert.equal(verifyCambioDocumentIntegrity(doc).valido, true);
     assert.equal(doc?.tipoServicio, 'GUARDIA');
     assert.ok(doc?.codigoVerificacion?.startsWith('CSV-'));
     const guardada = await getSolicitudCambioById(solUG.solicitud!.id);
@@ -397,7 +468,7 @@ async function main() {
   });
 
   await check('U.G.: el cuadrante aplica cambio y devolución preservando originales', async () => {
-    const srvs = await getServiciosByCuadranteId('cuad-ug');
+    const srvs = serviciosAprobados('cuad-ug');
     const srvA = srvs.find((s) => s.id === 'ug-srv-a')!;
     const srvB = srvs.find((s) => s.id === 'ug-srv-b')!;
     assert.equal(srvA.titulares.rol1[0].personaIdReal, 'ug-dest');
@@ -407,12 +478,11 @@ async function main() {
   });
 
   await check('U.G.: el cuadrante queda marcado y las métricas recalculadas', async () => {
-    const srvs = await getServiciosByCuadranteId('cuad-ug');
+    const srvs = serviciosAprobados('cuad-ug');
     const srvA = srvs.find((s) => s.id === 'ug-srv-a')!;
     assert.equal(srvA.titulares.rol1[0].tipoOrigen, 'MODIFICADO_MANUAL');
-    assert.match(srvA.titulares.rol1[0].motivoCambio || '', /PERMUTA AUTORIZADA/);
-    const cuadrantes = await getCuadrantes({ tipoServicio: 'GUARDIA' });
-    const c = cuadrantes.find((x) => x.id === 'cuad-ug');
+    assert.match(srvA.titulares.rol1[0].motivoCambio || '', /Cambio autorizado/);
+    const c = cuadranteAprobado('cuad-ug');
     assert.ok(c?.metricasEquilibrio, 'Debe recalcular metricasEquilibrio de U.G.');
   });
 
@@ -505,14 +575,15 @@ async function main() {
 
   await check('U.S.: administración autoriza y genera documento US-CSV', async () => {
     assert.equal(aprUS.success, true, aprUS.message);
-    const doc = await getDocumentoFirmado(aprUS.documentoId!);
+    const doc = documentoAprobado(aprUS.documentoId!);
     assert.ok(doc, 'El documento U.S. debe quedar registrado');
+    assert.equal(verifyCambioDocumentIntegrity(doc).valido, true);
     assert.equal(doc?.tipoServicio, 'US');
     assert.ok(doc?.codigoVerificacion?.startsWith('US-CSV-'));
   });
 
   await check('U.S.: el cuadrante aplica cambio y devolución preservando originales', async () => {
-    const srvs = await getServiciosByCuadranteId('cuad-us');
+    const srvs = serviciosAprobados('cuad-us');
     const srvA = srvs.find((s) => s.id === 'us-srv-a')!;
     const srvDev = srvs.find((s) => s.id === 'us-srv-dev')!;
     assert.equal((srvA as any).diurno.titulares[0].personaIdReal, 'us-dest');
@@ -522,12 +593,11 @@ async function main() {
   });
 
   await check('U.S.: el cuadrante queda marcado y las métricas US recalculadas', async () => {
-    const srvs = await getServiciosByCuadranteId('cuad-us');
+    const srvs = serviciosAprobados('cuad-us');
     const srvA = srvs.find((s) => s.id === 'us-srv-a')!;
     assert.equal((srvA as any).diurno.titulares[0].tipoOrigen, 'MODIFICADO_MANUAL');
-    assert.match((srvA as any).diurno.titulares[0].motivoCambio || '', /PERMUTA AUTORIZADA/);
-    const cuadrantes = await getCuadrantes({ tipoServicio: 'US' });
-    const c = cuadrantes.find((x) => x.id === 'cuad-us');
+    assert.match((srvA as any).diurno.titulares[0].motivoCambio || '', /Cambio autorizado/);
+    const c = cuadranteAprobado('cuad-us');
     assert.ok(c?.metricasEquilibrioUS, 'Debe recalcular metricasEquilibrioUS');
   });
 
@@ -581,7 +651,7 @@ async function main() {
 
   await check('U.S.: la permuta del mismo día intercambia ambos turnos', async () => {
     assert.equal(aprUSMismoDia.success, true, aprUSMismoDia.message);
-    const srvs = await getServiciosByCuadranteId('cuad-us');
+    const srvs = serviciosAprobados('cuad-us');
     const srv = srvs.find((s) => s.id === 'us-srv-mismo-dia')!;
     assert.equal((srv as any).diurno.titulares[0].personaIdReal, 'us-dest', 'El diurno debe pasar al destinatario');
     assert.equal((srv as any).diurno.titulares[0].personaIdOriginal, 'us-sol');
@@ -674,6 +744,7 @@ async function main() {
     solicitudId: solContra.solicitud!.id,
     accion: 'CONTRAOFERTA',
     contraofertaServicioId: 'ug-srv-contra',
+    contraofertaCuadranteId: 'cuad-ug',
     contraofertaFecha: F_CONTRA,
     contraofertaSlot: 'imaginaria_rol2',
     personaInfo: { id: 'ug-dest', nombre: 'Destinatario UG', empleo: 'ROL 1' },
@@ -714,7 +785,7 @@ async function main() {
 
   await check('U.G.: la contraoferta autorizada aplica la devolución pactada', async () => {
     assert.equal(aprContra.success, true, aprContra.message);
-    const srvs = await getServiciosByCuadranteId('cuad-ug');
+    const srvs = serviciosAprobados('cuad-ug');
     const srvA = srvs.find((s) => s.id === 'ug-srv-a')!;
     const srvContra = srvs.find((s) => s.id === 'ug-srv-contra')!;
     assert.equal(srvA.titulares.rol1[0].personaIdReal, 'ug-dest');
@@ -754,6 +825,7 @@ async function main() {
     personas: ugRechazoAdmin.personas,
     servicios: ugRechazoAdmin.servicios as any,
   });
+  const serviciosAntesRechazo = getMemoryServiciosTest('cuad-ug');
   const rechAdmin = await rechazarSolicitudAdmin({
     solicitud: solRechazoAdmin.solicitud as SolicitudCambio,
     adminInfo: { uid: 'admin-uid', nombre: 'Administración' },
@@ -769,7 +841,8 @@ async function main() {
     const dest = await notificacionesDe('ug-dest', 'uid-ug-dest', 'GUARDIA', solRechazoAdmin.solicitud!.id);
     assert.ok(sol.some((n) => n.tipo === 'SOLICITUD_RECHAZADA_ADMIN'));
     assert.ok(dest.some((n) => n.tipo === 'SOLICITUD_RECHAZADA_ADMIN'));
-    const srvs = await getServiciosByCuadranteId('cuad-ug');
+    const srvs = getMemoryServiciosTest('cuad-ug');
+    assert.deepEqual(srvs, serviciosAntesRechazo, 'El rechazo no modifica los servicios locales');
     const srvA = srvs.find((s) => s.id === 'ug-srv-a')!;
     assert.equal(srvA.titulares.rol1[0].personaIdReal, 'ug-sol');
   });
@@ -901,7 +974,7 @@ async function main() {
   });
   await check('U.S.: la devolución se aplica en diurno_2 sin mover diurno_1', async () => {
     assert.equal(aprSlot2.success, true, aprSlot2.message);
-    const srvs = await getServiciosByCuadranteId('cuad-us');
+    const srvs = serviciosAprobados('cuad-us');
     const srv = srvs.find((s) => s.id === 'us-srv-dev')! as any;
     assert.equal(srv.diurno.titulares[0].personaIdReal, 'us-d');
     assert.equal(srv.diurno.titulares[1].personaIdReal, 'us-sol');
@@ -958,7 +1031,7 @@ async function main() {
   });
   await check('U.G.: la permuta del mismo día consolida titular e imaginaria', async () => {
     assert.equal(aprUgMismoDia.success, true, aprUgMismoDia.message);
-    const srvs = await getServiciosByCuadranteId('cuad-ug');
+    const srvs = serviciosAprobados('cuad-ug');
     const srv = srvs.find((s) => s.id === 'ug-srv-a')!;
     assert.equal(srv.titulares.rol1[0].personaIdReal, 'ug-dest');
     assert.equal(srv.titulares.rol1[0].personaIdOriginal, 'ug-sol');

@@ -1,3 +1,4 @@
+import { maskPersonalLabel } from '../../utils/personalDisplayPrivacy';
 import React, { useState, useEffect, useMemo } from 'react';
 import { CuadranteMaestro, ServicioDia, Persona, SlotServicioTipo } from '../../types';
 import {
@@ -229,6 +230,7 @@ export const CuadranteMensualView: React.FC<CuadranteMensualViewProps> = ({
       setDescargandoExcel(true);
       const privacyOptions = buildCuadranteExportPrivacyOptions({
         isAdmin: effectiveIsAdminForExport,
+        isAdminScheduleExport: effectiveIsAdminForExport,
         viewerPersonaId: effectivePersonaIdForExport,
         viewerAliases: [currentPersona?.alias, currentPersona?.nombre],
       });
@@ -549,7 +551,7 @@ export const CuadranteMensualView: React.FC<CuadranteMensualViewProps> = ({
                   {getRolUG(currentPersonaObj.empleo)}
                 </span>
                 <h3 className="text-sm font-bold text-white">
-                  Calendario de {getCuadranteDisplayAlias(currentPersonaObj, 'GUARDIA', { isAdmin })} — {mesActualInfo.nombre}
+                  Calendario de {maskPersonalLabel(getCuadranteDisplayAlias(currentPersonaObj, 'GUARDIA', { isAdmin }))} — {mesActualInfo.nombre}
                 </h3>
               </div>
               <p className="text-xs text-slate-300 mt-1">
@@ -793,7 +795,7 @@ export const CuadranteMensualView: React.FC<CuadranteMensualViewProps> = ({
                           {asignadosDia.map((slot) => (
                             <div key={slot.slotKey} className="flex items-center justify-between gap-1 truncate">
                               <span className="truncate font-semibold">
-                                {slot.aliasVisible}
+                                {maskPersonalLabel(slot.aliasVisible)}
                                 {slot.esUsuarioActual ? ' (Tú)' : ''}
                               </span>
                               <span className="text-[8px] font-black uppercase opacity-75 shrink-0">
@@ -857,7 +859,7 @@ export const CuadranteMensualView: React.FC<CuadranteMensualViewProps> = ({
                         </div>
                         {tienePatrulla && (
                           <div
-                            title={`Patrulla programada: #${d.patrullas[0].numeroSecuencial} (${d.patrullas[0].hora} - ${getCuadranteDisplayAlias(plantillaPorId.get(d.patrullas[0].personaId), 'GUARDIA', { isAdmin })})`}
+                            title={`Patrulla programada: #${d.patrullas[0].numeroSecuencial} (${d.patrullas[0].hora} - ${maskPersonalLabel(getCuadranteDisplayAlias(plantillaPorId.get(d.patrullas[0].personaId), 'GUARDIA', { isAdmin }))})`}
                             className="flex items-center justify-center -my-0.5"
                           >
                             <span className="inline-flex items-center px-1 rounded text-[8px] font-black bg-teal-600 text-white leading-tight">
@@ -948,7 +950,7 @@ export const CuadranteMensualView: React.FC<CuadranteMensualViewProps> = ({
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1 truncate">
                               <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                                {getCuadranteDisplayAlias(persona, 'GUARDIA', { isAdmin })}
+                                {maskPersonalLabel(getCuadranteDisplayAlias(persona, 'GUARDIA', { isAdmin }))}
                               </span>
                               {esUsuarioActual && (
                                 <span className="rounded bg-blue-600 px-1 py-0.2 text-[9px] font-black text-white shrink-0">
@@ -996,7 +998,7 @@ export const CuadranteMensualView: React.FC<CuadranteMensualViewProps> = ({
                             onMouseEnter={() =>
                               setHoveredCell({
                                 fecha: d.fechaStr,
-                                personaNombre: getCuadranteDisplayAlias(persona, 'GUARDIA', { isAdmin }),
+                                personaNombre: maskPersonalLabel(getCuadranteDisplayAlias(persona, 'GUARDIA', { isAdmin })),
                                 empleo: persona.empleo,
                                 estado,
                               })

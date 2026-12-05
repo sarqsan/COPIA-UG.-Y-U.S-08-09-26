@@ -1,3 +1,4 @@
+import { maskPersonalLabel } from '../../utils/personalDisplayPrivacy';
 import React, { useState, useMemo } from 'react';
 import { CuadranteMaestro, ServicioDia, Persona } from '../../types';
 import {
@@ -168,9 +169,9 @@ export const CuadranteImpresionA4Modal: React.FC<CuadranteImpresionA4ModalProps>
       });
 
       const personasSanitizadas = personasOrdenadas.map((persona) => {
-        const visibleEnExport = getCuadranteDisplayAlias(persona, 'GUARDIA', {
+        const visibleEnExport = maskPersonalLabel(getCuadranteDisplayAlias(persona, 'GUARDIA', {
           isAdmin: exportPrivacyOptions.isAdmin,
-        });
+        }));
         return {
           ...persona,
           alias: visibleEnExport,
@@ -392,9 +393,9 @@ export const CuadranteImpresionA4Modal: React.FC<CuadranteImpresionA4ModalProps>
                       <tbody>
                         {personasOrdenadas.map((persona, index) => {
                           const rol = getRolUG(persona.empleo);
-                          const apellido = getCuadranteDisplayAlias(persona, 'GUARDIA', {
+                          const apellido = maskPersonalLabel(getCuadranteDisplayAlias(persona, 'GUARDIA', {
                             isAdmin: exportPrivacyOptions.isAdmin,
-                          });
+                          }));
                           const esRol1 = persona.empleo === 'ROL 1';
 
                           let totServ = 0;

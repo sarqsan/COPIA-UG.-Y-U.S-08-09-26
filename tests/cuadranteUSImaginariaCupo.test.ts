@@ -281,7 +281,9 @@ async function runTests() {
     motivo: 'Asignación extraordinaria autorizada por administración',
     forzarPorAdmin: true,
     adminInfo: { uid: 'admin-01', nombre: 'Administrador' },
-  });
+  }, async (_coleccion, _ausencia, avisos) => {
+    if (!avisos.some(aviso => aviso.esParaAdmin)) throw new Error('Falta aviso a Administración');
+  }, async () => solicitudesSimuladas);
 
   assert(resAdmin.success === true, 'El Administrador PUEDE asignar una 5ª persona de ausencia en el mismo día con éxito');
   assert(resAdmin.solicitud?.estado === 'APROBADA', 'La solicitud directa del administrador queda aprobada inmediatamente');
@@ -317,7 +319,9 @@ async function runTests() {
     solicitudId: 'sol-pendiente-6',
     aprobada: true,
     adminInfo: { uid: 'admin-01', nombre: 'Administrador' },
-  });
+  }, async (original, cambios, avisos) => {
+    if (original.id !== solicitudPendiente5.id || cambios.estado !== 'APROBADA' || !Array.isArray(avisos) || !avisos.some(a => a.esParaAdmin)) throw new Error('Resolución o aviso no válidos');
+  }, async () => listaConPendiente);
   console.log('  DEBUG resAprobacion:', resAprobacion);
 
   assert(resAprobacion.success === true, 'El Administrador PUEDE aprobar una solicitud aunque ya se hayan superado 4 ausencias');

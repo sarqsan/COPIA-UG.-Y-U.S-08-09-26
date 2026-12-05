@@ -1,4 +1,7 @@
 import React, { useState, useEffect } from 'react';
+import { MAINTENANCE_MODE } from '../constants/maintenance';
+import { useDataAccessDiagnostics } from '../services/dataAccessDiagnostics';
+import { maskPersonalLabel } from '../utils/personalDisplayPrivacy';
 import {
   Persona,
   Cuenta,
@@ -56,7 +59,7 @@ import {
 import { AdminTab } from '../components/common/Sidebar';
 import {
   getRolUG,
-  formatUsuarioUG,
+  formatUsuarioUG as formatUsuarioUGOriginal,
   NOMBRE_GRUPO_UG,
 } from '../utils/ugNomenclatura';
 import { getCuadranteDisplayAlias } from '../utils/cuadranteDisplayHelper';
@@ -75,21 +78,20 @@ interface AdminDashboardPageProps {
   onClearPendingSolicitud?: () => void;
 }
 
-/**
- * Etiqueta visible para el administrador: EXACTAMENTE el alias aprobado de cada persona
- * (jamás se sustituye por el nombre real); sin alias, el dato disponible; sin ficha, la etiqueta almacenada.
- */
-const nombreVisibleAdminDash = (
-  personas: Persona[] | undefined,
-  personaId: string | undefined,
-  storedFallback: string | null | undefined,
-  esUS: boolean
+/** La etiqueta se oculta también para el administrador; los IDs no cambian. */
+export const nombreVisibleAdminDash = (
+  personas: Persona[] | undefined, personaId: string | undefined,
+  storedFallback: string | null | undefined, esUS: boolean,
 ): string => {
   const p = personaId ? (personas || []).find((x) => x.id === personaId) : undefined;
-  if (p) {
-    return getCuadranteDisplayAlias(p, esUS ? 'US' : 'GUARDIA', { isAdmin: true });
-  }
-  return (storedFallback && storedFallback.trim()) || 'Persona';
+  const nombre = p ? getCuadranteDisplayAlias(p, esUS ? 'US' : 'GUARDIA', { isAdmin: true }) : storedFallback;
+  return maskPersonalLabel(nombre) || 'Persona';
+};
+
+const formatUsuarioUG = (...args: Parameters<typeof formatUsuarioUGOriginal>): string => {
+  const text = formatUsuarioUGOriginal(...args);
+  const split = text.lastIndexOf(' — ');
+  return split < 0 ? maskPersonalLabel(text) : `${maskPersonalLabel(text.slice(0, split))}${text.slice(split)}`;
 };
 
 export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
@@ -107,6 +109,9 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const [cuadranteActivo, setCuadranteActivo] = useState<CuadranteMaestro | null>(null);
   const [servicios, setServicios] = useState<ServicioDia[]>([]);
   const [solicitudes, setSolicitudes] = useState<SolicitudCambio[]>([]);
+  const [pendientesRecibidos, setPendientesRecibidos] = useState(false);
+  const dataIssues = useDataAccessDiagnostics();
+  const pendientesVerificados = !MAINTENANCE_MODE || (pendientesRecibidos && !dataIssues.some(issue => issue.source === 'solicitudes_cambio'));
   const [solicitudesUS, setSolicitudesUS] = useState<SolicitudAusenciaUS[]>([]);
   const [incidencias, setIncidencias] = useState<IncidenciaAusencia[]>([]);
   const [loadingAcciones, setLoadingAcciones] = useState(false);
@@ -129,8 +134,11 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   }) => {
     const now = Date.now();
     // Deduplica ráfagas concurrentes (montaje + eventos) compartiendo la promesa.
-    if (operationalLoadRef.current.inFlight) {
-      return operationalLoadRef.current.inFlight;
+    while (operationalLoadRef.current.inFlight) {
+      if (!options?.force) return operationalLoadRef.current.inFlight;
+      // Una recarga tras autorización no puede conformarse con una petición
+      // iniciada antes de esa autorización.
+      await operationalLoadRef.current.inFlight;
     }
     operationalLoadRef.current.lastStartedAt = now;
     const includeRealtimeCollections = options?.includeRealtimeCollections !== false;
@@ -191,6 +199,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     const unsubscribeSolicitudes = subscribeSolicitudesCambio(
       (sols) => {
         setSolicitudes(sols);
+        setPendientesRecibidos(true);
       },
       undefined,
       undefined,
@@ -271,7 +280,8 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const incidenciasActivas = (incidencias || []).filter(
     (i) =>
       i.estado === 'COMUNICADA_PENDIENTE_COBERTURA' ||
-      i.estado === 'COBERTURA_ACEPTADA_PENDIENTE_ADMIN'
+      i.estado === 'COBERTURA_ACEPTADA_PENDIENTE_ADMIN' ||
+      i.estado === 'IMAGINARIA_ACTIVADA_COBERTURA'
   );
 
   const [procesandoAccionId, setProcesandoAccionId] = useState<string | null>(null);
@@ -281,36 +291,11 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     if (procesandoAccionId) return;
     setProcesandoAccionId(sol.id);
     try {
-      const sUnidad = getUnidadSolicitud(sol);
-      const personalCompleto = todasLasPersonas && todasLasPersonas.length > 0 ? todasLasPersonas : personas;
-
-      // Cargar cuadrante y servicios específicos de la unidad de la solicitud
-      const cList = await getCuadrantes({ tipoServicio: sUnidad });
-      const cMatch =
-        cList.find((c) => c.id === sol.cuadranteId && c.fechaInicio <= sol.fechaServicio && c.fechaFin >= sol.fechaServicio) ||
-        cList.find((c) => c.fechaInicio <= sol.fechaServicio && c.fechaFin >= sol.fechaServicio && c.estado === 'CONFIRMADO') ||
-        cList.find((c) => c.fechaInicio <= sol.fechaServicio && c.fechaFin >= sol.fechaServicio);
-      let targetCuadranteId = cMatch?.id || sol.cuadranteId;
-      if (!targetCuadranteId) {
-        const cActivo = cList.find((c) => c.estado === 'CONFIRMADO' || c.estado === 'SIMULACION') || cList[0];
-        targetCuadranteId = cActivo?.id;
-      }
-      if (targetCuadranteId) {
-        sol.cuadranteId = targetCuadranteId;
-      }
-
-      const unidadActivoCoincide = (cuadranteActivo?.tipoServicio || 'GUARDIA') === sUnidad;
-      let srvs = (unidadActivoCoincide && targetCuadranteId === cuadranteActivo?.id) ? servicios : [];
-      if (targetCuadranteId && (!srvs || srvs.length === 0)) {
-        srvs = await getServiciosByCuadranteId(targetCuadranteId);
-      }
-
       const res = await aprobarSolicitudAdmin({
         solicitud: sol,
         adminInfo,
-        cuadranteId: targetCuadranteId || cuadranteActivo?.id || 'cuadrante-principal',
-        servicios: srvs,
-        personas: personalCompleto,
+        cuadranteId: sol.cuadranteId,
+        personas: todasLasPersonas && todasLasPersonas.length > 0 ? todasLasPersonas : personas,
       });
 
       if (res.success) {
@@ -547,19 +532,19 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
           </div>
           <span
             className={`px-3 py-1 rounded-full text-xs font-black ${
-              solicitudesPendientesAdmin.length + incidenciasActivas.length + ausenciasUSPendientes.length > 0
+              !pendientesVerificados || solicitudesPendientesAdmin.length + incidenciasActivas.length + ausenciasUSPendientes.length > 0
                 ? 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300'
                 : 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-300'
             }`}
           >
-            {solicitudesPendientesAdmin.length + incidenciasActivas.length + ausenciasUSPendientes.length} Pendientes
+            {pendientesVerificados ? `${solicitudesPendientesAdmin.length + incidenciasActivas.length + ausenciasUSPendientes.length} Pendientes` : 'Solicitudes sin verificar'}
           </span>
         </div>
 
         {solicitudesPendientesAdmin.length === 0 && incidenciasActivas.length === 0 && ausenciasUSPendientes.length === 0 ? (
           <div className="text-center py-6 text-slate-400 text-xs flex items-center justify-center gap-2">
-            <CheckCircle className="w-4 h-4 text-emerald-500" />
-            Todo al día. No hay solicitudes ni incidencias pendientes de resolución.
+            {pendientesVerificados ? <CheckCircle className="w-4 h-4 text-emerald-500" /> : <ShieldAlert className="w-4 h-4 text-amber-500" />}
+            {pendientesVerificados ? 'Todo al día. No hay solicitudes ni incidencias pendientes de resolución.' : 'No se han podido verificar las solicitudes de cambio en el servidor.'}
           </div>
         ) : (
           <div className="space-y-4">
@@ -583,7 +568,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                         PERMISO U.S.
                       </span>
                       <h4 className="text-xs font-bold text-slate-900 dark:text-white">
-                        {tipoLabel} — {aus.personaNombre}
+                        {tipoLabel} — {maskPersonalLabel(aus.personaNombre)}
                       </h4>
                       <span className="text-[11px] font-black px-2.5 py-0.5 rounded-full bg-amber-200 text-amber-900 dark:bg-amber-900/80 dark:text-amber-200">
                         ★ SOLICITUD DE USUARIO — PENDIENTE RESOLUCIÓN ADMINISTRATIVA
@@ -604,11 +589,11 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                         Usuario Solicitante (U.S.)
                       </p>
                       <p className="text-slate-900 dark:text-white font-bold text-sm">
-                        {aus.personaNombre}
+                        {maskPersonalLabel(aus.personaNombre)}
                       </p>
                       {aus.motivo && (
                         <p className="text-xs text-slate-600 dark:text-slate-400 italic">
-                          "{aus.motivo}"
+                          Motivo libre oculto por privacidad.
                         </p>
                       )}
                     </div>
@@ -728,7 +713,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
 
                   {sol.motivo && (
                     <p className="text-[11px] text-slate-600 dark:text-slate-300 bg-white/40 dark:bg-slate-900/40 px-3 py-1.5 rounded-lg italic">
-                      Motivo alegado: "{sol.motivo}"
+                      Motivo libre oculto por privacidad.
                     </p>
                   )}
 
@@ -746,10 +731,11 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                     <button
                       onClick={() => handleAprobarCambio(sol)}
                       disabled={procesandoAccionId === sol.id}
+                      title="Autorizar y aplicar el cambio de forma transaccional."
                       className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-xs transition flex items-center gap-1 cursor-pointer"
                     >
                       <CheckCircle className="w-3.5 h-3.5" />
-                      {procesandoAccionId === sol.id ? 'Autorizando...' : 'Autorizar y Aplicar'}
+                      Autorizar
                     </button>
                     <button
                       onClick={() => handleRechazarCambio(sol)}
@@ -790,12 +776,12 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                   </p>
                   {inc.alertaMasDeDosServicios && (
                     <p className="text-[11px] text-amber-800 dark:text-amber-300 font-bold bg-amber-100 dark:bg-amber-950/60 p-1.5 rounded-lg">
-                      ⚠️ ALERTA: Afecta a {inc.serviciosAfectadosCount || '> 2'} servicios. Sigue cubierto por imaginarias.
+                      ⚠️ ALERTA: Afecta a {inc.serviciosAfectadosCount || '> 2'} servicios. Revisa y gestiona cada cobertura.
                     </p>
                   )}
                 </div>
 
-                {inc.estado === 'COBERTURA_ACEPTADA_PENDIENTE_ADMIN' && (
+                {(inc.estado === 'COBERTURA_ACEPTADA_PENDIENTE_ADMIN' || inc.estado === 'IMAGINARIA_ACTIVADA_COBERTURA') && (
                   <button
                     onClick={() => handleRatificarCobertura(inc)}
                     className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-xs transition flex items-center gap-1 self-end sm:self-auto cursor-pointer"
@@ -999,11 +985,11 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                       <span
                         className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold ${accionInfo.badgeColor}`}
                       >
-                        {accionInfo.label}
+                        {accionInfo.label === log.accion ? 'Otra acción' : accionInfo.label}
                       </span>
-                      <span className="text-slate-400">• por {log.adminNombre}</span>
+                      <span className="text-slate-400">• por {maskPersonalLabel(log.adminNombre)}</span>
                     </div>
-                    <p className="text-slate-600 dark:text-slate-300">{log.detalles}</p>
+                    <p className="text-slate-600 dark:text-slate-300">Detalle libre oculto por privacidad.</p>
                   </div>
                   <span className="text-[10px] text-slate-400 font-mono whitespace-nowrap">
                     {formatFecha(log.timestamp)}

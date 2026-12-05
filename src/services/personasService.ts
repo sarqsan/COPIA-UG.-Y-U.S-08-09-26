@@ -20,7 +20,6 @@ import { getApellidoUG } from '../utils/ugNomenclatura';
 import { getApprovedVisibleAlias } from '../utils/aliasHelper';
 import {
   fetchOperationalPersonasDirectoryViaServer,
-  sincronizarIndicesZeroIamAdmin,
 } from './authClientService';
 import { reportDataAccessIssue, clearDataAccessIssue } from './dataAccessDiagnostics';
 import { recordFirestoreRead } from './firestoreReadUsage';
@@ -482,7 +481,6 @@ export const crearPersona = async (
 
   try {
     await setDoc(personaRef, nuevaPersona);
-    sincronizarIndicesZeroIamAdmin({ force: true }).catch(() => {});
   } catch (error) {
     console.warn('Error guardando persona en Firestore:', error);
   }
@@ -537,7 +535,6 @@ export const actualizarPersona = async (
   try {
     const docRef = doc(db, PERSONAS_COLLECTION, id);
     await setDoc(docRef, updates, { merge: true });
-    sincronizarIndicesZeroIamAdmin({ force: true }).catch(() => {});
   } catch (error) {
     console.warn('Error actualizando persona en Firestore:', error);
   }

@@ -1,6 +1,6 @@
-import { ServicioDiaUS, MetricasCuadranteUS, MetricasIndividualesUS } from '../types/usTypes';
-import { Persona } from '../types';
-import { clasificarDiaUS, calcularAjusteHorasPeriodoUS } from './cuadranteUSCalendarHelper';
+import { ServicioDiaUS, MetricasCuadranteUS, MetricasIndividualesUS } from '../types/usTypes.js';
+import { Persona } from '../types/index.js';
+import { clasificarDiaUS, calcularAjusteHorasPeriodoUS } from './cuadranteUSCalendarHelper.js';
 
 /**
  * Cuenta los días laborables (Lunes a Viernes no festivos ni días especiales) en un rango de fechas.

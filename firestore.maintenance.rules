@@ -1,7 +1,7 @@
 // ============================================================================
 // FIRESTORE RULES — MODO MANTENIMIENTO, ADMIN OPERATIVO
 // ARCHIVO GENERADO POR scripts/generateMaintenanceRules.mjs
-// Origen: firestore.rules (SHA-256: 55482fe4bce52416f041490dd2a1dcdd29dc65fc85685f59b67bdc9a5b29ba24)
+// Origen: firestore.rules (SHA-256: e27e2da97e862fea57e09a5c6131baca83187b7b957e12e084f253950cdad138)
 // Las reglas ordinarias siguen aplicándose a ADMIN; las consultas y escrituras
 // operativas de usuarios no ADMIN quedan denegadas. Excepciones de sesión:
 // cuenta, vínculo y constancia propios; ciclo de sesión, revocaciones y auditoría.
@@ -33,6 +33,13 @@ service cloud.firestore {
     // ------------------------------------------------------------------------
     // FUNCIONES AUXILIARES DE CONTROL DE ACCESO, RBAC Y PROTECCIÓN DE DATOS
     // ------------------------------------------------------------------------
+    // El Admin SDK conserva el cierre durante restauraciones y estados
+    // parciales. Ningún cliente puede modificar los datos restaurables hasta
+    // que el servidor confirme la finalización o recuperación.
+    function sinRestauracionActiva() {
+      return !exists(/databases/$(database)/documents/operaciones_criticas/restauracion);
+    }
+
     function currentDataProtectionVersion() {
       return '2026-11-27-v4';
     }
@@ -284,25 +291,24 @@ service cloud.firestore {
         exists(p) && canCuentaListSolicitud(get(p).data, resData);
     }
 
+    // La identidad del solicitante debe proceder de la cuenta autenticada,
+    // también cuando dicha cuenta es ADMIN. No se aceptan firmas o decisiones
+    // ajenas al crear una propuesta.
     function canCuentaCreateSolicitud(cta, reqData) {
       let pid = cuentaPersonaId(cta);
-      return cuentaIsActive(cta) && (
-        cuentaIsAdmin(cta) || (
-          pid != null &&
-          'solicitantePersonaId' in reqData &&
-          'destinatarioPersonaId' in reqData &&
-          'estado' in reqData &&
-          reqData.solicitantePersonaId == pid &&
-          reqData.solicitantePersonaId != reqData.destinatarioPersonaId &&
-          reqData.estado == 'PENDIENTE_COMPAÑERO' &&
-          !reqData.keys().hasAny([
-            'autorizacionAdmin',
-            'aprobadoPorAdminUid',
-            'fechaResolucionAdmin',
-            'documentoFirmadoId'
-          ])
-        )
-      );
+      return cuentaIsActive(cta) && pid != null &&
+        'solicitantePersonaId' in reqData &&
+        'destinatarioPersonaId' in reqData &&
+        'estado' in reqData &&
+        reqData.solicitantePersonaId == pid &&
+        reqData.solicitantePersonaId != reqData.destinatarioPersonaId &&
+        reqData.estado == 'PENDIENTE_COMPAÑERO' &&
+        !reqData.keys().hasAny([
+          'firmaDestinatario', 'fechaFirmaDestinatario', 'esContraoferta',
+          'historialContraofertas', 'autorizacionAdmin', 'aprobadoPorAdminUid',
+          'adminResolucionUid', 'adminResolucionNombre', 'firmaAdmin',
+          'fechaFirmaAdmin', 'fechaResolucionAdmin', 'documentoFirmadoId'
+        ]);
     }
 
     function canCreateSolicitudCambio(reqData) {
@@ -314,43 +320,34 @@ service cloud.firestore {
 
     function canCuentaUpdateSolicitud(cta, resData, reqData) {
       let pid = cuentaPersonaId(cta);
-      return cuentaIsActive(cta) && (
-        cuentaIsAdmin(cta) || (
-          pid != null &&
-          'estado' in resData &&
-          'estado' in reqData && (
-            (
-              'destinatarioPersonaId' in resData &&
-              resData.destinatarioPersonaId == pid &&
-              resData.estado == 'PENDIENTE_COMPAÑERO' &&
-              reqData.estado in ['ACEPTADA_COMPAÑERO', 'CONTRAOFERTA_COMPAÑERO', 'RECHAZADA_COMPAÑERO', 'PENDIENTE_ADMIN'] &&
-              reqData.diff(resData).affectedKeys().hasOnly([
-                'estado',
-                'fechaRespuestaCompanero',
-                'firmaDestinatario',
-                'fechaFirmaDestinatario',
-                'esContraoferta',
-                'servicioDevolucionId',
-                'servicioDevolucionFecha',
-                'servicioDevolucionSlot',
-                'historialContraofertas',
-                'motivoRechazoCompanero'
-              ])
-            ) || (
-              'solicitantePersonaId' in resData &&
-              resData.solicitantePersonaId == pid &&
-              resData.estado in ['PENDIENTE_COMPAÑERO', 'CONTRAOFERTA_COMPAÑERO'] &&
-              reqData.estado in ['CANCELADA', 'PENDIENTE_ADMIN', 'ACEPTADA_COMPAÑERO'] &&
-              reqData.diff(resData).affectedKeys().hasOnly([
-                'estado',
-                'firmaSolicitante',
-                'fechaFirmaSolicitante',
-                'motivoCancelacion',
-                'fechaRespuestaCompanero'
-              ])
-            )
-          )
-        )
+      return cuentaIsActive(cta) && 'estado' in resData && 'estado' in reqData && (
+        // El rechazo no altera los términos ni las firmas del acuerdo.
+        (cuentaIsAdmin(cta) && resData.estado == 'PENDIENTE_ADMIN' &&
+          reqData.estado == 'RECHAZADA_ADMIN' && reqData.diff(resData).affectedKeys().hasOnly([
+            'estado', 'fechaResolucionAdmin', 'adminResolucionUid',
+            'adminResolucionNombre', 'motivoRechazoAdmin'
+          ])) ||
+        (pid != null && 'destinatarioPersonaId' in resData &&
+          resData.destinatarioPersonaId == pid && resData.estado == 'PENDIENTE_COMPAÑERO' && (
+            // Aceptar o rechazar jamás cambia lo que propuso el solicitante.
+            (reqData.estado in ['ACEPTADA_COMPAÑERO', 'PENDIENTE_ADMIN', 'RECHAZADA_COMPAÑERO'] &&
+              reqData.diff(resData).affectedKeys().hasOnly(['estado', 'fechaRespuestaCompanero', 'firmaDestinatario',
+                'fechaFirmaDestinatario', 'motivoRechazoCompanero'])) ||
+            // Para cambiar la devolución hay que solicitar nueva aceptación.
+            (reqData.estado == 'CONTRAOFERTA_COMPAÑERO' &&
+              'esContraoferta' in reqData && reqData.esContraoferta == true &&
+              reqData.diff(resData).affectedKeys().hasOnly(['estado', 'fechaRespuestaCompanero', 'firmaDestinatario',
+                'fechaFirmaDestinatario', 'esContraoferta', 'servicioDevolucionId',
+                'servicioDevolucionCuadranteId', 'servicioDevolucionFecha',
+                'servicioDevolucionSlot', 'servicioDevolucionTipo', 'historialContraofertas']))
+          )) ||
+        (pid != null && 'solicitantePersonaId' in resData &&
+          resData.solicitantePersonaId == pid &&
+          resData.estado in ['PENDIENTE_COMPAÑERO', 'CONTRAOFERTA_COMPAÑERO'] &&
+          (reqData.estado == 'CANCELADA' ||
+            (resData.estado == 'CONTRAOFERTA_COMPAÑERO' && reqData.estado in ['PENDIENTE_ADMIN', 'ACEPTADA_COMPAÑERO'])) &&
+          reqData.diff(resData).affectedKeys().hasOnly(['estado', 'firmaSolicitante', 'fechaFirmaSolicitante',
+            'motivoCancelacion', 'fechaRespuestaCompanero']))
       );
     }
 
@@ -477,7 +474,7 @@ service cloud.firestore {
           'estado' in reqData &&
           reqData.personaId == pid &&
           reqData.estado in ['PENDIENTE_ADMIN', 'PENDIENTE'] &&
-          !reqData.keys().hasAny(['adminResolucionNombre', 'fechaResolucion'])
+          !reqData.keys().hasAny(['adminResolucionNombre', 'fechaResolucion', 'sincronizacionCuadrantePendiente', 'sincronizacionCuadranteUS'])
         )
       );
     }
@@ -839,9 +836,7 @@ service cloud.firestore {
     match /aceptaciones_proteccion_datos/{uid} {
       allow read: if (isSignedIn() && isSelfAccount(uid)) || isAdmin();
       allow create: if isAdmin() && (isSignedIn() && isSelfAccount(uid) && hasValidDataProtectionAcceptancePayload(uid));
-      allow update: if isAdmin() && (isSignedIn() && isSelfAccount(uid) &&
-        resource.data.get('version', '') != currentDataProtectionVersion() &&
-        hasValidDataProtectionAcceptancePayload(uid));
+      allow update: if false;
       allow delete: if false;
 
       match /historial/{versionId} {
@@ -968,7 +963,7 @@ service cloud.firestore {
     // ------------------------------------------------------------------------
     match /personas/{personaId} {
       allow read: if isAdmin() && (canReadOwnPersonaOrAdmin(personaId));
-      allow create, update: if isAdmin() && (isAdmin());
+      allow create, update: if isAdmin() && (sinRestauracionActiva() && isAdmin());
       allow delete: if false; // Borrado lógico mediante activo=false
     }
 
@@ -987,12 +982,12 @@ service cloud.firestore {
     match /cuadrantes/{cuadranteId} {
       allow get: if isAdmin() && (canAccessAdminOrUnitGet(resource.data));
       allow list: if isAdmin() && (canAccessAdminOrUnitList(resource.data));
-      allow create, update: if isAdmin() && (isAdmin());
+      allow create, update: if isAdmin() && (sinRestauracionActiva() && isAdmin());
       allow delete: if false; // Preservación histórica: archivar en cliente o restaurar vía Admin SDK
 
       match /servicios/{servicioId} {
         allow read: if isAdmin() && (canAccessAdminOrUnitGet(get(/databases/$(database)/documents/cuadrantes/$(cuadranteId)).data));
-        allow create, update: if isAdmin() && (isAdmin());
+        allow create, update: if isAdmin() && (sinRestauracionActiva() && isAdmin());
         allow delete: if false;
       }
     }
@@ -1004,8 +999,15 @@ service cloud.firestore {
     match /solicitudes_cambio/{solicitudId} {
       allow get: if isAdmin() && (canGetSolicitudCambio(resource.data));
       allow list: if isAdmin() && (canListSolicitudCambio(resource.data));
-      allow create: if isAdmin() && (canCreateSolicitudCambio(request.resource.data));
-      allow update: if isAdmin() && (canUpdateSolicitudCambio(resource.data, request.resource.data));
+      // Hasta disponer de una autorización transaccional en servidor, ningún
+      // cliente (tampoco ADMIN) puede crear o transicionar a APROBADA_ADMIN.
+      allow create: if isAdmin() && (sinRestauracionActiva() && 'estado' in request.resource.data &&
+        request.resource.data.estado != 'APROBADA_ADMIN' &&
+        canCreateSolicitudCambio(request.resource.data));
+      allow update: if isAdmin() && (sinRestauracionActiva() && 'estado' in request.resource.data &&
+        (request.resource.data.estado != 'APROBADA_ADMIN' ||
+          ('estado' in resource.data && resource.data.estado == 'APROBADA_ADMIN')) &&
+        canUpdateSolicitudCambio(resource.data, request.resource.data));
       allow delete: if false;
     }
 
@@ -1014,12 +1016,17 @@ service cloud.firestore {
     // ------------------------------------------------------------------------
     match /documentos_cambios_firmados/{docId} {
       allow read: if isAdmin() && (canReadSignedDoc(resource.data));
+      // Solo diligencias U.S. independientes; no justificantes de solicitudes.
       allow create: if isAdmin() && (isAdmin() &&
         'codigoVerificacion' in request.resource.data &&
         request.resource.data.codigoVerificacion is string &&
         request.resource.data.codigoVerificacion.size() >= 8 &&
+        docId.matches('^doc-mod-us-.*$') &&
         'solicitudId' in request.resource.data &&
-        request.resource.data.solicitudId is string);
+        request.resource.data.solicitudId is string &&
+        request.resource.data.solicitudId.matches('^mod-us-[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        'personaA' in request.resource.data && request.resource.data.personaA.id == 'US_ADMIN' &&
+        'personaB' in request.resource.data && request.resource.data.personaB.id == 'US_PERSONAL');
       allow update, delete: if false;
     }
 
@@ -1035,8 +1042,8 @@ service cloud.firestore {
     // ------------------------------------------------------------------------
     match /incidencias_ausencia/{incidenciaId} {
       allow read: if isAdmin() && (canAccessAdminOrUG());
-      allow create: if isAdmin() && (canCreateIncidenciaUG(request.resource.data));
-      allow update: if isAdmin() && (canUpdateIncidenciaUG(resource.data, request.resource.data));
+      allow create: if isAdmin() && (sinRestauracionActiva() && canCreateIncidenciaUG(request.resource.data));
+      allow update: if isAdmin() && (sinRestauracionActiva() && canUpdateIncidenciaUG(resource.data, request.resource.data));
       allow delete: if false;
     }
 
@@ -1045,22 +1052,22 @@ service cloud.firestore {
     // Creación alineada con 'PENDIENTE_ADMIN' (y compatible con 'PENDIENTE'), impidiendo auto-aprobación.
     match /ausencias_us/{ausenciaId} {
       allow read: if isAdmin() && (canReadAusenciaUS(resource.data));
-      allow create: if isAdmin() && (canCreateAusenciaUS(request.resource.data));
-      allow update: if isAdmin() && (isAdmin());
+      allow create: if isAdmin() && (sinRestauracionActiva() && canCreateAusenciaUS(request.resource.data));
+      allow update: if isAdmin() && (sinRestauracionActiva() && isAdmin());
       allow delete: if false;
     }
 
     // C-04: Colección activa utilizada por compensacionImaginariasUSService.ts
     match /imaginarias_activadas_us/{compId} {
       allow read: if isAdmin() && (canAccessAdminOrUS());
-      allow create, update: if isAdmin() && (isAdmin());
+      allow create, update: if isAdmin() && (sinRestauracionActiva() && isAdmin());
       allow delete: if false;
     }
 
     // Compatibilidad preservada con colección histórica/complementaria
     match /compensacion_imaginarias_us/{compId} {
       allow read: if isAdmin() && (canAccessAdminOrUS());
-      allow create, update: if isAdmin() && (isAdmin());
+      allow create, update: if isAdmin() && (sinRestauracionActiva() && isAdmin());
       allow delete: if false;
     }
 
@@ -1104,7 +1111,7 @@ service cloud.firestore {
     // ------------------------------------------------------------------------
     match /patrullas/{patrullaId} {
       allow read: if isAdmin() && (canAccessAdminOrUG());
-      allow create, update: if isAdmin() && (isAdmin());
+      allow create, update: if isAdmin() && (sinRestauracionActiva() && isAdmin());
       allow delete: if false;
     }
 

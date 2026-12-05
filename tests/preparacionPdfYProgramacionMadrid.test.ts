@@ -521,8 +521,8 @@ async function runTests() {
     }
   }
   // Confirmar que ninguna persona quedó en blanco y que aparece la patrulla 'P' de GARCIA R1 el 2026-12-04
-  assert.equal(wsDicUG.getCell(6, 3).value, 'PEREZ R1');
-  assert.equal(wsDicUG.getCell(7, 3).value, 'GARCIA R1');
+  assert.equal(wsDicUG.getCell(6, 3).value, 'PER*****');
+  assert.equal(wsDicUG.getCell(7, 3).value, 'GAR******');
   assert.equal(wsDicUG.getCell(7, 3 + 4).value, 'P');
   assert.notEqual(wsDicUG.getCell(6, 3 + 31 + 1).value, 0, 'TOT. S de PEREZ no puede ser 0');
 
@@ -552,7 +552,7 @@ async function runTests() {
     wbUSGenerado.worksheets.map((w) => w.name),
     wbUSManual.worksheets.map((w) => w.name)
   );
-  // La equivalencia anterior es ADMIN. Una exportación sin rol explícito debe
+  // Los adjuntos no son descarga directa ADMIN y se mantienen enmascarados. Una exportación sin rol explícito debe
   // mantener el valor enmascarado y nunca revelar el nombre completo.
   const wbUSOrdinario = generarWorkbookCuadranteUS(
     cuadUSNov, serviciosUSNov, personasUS, 'TODOS'
@@ -571,23 +571,23 @@ async function runTests() {
   const labEne = contarLaborablesMes(eneServicios);
 
   // Noviembre: colTotalesStart = 4 + 30 = 34 -> Diurno=34, Nocturno=35, PR=38, TOT=42, HORAS=43, MAX=44
-  // El envío administrativo usa el dato disponible; el alias aprobado se conserva.
-  assert.equal(wsNovUS.getCell(6, 2).value, 'ARACIL US');
-  assert.equal(wsNovUS.getCell(7, 2).value, 'NORTE-02');
+  // El correo no es una descarga directa ADMIN: nombres y alias quedan ocultos.
+  assert.equal(wsNovUS.getCell(6, 2).value, 'ARA******');
+  assert.equal(wsNovUS.getCell(7, 2).value, 'NOR*****');
   assert.equal(wsNovUS.getCell(6, 4 + 30 + 0).value, 1, 'Noviembre Diurnos ARACIL = 1');
   assert.equal(wsNovUS.getCell(6, 4 + 30 + 1).value, 0, 'Noviembre Nocturnos ARACIL = 0');
   assert.equal(wsNovUS.getCell(6, 4 + 30 + 9).value, '12h', 'Noviembre debe computar EXCLUSIVAMENTE 12h');
   assert.equal(wsNovUS.getCell(6, 4 + 30 + 10).value, `${labNov * 7}h`, 'Noviembre Horas Máx.');
 
   // Diciembre: colTotalesStart = 4 + 31 = 35
-  assert.equal(wsDicUS.getCell(6, 2).value, 'ARACIL US');
+  assert.equal(wsDicUS.getCell(6, 2).value, 'ARA******');
   assert.equal(wsDicUS.getCell(6, 4 + 31 + 0).value, 0, 'Diciembre Diurnos ARACIL = 0');
   assert.equal(wsDicUS.getCell(6, 4 + 31 + 1).value, 2, 'Diciembre Nocturnos ARACIL = 2');
   assert.equal(wsDicUS.getCell(6, 4 + 31 + 9).value, '24h', 'Diciembre debe computar EXCLUSIVAMENTE 24h (sin sumar Nov ni Ene)');
   assert.equal(wsDicUS.getCell(6, 4 + 31 + 10).value, `${labDic * 7}h`, 'Diciembre Horas Máx.');
 
   // Enero: colTotalesStart = 4 + 31 = 35
-  assert.equal(wsEneUS.getCell(6, 2).value, 'ARACIL US');
+  assert.equal(wsEneUS.getCell(6, 2).value, 'ARA******');
   assert.equal(wsEneUS.getCell(6, 4 + 31 + 0).value, 0, 'Enero Diurnos ARACIL = 0');
   assert.equal(wsEneUS.getCell(6, 4 + 31 + 4).value, 1, 'Enero Presentes ARACIL = 1');
   assert.equal(wsEneUS.getCell(6, 4 + 31 + 9).value, '7h', 'Enero debe computar EXCLUSIVAMENTE 7h (sin sumar Nov ni Dic)');

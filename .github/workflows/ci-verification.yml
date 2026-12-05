@@ -56,6 +56,9 @@ jobs:
       - name: Suite de pruebas unitarias e integración (npm test)
         run: npm test
 
+      - name: Verificación Firebase Admin con emulador oficial de Authentication
+        run: firebase emulators:exec --config firebase.e2e.json --project demo-ug-us-rules-test --only auth "npx tsx tests/firebaseAuthAdmin.emulator.test.ts"
+
       - name: Suite oficial del Emulador Firestore (Mantenimiento + Rules + Distribuido + Respaldo >1 MiB)
         run: |
           set +e
@@ -72,6 +75,25 @@ jobs:
           fi
           SUMMARY=$(grep -E '^\[PASS\]' /tmp/emulator-test.log | tail -n 10 | tr '\n' ' | ')
           echo "::notice title=Firestore Emulator Summary::$SUMMARY"
+
+  aprobacion-emulator:
+    name: Aprobación transaccional (Emulador Firestore)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install -g firebase-tools
+      - name: Transacción U.G. y U.S. con Firestore oficial
+        run: firebase emulators:exec --config firebase.emulator.json --project demo-ug-us-rules-test --only firestore "npx tsx tests/planCoberturaAusencia.test.ts && npx tsx tests/restauracionAislamiento.rules.emulator.test.ts && npx tsx tests/regeneracionBloqueada.rules.emulator.test.ts && npx tsx tests/aprobacionAtomica.firestore.emulator.test.ts && npx tsx tests/ausenciasEscritores.rules.emulator.test.ts && npx tsx tests/altasAusencias.rules.emulator.test.ts UG && npx tsx tests/altasAusencias.rules.emulator.test.ts US && npx tsx tests/transicionesCambio.firestore.emulator.test.ts && node tests/firestore.rules.emulator.test.mjs"
 
   e2e-emulator:
     name: E2E sintético (Emulador Firestore + Playwright)
@@ -114,7 +136,7 @@ jobs:
           VITE_FIRESTORE_EMULATOR_PORT: '8080'
           VITE_AUTH_EMULATOR_HOST: '127.0.0.1:9099'
 
-      - name: E2E sintético contra Emulador Oficial (datos ficticios «ZZ E2E»)
+      - name: E2E sintético Admin contra Emulador Oficial (datos ficticios «ZZ E2E»)
         run: |
           set +e
           npm run test:e2e 2>&1 | tee /tmp/e2e-test.log
@@ -143,7 +165,7 @@ jobs:
           VITE_FIRESTORE_EMULATOR_PORT: '8080'
           VITE_AUTH_EMULATOR_HOST: '127.0.0.1:9099'
 
-      - name: E2E de mantenimiento (reglas y datos sintéticos)
+      - name: E2E de mantenimiento Admin (reglas y datos sintéticos)
         run: |
           set +e
           npm run test:e2e:maintenance 2>&1 | tee /tmp/e2e-maintenance.log

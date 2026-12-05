@@ -16,7 +16,7 @@ export const HistorialPage: React.FC<HistorialPageProps> = ({ logs }) => {
           Historial y Auditoría de Acciones
         </h2>
         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-          Trazabilidad inmutable de todas las operaciones administrativas con identificación exacta del administrador responsable.
+          Trazabilidad de operaciones administrativas con identidades parcialmente ocultas en pantalla.
         </p>
       </div>
 

@@ -1,3 +1,4 @@
+import { personalLabelOnScreen, maskPersonalLabel } from '../../utils/personalDisplayPrivacy';
 import React, { useState } from 'react';
 import { CuadranteSimulacionUSResult } from '../../types/usTypes';
 import { Persona } from '../../types';
@@ -45,7 +46,7 @@ export const CuadranteUSSimulacionView: React.FC<CuadranteUSSimulacionViewProps>
 
   // Mapa de personas para obtener nombre a partir del id
   const personasMap = new Map<string, string>();
-  (personasUS || []).forEach((p) => personasMap.set(p.id, p.nombre));
+  (personasUS || []).forEach((p) => personasMap.set(p.id, personalLabelOnScreen(p)));
 
   // Conteo seguro de servicios realizados por cada persona en los días festivos especiales
   const conteoServiciosNavidad: Record<string, { id: string; nombre: string; count: number; servicios: string[] }> = {};
@@ -204,7 +205,7 @@ export const CuadranteUSSimulacionView: React.FC<CuadranteUSSimulacionViewProps>
                     className="p-2.5 rounded-xl bg-white dark:bg-slate-800 border border-emerald-200 dark:border-emerald-800/80 text-xs flex flex-col justify-between"
                   >
                     <div className="font-bold text-slate-800 dark:text-slate-200">
-                      {comp.personaNombre}
+                      {maskPersonalLabel(comp.personaNombre)}
                     </div>
                     <div className="text-[11px] text-slate-500 mt-1">
                       {comp.motivo}

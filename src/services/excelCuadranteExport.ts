@@ -4,9 +4,8 @@ import { Patrulla } from '../types/patrullaTypes';
 import { getPatrullas } from './patrullaService';
 import { getDiaEspecialConfig } from './diasEspecialesService';
 import { getRolUG, NOMBRE_GRUPO_UG } from '../utils/ugNomenclatura';
-import { getCuadranteDisplayAlias } from '../utils/cuadranteDisplayHelper';
+import { maskPersonalLabel, personalLabelForScheduleOutput } from '../utils/personalDisplayPrivacy';
 import { CuadranteExportPrivacyOptions } from '../utils/cuadrantePrivacyMask';
-import { maskDisplayName } from '../utils/nameMask';
 import { getNeutralTemporaryAlias } from '../utils/aliasHelper';
 
 export const MESES_CICLO = [
@@ -192,7 +191,7 @@ export const generarWorkbookCuadranteExcel = async (
     personaOrFallback: Persona | string | null | undefined,
     targetPersonaId?: string | null
   ): string => {
-    const isAdminView = privacyOptions?.isAdmin === true;
+    const isAdminExport = privacyOptions?.isAdmin === true && privacyOptions?.isAdminScheduleExport === true;
     const resolvedPersona =
       typeof personaOrFallback === 'object' && personaOrFallback !== null
         ? personaOrFallback
@@ -201,18 +200,18 @@ export const generarWorkbookCuadranteExcel = async (
         : undefined;
 
     if (resolvedPersona) {
-      return getCuadranteDisplayAlias(resolvedPersona, 'GUARDIA', { isAdmin: isAdminView });
+      return personalLabelForScheduleOutput(resolvedPersona, { isVerifiedAdmin: isAdminExport, isAdminScheduleExport: isAdminExport });
     }
 
     // Sin ficha en el directorio: no hay alias aprobado verificable.
     const rawFallback =
       typeof personaOrFallback === 'string' ? personaOrFallback.trim() : '';
-    if (isAdminView) {
+    if (isAdminExport) {
       // ADMIN: dato disponible (si no existe, etiqueta neutra).
       return rawFallback || 'USUARIO';
     }
     // Usuario ordinario o rol indeterminable (fail-closed): enmascarar siempre.
-    return maskDisplayName(rawFallback) || 'Usuario U.G.';
+    return maskPersonalLabel(rawFallback) || 'Usuario U.G.';
   };
 
   // 1. Obtener lista completa de patrullas si no se han proporcionado en la llamada
@@ -956,10 +955,14 @@ export const generarWorkbookCuadranteExcel = async (
           p.personaNombre,
         sustId
       );
-      c10.value = `${origLabel} ➔ ${sustLabel} (${p.motivoSustitucion || 'Sustitución'})`;
+      const motivo = privacyOptions?.isAdmin === true && privacyOptions?.isAdminScheduleExport === true
+        ? p.motivoSustitucion || 'Sustitución' : 'Sustitución';
+      c10.value = `${origLabel} ➔ ${sustLabel} (${motivo})`;
       c10.font = { name: 'Calibri', size: 8, color: { argb: 'FFB45309' } };
     } else {
-      c10.value = p.observaciones || '—';
+      // Texto libre puede contener nombres; no exportarlo a usuarios.
+      c10.value = privacyOptions?.isAdmin === true && privacyOptions?.isAdminScheduleExport === true
+        ? p.observaciones || '—' : '—';
       c10.font = { name: 'Calibri', size: 8, color: { argb: 'FF94A3B8' } };
     }
     c10.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };

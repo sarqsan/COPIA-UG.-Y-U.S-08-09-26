@@ -1,3 +1,4 @@
+import { personalLabelOnScreen, maskPersonalLabel } from '../../utils/personalDisplayPrivacy';
 import React, { useState, useMemo } from 'react';
 import {
   ServicioDia,
@@ -21,7 +22,6 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import {
-  formatUsuarioUG,
   getRolUG,
   NOMBRE_GRUPO_UG,
 } from '../../utils/ugNomenclatura';
@@ -198,7 +198,7 @@ export const CuadranteTableView: React.FC<CuadranteTableViewProps> = ({
           <div className="flex flex-col min-w-0">
             <div className="flex items-center gap-1.5 truncate">
               <span className="text-xs font-bold truncate">
-                {personaReal ? formatUsuarioUG(personaReal) : asignacion.personaIdReal}
+                {personaReal ? `${personalLabelOnScreen(personaReal)} — ${getRolUG(personaReal.empleo)}` : 'Usuario U.G.'}
               </span>
               {esManual && (
                 <span
@@ -330,7 +330,7 @@ export const CuadranteTableView: React.FC<CuadranteTableViewProps> = ({
             <option value="">-- Filtrar por Persona ({personas.length}) --</option>
             {personas.map((p) => (
               <option key={p.id} value={p.id}>
-                {formatUsuarioUG(p)} ({getRolUG(p.empleo)})
+                {`${personalLabelOnScreen(p)} — ${getRolUG(p.empleo)}`} ({getRolUG(p.empleo)})
               </option>
             ))}
           </select>
@@ -504,7 +504,7 @@ export const CuadranteTableView: React.FC<CuadranteTableViewProps> = ({
                               </span>
                               <div>
                                 <div className="font-bold text-teal-950 dark:text-teal-200 leading-tight">
-                                  {pat.personaNombre}
+                                  {maskPersonalLabel(pat.personaNombre)}
                                 </div>
                                 <div className="text-[10px] text-teal-700 dark:text-teal-400 font-mono">
                                   #{pat.numeroSecuencial} • {pat.hora} ({pat.tipoJornada})
@@ -621,7 +621,7 @@ export const CuadranteTableView: React.FC<CuadranteTableViewProps> = ({
                                 <span className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-xs bg-teal-600 text-white font-mono text-[9px] font-black">
                                   P
                                 </span>
-                                <span className="truncate max-w-[100px]">{p.personaNombre}</span>
+                                <span className="truncate max-w-[100px]">{maskPersonalLabel(p.personaNombre)}</span>
                                 <span className="text-[9px] text-teal-700 dark:text-teal-400 font-mono">
                                   ({p.hora})
                                 </span>

@@ -23,6 +23,7 @@ import { getApps, deleteApp } from 'firebase-admin/app';
 import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 
 import { createServerApp } from '../server';
+import { conAislamientoRestauracion } from '../server/aislamientoRestauracion';
 import {
   BackupIntegrityError,
   canonicalJsonStringify,
@@ -163,6 +164,78 @@ async function runSuite(): Promise<void> {
 
     const appRefA = getApps().find((a) => a.name === 'dist-emulator-store-A')!;
     const rawDb = getFirestore(appRefA);
+
+    // También las rutas que usan Admin SDK (y por tanto eluden reglas) leen
+    // el mismo cierre dentro de la transacción que escribe la ficha.
+    const personaPrueba: any = { id: 'persona-lock-sintetica', nombre: 'Sintético', activo: true, grupo: 'U.G.', tipoServicio: 'GUARDIA', empleo: 'ROL 1' };
+    await rawDb.doc(`personas/${personaPrueba.id}`).set(personaPrueba);
+    await rawDb.doc('cuentas/cuenta-lock-sintetica').set({ uid: 'cuenta-lock-sintetica', personaId: personaPrueba.id, activo: true, rol: 'USUARIO' });
+    await conAislamientoRestauracion(rawDb, 'lock-prueba', { uid: 'admin-emu', nombre: 'Admin' }, async () => {
+      await assert.rejects(storeA.savePersona({ ...personaPrueba, nombre: 'No debe guardarse' }), /restauración en curso/i);
+      await assert.rejects(storeB.updateUserAliasOnly('cuenta-lock-sintetica', personaPrueba.id, 'No guardar', '2026-01-01T00:00:00Z'), /restauración en curso/i);
+    });
+    checkEqual((await rawDb.doc(`personas/${personaPrueba.id}`).get()).data()?.nombre, 'Sintético', 'Una ficha Admin SDK no se modifica durante una restauración');
+    checkEqual((await rawDb.doc('cuentas/cuenta-lock-sintetica').get()).data()?.alias, undefined, 'No se modifica la cuenta durante la actualización de alias bloqueada');
+    await rawDb.doc(`personas/${personaPrueba.id}`).delete();
+    await rawDb.doc('cuentas/cuenta-lock-sintetica').delete();
+
+    // Una raíz heredada sin historial no debe desaparecer al actualizarla, tampoco
+    // si dos instancias guardan aceptaciones simultáneamente.
+    const legacyRef = rawDb.doc('aceptaciones_proteccion_datos/constancia-sintetica');
+    const legacy = { uid: 'constancia-sintetica', version: 'v-antigua', estado: 'ACEPTADO', campoHistorico: { conservado: true } };
+    await legacyRef.set(legacy);
+    const nextAcceptance = (version: string) => ({
+      uid: 'constancia-sintetica', version, textoId: `texto-${version}`,
+      textoSha256: 'a'.repeat(64), estado: 'ACEPTADO' as const,
+      fechaHoraAceptacion: '2026-01-01T00:00:00.000Z',
+    });
+    // Un error de serialización antes del commit no puede dejar ni raíz ni archivo a medias.
+    await assert.rejects(storeA.saveDataProtectionAcceptance({
+      ...nextAcceptance('v-invalida'), textoId: undefined as unknown as string,
+    }));
+    assert.deepEqual((await legacyRef.get()).data(), legacy);
+    assert.equal((await legacyRef.collection('historial').get()).size, 0);
+    await Promise.all([
+      storeA.saveDataProtectionAcceptance(nextAcceptance('v-nueva-a')),
+      storeB.saveDataProtectionAcceptance(nextAcceptance('v-nueva-b')),
+    ]);
+    const archive = (await legacyRef.collection('historial').get()).docs.map((d) => d.data());
+    assert.ok(archive.some((d) => d.version === legacy.version && d.campoHistorico?.conservado === true));
+    assert.ok(archive.some((d) => d.version === 'v-nueva-a'));
+    assert.ok(archive.some((d) => d.version === 'v-nueva-b'));
+    assert.ok(['v-nueva-a', 'v-nueva-b'].includes((await legacyRef.get()).data()?.version));
+
+    // Ensayo de lectura de identidades actuales sin almacén REST ni escrituras.
+    const directRef = rawDb.doc('cuentas/cuenta-firebase-sintetica');
+    const linkedRef = rawDb.doc('cuentas/cuenta-historica-sintetica');
+    const linkRef = rawDb.doc('auth_links/firebase-vinculado-sintetico');
+    const directData = { uid: 'cuenta-firebase-sintetica', rol: 'ADMIN', activo: true, personaId: 'persona-directa' };
+    const linkedData = { rol: 'USUARIO', activo: true, personaId: 'persona-historica', campoHistorico: 'conservar' };
+    const linkData = { firebaseUid: 'firebase-vinculado-sintetico', cuentaUid: 'cuenta-historica-sintetica', personaId: 'persona-historica' };
+    await Promise.all([directRef.set(directData), linkedRef.set(linkedData), linkRef.set(linkData)]);
+    assert.equal((await storeA.resolveAuthenticatedAccountByFirebaseUid!('cuenta-firebase-sintetica'))?.uid, 'cuenta-firebase-sintetica');
+    const linkedAccount = await storeA.resolveAuthenticatedAccountByFirebaseUid!('firebase-vinculado-sintetico');
+    assert.equal(linkedAccount?.uid, 'cuenta-historica-sintetica');
+    assert.equal(linkedAccount?.personaId, 'persona-historica');
+    assert.equal((await storeA.getAuthLinkByFirebaseUid!('firebase-vinculado-sintetico'))?.cuentaUid, 'cuenta-historica-sintetica');
+    assert.equal((await storeA.listAuthLinksByCuentaUid!('cuenta-historica-sintetica')).length, 1);
+    assert.equal((await storeA.listAuthLinksByPersonaId!('persona-historica')).length, 1);
+    assert.ok((await storeA.listAccountsAdmin!()).some((c) => c.uid === 'cuenta-historica-sintetica'));
+    assert.equal(await storeA.resolveAuthenticatedAccountByFirebaseUid!('firebase-desconocido'), null);
+    assert.deepEqual((await directRef.get()).data(), directData);
+    assert.deepEqual((await linkedRef.get()).data(), linkedData);
+    assert.deepEqual((await linkRef.get()).data(), linkData);
+    // Operación explícita de vínculo: atómica, idempotente y sin tocar la cuenta.
+    const newLink = await storeA.linkLegacyAccountToFirebaseAuth!({ firebaseUid: 'firebase-nuevo-sintetico', cuentaUid: 'cuenta-historica-sintetica', linkedByAdminUid: 'admin-sintetico' });
+    assert.equal(newLink.personaId, 'persona-historica');
+    const linkCreated = await rawDb.doc('auth_links/firebase-nuevo-sintetico').get();
+    await storeA.linkLegacyAccountToFirebaseAuth!({ firebaseUid: 'firebase-nuevo-sintetico', cuentaUid: 'cuenta-historica-sintetica', linkedByAdminUid: 'otro-admin' });
+    assert.deepEqual((await rawDb.doc('auth_links/firebase-nuevo-sintetico').get()).data(), linkCreated.data());
+    await assert.rejects(storeB.linkLegacyAccountToFirebaseAuth!({ firebaseUid: 'firebase-nuevo-sintetico', cuentaUid: 'cuenta-firebase-sintetica', linkedByAdminUid: 'otro-admin' }), { code: 'LINK_CONFLICT_OTHER_ACCOUNT' });
+    assert.deepEqual((await rawDb.doc('auth_links/firebase-nuevo-sintetico').get()).data(), linkCreated.data());
+    assert.deepEqual((await linkedRef.get()).data(), linkedData);
+    await rawDb.doc('auth_links/firebase-vinculo-invalido').set({ cuentaUid: '../invalida' });
+    await assert.rejects(storeA.resolveAuthenticatedAccountByFirebaseUid!('firebase-vinculo-invalido'), { code: 'AUTH_LINK_INVALID' });
 
     check(storeA.isFirebaseAdminReady, 'storeA debe estar respaldado por Firebase Admin SDK');
     check(storeB.isFirebaseAdminReady, 'storeB debe estar respaldado por Firebase Admin SDK');
@@ -650,6 +723,23 @@ async function runSuite(): Promise<void> {
     } finally {
       await new Promise<void>((resolve) => httpAdminSrv.close(() => resolve()));
     }
+
+    // Fallar tras el primer lote de borrado: otra instancia solo puede
+    // recuperar el respaldo de emergencia, nunca iniciar otra restauración.
+    let partial: any;
+    try {
+      await storeA.restoreBackupByUnitAdmin('bkp-us-target-emu', { uid: 'admin-emu', nombre: 'Admin Emulador' }, {
+        onBeforeBatchCommit: async ({ phase, batchIndex }) => {
+          if (phase === 'DELETE' && batchIndex === 2) throw new Error('fallo sintético después del primer lote');
+        },
+      });
+    } catch (err) { partial = err; }
+    checkEqual(partial?.code, 'RESTORE_PARTIAL_FAILURE', 'Fallo real por lotes informa estado parcial');
+    checkEqual((await rawDb.collection('operaciones_criticas').doc('restauracion').get()).data()?.estado, 'RECUPERACION', 'Bloqueo permanece activo para recuperación');
+    await assert.rejects(storeB.restoreBackupByUnitAdmin('bkp-us-target-emu', { uid: 'admin-emu', nombre: 'Admin Emulador' }), /restauración en curso/i);
+    const recuperacionParcial = await storeB.restoreBackupByUnitAdmin(partial.backupEmergenciaId, { uid: 'admin-emu', nombre: 'Admin Emulador' });
+    check(recuperacionParcial.success, 'La otra instancia recupera desde el respaldo de emergencia exacto');
+    checkEqual((await rawDb.collection('operaciones_criticas').doc('restauracion').get()).exists, false, 'La recuperación completa libera el bloqueo');
 
     // Subprueba 4B: Restauración real sobre dataset > 1 MiB -> crea respaldo de emergencia FRAGMENTADO en Firestore
     const restoreRes = await storeA.restoreBackupByUnitAdmin('bkp-us-target-emu', {

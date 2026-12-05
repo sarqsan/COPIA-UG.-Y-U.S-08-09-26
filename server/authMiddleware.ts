@@ -11,16 +11,11 @@ import {
   type DataProtectionAcceptanceRecord,
 } from '../src/constants/proteccionDatosAviso.js';
 import { BLOQUEO_AVISO_PRIVACIDAD_Y_ALIAS_ACCESO_ACTIVO } from '../src/constants/featureFlags.js';
+import { requiresInitialCredentialChange } from '../src/utils/initialCredentialPolicy.js';
 
 import {
-  runWithZeroIamAuthContext,
-  type ZeroIamRequestAuthContext,
-} from './zeroIamServerStore.js';
-import {
   FirebaseIdTokenVerificationError,
-  getConfiguredFirebaseProjectId,
-  verifyFirebaseIdTokenZeroIam,
-  type VerifyFirebaseIdTokenOptions,
+  type VerifiedFirebaseIdToken,
 } from './firebaseIdTokenVerifier.js';
 
 export interface AuthenticatedRequest extends Request {
@@ -150,10 +145,23 @@ export function extractBearerToken(req: Request): string | null {
   return null;
 }
 
+export interface RequestAuthContext {
+  firebaseIdToken: string;
+  firebaseUid: string;
+  cuentaUid?: string;
+  rol?: 'ADMIN' | 'USUARIO';
+  personaId?: string | null;
+  tipoServicio?: 'GUARDIA' | 'US';
+}
+
 export interface AuthMiddlewareDeps {
   /** Activa el modo Zero-IAM estricto: exige exclusivamente Firebase ID Token RS256 (sin JWT propio/cookies) */
   zeroIamMode?: boolean;
-  zeroIamVerifyOptions?: VerifyFirebaseIdTokenOptions;
+  /** Adaptador de compatibilidad del almacén legado; Admin no lo necesita. */
+  runWithRequestAuthContext?: <T>(ctx: RequestAuthContext, fn: () => T) => T;
+  verifyNativeFirebaseIdToken?: (token: string) => Promise<VerifiedFirebaseIdToken>;
+  /** Restringe la identidad verificada antes de cualquier lectura de cuenta. */
+  allowVerifiedFirebaseUid?: (uid: string) => boolean;
   resolveZeroIamAccount?: (
     firebaseUid: string
   ) => Promise<{
@@ -213,10 +221,8 @@ export function createRequireAuthMiddleware(deps: AuthMiddlewareDeps = {}) {
     if (deps.zeroIamMode && deps.resolveZeroIamAccount) {
       let verified;
       try {
-        verified = await verifyFirebaseIdTokenZeroIam(token, {
-          projectId: getConfiguredFirebaseProjectId(),
-          ...(deps.zeroIamVerifyOptions || {}),
-        });
+        if (!deps.verifyNativeFirebaseIdToken) throw new FirebaseIdTokenVerificationError('CERTS_UNAVAILABLE', 'Verificador Firebase no configurado.');
+        verified = await deps.verifyNativeFirebaseIdToken(token);
       } catch (err: any) {
         const code =
           err instanceof FirebaseIdTokenVerificationError ? err.code : 'INVALID_TOKEN';
@@ -229,22 +235,31 @@ export function createRequireAuthMiddleware(deps: AuthMiddlewareDeps = {}) {
           },
           deps.persistAudit
         );
-        return res.status(401).json({
+        return res.status(code === 'CERTS_UNAVAILABLE' ? 503 : 401).json({
           success: false,
           code,
           error:
-            code === 'TOKEN_EXPIRED'
+            code === 'CERTS_UNAVAILABLE'
+              ? 'No se pudo verificar la sesión en este momento.'
+              : code === 'TOKEN_EXPIRED'
               ? 'Tu sesión ha expirado. Vuelve a iniciar sesión.'
               : 'Sesión inválida o no verificada. Vuelve a iniciar sesión.',
         });
       }
 
-      const initialCtx: ZeroIamRequestAuthContext = {
+      if (deps.allowVerifiedFirebaseUid && !deps.allowVerifiedFirebaseUid(verified.uid)) {
+        return res.status(403).json({
+          success: false, code: 'MAINTENANCE_MODE', error: 'Acceso reservado durante el mantenimiento.',
+        });
+      }
+
+      const initialCtx: RequestAuthContext = {
         firebaseIdToken: token,
         firebaseUid: verified.uid,
       };
 
-      return runWithZeroIamAuthContext(initialCtx, async () => {
+      const run = deps.runWithRequestAuthContext ?? (<T>(_ctx: RequestAuthContext, fn: () => T): T => fn());
+      return run(initialCtx, async () => {
         try {
           const account = await deps.resolveZeroIamAccount!(verified.uid);
           if (!account) {
@@ -377,7 +392,7 @@ export function createRequireAuthMiddleware(deps: AuthMiddlewareDeps = {}) {
           };
           req.rawAuthToken = token;
 
-          if (account.requiereCambioCredenciales && !isPathAllowedBeforePasswordChange(req, effectiveRol)) {
+          if (requiresInitialCredentialChange(account) && !isPathAllowedBeforePasswordChange(req, effectiveRol)) {
             recordSecurityAudit(
               req,
               {
@@ -546,7 +561,7 @@ export function createRequireAuthMiddleware(deps: AuthMiddlewareDeps = {}) {
           error: 'Tus credenciales fueron modificadas. Inicia sesión nuevamente.',
         });
       }
-      if (accountState?.requiereCambioCredenciales && !isPathAllowedBeforePasswordChange(req, payload.rol)) {
+      if (requiresInitialCredentialChange({ rol: payload.rol, requiereCambioCredenciales: accountState?.requiereCambioCredenciales }) && !isPathAllowedBeforePasswordChange(req, payload.rol)) {
         recordSecurityAudit(
           req,
           {

@@ -1,22 +1,6 @@
-const mockStorage: Record<string, string> = {};
-(global as any).localStorage = {
-  getItem: (key: string) => mockStorage[key] || null,
-  setItem: (key: string, val: string) => { mockStorage[key] = val; },
-  removeItem: (key: string) => { delete mockStorage[key]; },
-  clear: () => { Object.keys(mockStorage).forEach((k) => delete mockStorage[k]); },
-};
-(global as any).window = {
-  localStorage: (global as any).localStorage,
-  dispatchEvent: () => true,
-};
-
-import { aprobarSolicitudAdmin, setMemorySolicitudesTest } from '../src/services/cambiosService';
-import {
-  getCuadrantes,
-  getServiciosByCuadranteId,
-  setMemoryCuadrantesTest,
-  setMemoryServiciosTest,
-} from '../src/services/cuadranteService';
+import { MockDb } from './helpers/mockAprobacionDb';
+import { aprobarCambioTransaccional } from '../server/aprobacionCambioTransaccional';
+import { crearAceptacionAcuerdo } from '../server/aceptacionAcuerdoCambio';
 import { CuadranteMaestro, Persona, SolicitudCambio } from '../src/types';
 
 console.log('======================================================================');
@@ -108,36 +92,36 @@ async function run() {
   ];
 
   // El cuadrante U.S. aparece ANTES en caché por fechaCreacion más reciente
-  // y cubre la misma fecha 2026-11-25 que el cuadrante U.G.
+  // y cubre la misma fecha 2099-11-25 que el cuadrante U.G.
   const cuadranteUSReciente: CuadranteMaestro = {
     id: 'cuadrante-us-nov-2026',
     nombre: 'Cuadrante U.S. Noviembre 2026',
-    fechaInicio: '2026-11-01',
-    fechaFin: '2026-11-30',
+    fechaInicio: '2099-11-01',
+    fechaFin: '2099-11-30',
     tipoServicio: 'US',
     estado: 'CONFIRMADO',
-    fechaCreacion: '2026-11-10T10:00:00.000Z',
-    fechaModificacion: '2026-11-10T10:00:00.000Z',
+    fechaCreacion: '2099-11-10T10:00:00.000Z',
+    fechaModificacion: '2099-11-10T10:00:00.000Z',
     modificadoPorUid: 'admin-1',
   } as any;
 
   const cuadranteUG: CuadranteMaestro = {
     id: 'cuadrante-ug-nov-2026',
     nombre: 'Cuadrante U.G. Noviembre 2026',
-    fechaInicio: '2026-11-01',
-    fechaFin: '2026-11-30',
+    fechaInicio: '2099-11-01',
+    fechaFin: '2099-11-30',
     tipoServicio: 'GUARDIA',
     estado: 'CONFIRMADO',
-    fechaCreacion: '2026-10-20T10:00:00.000Z',
-    fechaModificacion: '2026-10-20T10:00:00.000Z',
+    fechaCreacion: '2099-10-20T10:00:00.000Z',
+    fechaModificacion: '2099-10-20T10:00:00.000Z',
     modificadoPorUid: 'admin-1',
   } as any;
 
   const serviciosUS: any[] = [
     {
-      id: 'srv-us-2026-11-25',
+      id: 'srv-us-2099-11-25',
       cuadranteId: 'cuadrante-us-nov-2026',
-      fecha: '2026-11-25',
+      fecha: '2099-11-25',
       esFinDeSemana: false,
       diurno: { titulares: [{ personaIdOriginal: 'us-1', personaIdReal: 'us-1' }], totalHoras: 12 },
       nocturno: { titulares: [{ personaIdOriginal: 'us-2', personaIdReal: 'us-2' }], totalHoras: 12 },
@@ -149,9 +133,9 @@ async function run() {
 
   const serviciosUG: any[] = [
     {
-      id: 'srv-ug-2026-11-25',
+      id: 'srv-ug-2099-11-25',
       cuadranteId: 'cuadrante-ug-nov-2026',
-      fecha: '2026-11-25',
+      fecha: '2099-11-25',
       esFinDeSemana: false,
       titulares: {
         rol1: [
@@ -170,16 +154,12 @@ async function run() {
     },
   ];
 
-  setMemoryCuadrantesTest([cuadranteUSReciente, cuadranteUG]);
-  setMemoryServiciosTest('cuadrante-us-nov-2026', serviciosUS);
-  setMemoryServiciosTest('cuadrante-ug-nov-2026', serviciosUG);
-
   const solUG: SolicitudCambio = {
     id: 'cambio-ug-25-nov',
     cuadranteId: 'cuadrante-ug-nov-2026',
     tipoServicio: 'GUARDIA',
-    servicioId: 'srv-ug-2026-11-25',
-    fechaServicio: '2026-11-25',
+    servicioId: 'srv-ug-2099-11-25',
+    fechaServicio: '2099-11-25',
     puesto: 'ROL 2',
     slotTipo: 'rol2_1',
     tipoCambio: 'SERVICIO',
@@ -193,45 +173,51 @@ async function run() {
     destinatarioEmpleo: 'ROL 2',
     destinatarioGrupo: 'U.G.',
     motivo: 'Cambio guardia U.G. 25 noviembre',
-    fechaSolicitud: '2026-11-14T10:48:00.000Z',
+    fechaSolicitud: '2099-11-14T10:48:00.000Z',
     estado: 'PENDIENTE_ADMIN',
+    firmaSolicitante: 'firma-a', firmaDestinatario: 'firma-b',
+    fechaFirmaSolicitante: '2026-01-01T00:00:00Z', fechaFirmaDestinatario: '2026-01-01T00:00:00Z',
+    fechaExpiracion: '2099-11-24T00:00:00Z',
     esValido: true,
   };
 
-  setMemorySolicitudesTest([solUG]);
-
-  // Incluso si por error la UI pasase servicios de U.S. mezclados en `servicios`, debe autorizar U.G. sin fallar
-  const res = await aprobarSolicitudAdmin({
-    solicitud: solUG,
-    adminInfo: { uid: 'admin-1', nombre: 'Arquero' },
-    cuadranteId: 'cuadrante-ug-nov-2026',
-    personas,
-    servicios: serviciosUS as any,
-  });
-
-  const srvsUGActualizados = await getServiciosByCuadranteId('cuadrante-ug-nov-2026');
-  const srvsUSActualizados = await getServiciosByCuadranteId('cuadrante-us-nov-2026');
-  const cuadrantesActualizados = await getCuadrantes();
-  const cUGActualizado = cuadrantesActualizados.find((c) => c.id === 'cuadrante-ug-nov-2026');
-  const cUSActualizado = cuadrantesActualizados.find((c) => c.id === 'cuadrante-us-nov-2026');
-
-  assert(res.success === true, `Autorización U.G. exitosa sin error 'reading rol1': ${res.message}`);
-  assert(
-    srvsUGActualizados[0].titulares.rol2[0].personaIdReal === 'ug-dest',
-    'El titular ROL 2 del día 2026-11-25 en U.G. se actualiza correctamente a ug-dest'
-  );
-  assert(
-    (srvsUSActualizados[0] as any).diurno.titulares[0].personaIdReal === 'us-1',
-    'El cuadrante U.S. del día 2026-11-25 permanece completamente intacto'
-  );
-  assert(
-    !cUSActualizado?.metricasEquilibrio,
-    'El cuadrante U.S. no recibe métricas de U.G.'
-  );
-  assert(
-    Boolean(cUGActualizado?.metricasEquilibrio),
-    'El cuadrante U.G. sí recalcula sus métricas correctamente'
-  );
+  // Base transaccional sintética: ambas unidades coexisten en las mismas
+  // fechas. Solo se leen/escriben los servicios de la unidad de la solicitud.
+  const db = new MockDb();
+  db.docs.set('cuentas/admin-1', { uid: 'admin-1', rol: 'ADMIN', activo: true });
+  personas.forEach(p => db.docs.set(`personas/${p.id}`, p));
+  const periodo = { fechaInicio: '2099-11-24', fechaFin: '2099-11-26' };
+  db.docs.set(`cuadrantes/${cuadranteUG.id}`, { ...cuadranteUG, ...periodo });
+  db.docs.set(`cuadrantes/${cuadranteUSReciente.id}`, { ...cuadranteUSReciente, ...periodo });
+  for (const dia of ['24', '25', '26']) {
+    const fecha = `2099-11-${dia}`;
+    const ug = dia === '25' ? serviciosUG[0] : {
+      id: `ug-${dia}`, cuadranteId: cuadranteUG.id, fecha,
+      titulares: { rol1: [], rol2: [] }, imaginarias: {},
+    };
+    const us = dia === '25' ? serviciosUS[0] : {
+      id: `us-${dia}`, cuadranteId: cuadranteUSReciente.id, fecha,
+      diurno: { titulares: [] }, nocturno: { titulares: [] },
+    };
+    db.docs.set(`cuadrantes/${cuadranteUG.id}/servicios/${ug.id}`, ug);
+    db.docs.set(`cuadrantes/${cuadranteUSReciente.id}/servicios/${us.id}`, us);
+  }
+  db.docs.set(`solicitudes_cambio/${solUG.id}`, solUG);
+  for (const [rol, pid] of [['SOLICITANTE', solUG.solicitantePersonaId], ['DESTINATARIO', solUG.destinatarioPersonaId]] as const) {
+    db.docs.set(`solicitudes_cambio/${solUG.id}/aceptaciones_acuerdo/${rol.toLowerCase()}`,
+      crearAceptacionAcuerdo(solUG, rol, pid, `uid-${pid}`, '2026-01-01T00:00:00Z'));
+  }
+  const antesUS = structuredClone([...db.docs.entries()].filter(([path]) => path.startsWith(`cuadrantes/${cuadranteUSReciente.id}`)));
+  const res = await aprobarCambioTransaccional(db as any, solUG.id, { uid: 'admin-1', nombre: 'Administración' });
+  const srvUG = db.docs.get(`cuadrantes/${cuadranteUG.id}/servicios/${serviciosUG[0].id}`)!;
+  const cUG = db.docs.get(`cuadrantes/${cuadranteUG.id}`)!;
+  const despuesUS = [...db.docs.entries()].filter(([path]) => path.startsWith(`cuadrantes/${cuadranteUSReciente.id}`));
+  assert(res.solicitud.estado === 'APROBADA_ADMIN', 'Autorización transaccional U.G. exitosa con U.S. coexistiendo');
+  assert(srvUG.titulares.rol2[0].personaIdReal === 'ug-dest', 'El titular real U.G. queda actualizado');
+  assert(srvUG.titulares.rol2[0].personaIdOriginal === 'ug-sanchez', 'Se conserva el titular original U.G.');
+  assert(JSON.stringify(antesUS) === JSON.stringify(despuesUS), 'El cuadrante U.S. completo permanece intacto');
+  assert(Boolean(cUG.metricasEquilibrio), 'El cuadrante U.G. recalcula sus métricas');
+  assert(!db.docs.get(`cuadrantes/${cuadranteUSReciente.id}`)?.metricasEquilibrio, 'U.S. no recibe métricas U.G.');
 
   console.log('======================================================================');
   console.log(`📊 RESULTADOS: ${passed} superados de ${passed + failed} tests (${failed} fallos)`);

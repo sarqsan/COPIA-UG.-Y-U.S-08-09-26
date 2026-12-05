@@ -1,5 +1,6 @@
-import { collection, doc, getDocs, setDoc, updateDoc, query, where } from 'firebase/firestore';
+import { collection, doc, getDocs, getDocsFromServer, setDoc, updateDoc, query, where } from 'firebase/firestore';
 import { db } from '../firebase/config';
+import { MAINTENANCE_MODE } from '../constants/maintenance';
 import { Persona } from '../types';
 import { ServicioDiaUS, AusenciaDiaUS } from '../types/usTypes';
 import { formatearFechaVisual } from './ausenciasUSService';
@@ -113,6 +114,15 @@ export const registrarImaginariaActivadaUS = async (params: {
  * Obtiene todas las imaginarias activadas registradas en el sistema.
  */
 export const getImaginariasActivadasUS = async (): Promise<RegistroImaginariaActivadaUS[]> => {
+  if (MAINTENANCE_MODE) {
+    // Para publicar, una lista vacía del servidor es autoritativa. Nunca
+    // sustituirla por una caché antigua ni continuar si no hay conexión.
+    const snap = await getDocsFromServer(collection(db, FIRESTORE_COLLECTION));
+    if (snap.metadata.fromCache || snap.metadata.hasPendingWrites || snap.docs.some(d => d.metadata.hasPendingWrites)) {
+      throw new Error('No se pueden verificar las imaginarias en el servidor.');
+    }
+    return snap.docs.map(d => d.data() as RegistroImaginariaActivadaUS);
+  }
   loadCache();
   try {
     const snap = await getDocs(collection(db, FIRESTORE_COLLECTION));

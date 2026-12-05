@@ -38,7 +38,8 @@ export async function seedSyntheticData() {
       fechaCreacion: ts,
       fechaActualizacion: ts,
     });
-    // Proyección minimizada que lee el directorio operativo de usuarios ordinarios
+    // Proyección heredada sin identidad: solo para las pruebas de reglas y regresión.
+    // El servidor Admin debe obtener la identidad de la ficha original, sin sincronizarla.
     batch.set(db.collection('directorio_operativo').doc(p.id), {
       id: p.id,
       empleo: p.empleo,
@@ -85,6 +86,11 @@ export async function seedSyntheticData() {
   }
 
   if (process.env.E2E_MAINTENANCE === 'true') {
+    batch.set(db.collection('cuentas').doc('e2e-uid-admin-otro'), {
+      id: 'e2e-uid-admin-otro', uid: 'e2e-uid-admin-otro', nombre: 'ZZ E2E Otro Admin',
+      username: 'e2eotheradmin', email: 'e2eotro@grupo.local', rol: 'ADMIN', activo: true,
+      tipoServicio: 'GUARDIA', requiereCambioCredenciales: false, mfaEnabled: false,
+    });
     // Datos sintéticos actuales, únicamente en el emulador, para verificar que
     // la interfaz ADMIN consulta cuadrantes y patrullas durante mantenimiento.
     const fecha = ts.slice(0, 10);
@@ -92,7 +98,8 @@ export async function seedSyntheticData() {
       id: 'e2e-maint-cuadrante', cicloId: 'E2E-2026-A',
       nombre: 'ZZ E2E Cuadrante actualizado', tipoServicio: 'GUARDIA', grupo: 'U.G.',
       fechaInicio: fecha, fechaFin: fecha, totalDias: 1, totalPersonas: 1,
-      totalRol1: 1, totalRol2: 0, estado: 'ACTIVO', metricasEquilibrio: {},
+      // Las ediciones transaccionales exigen un cuadrante confirmado.
+      totalRol1: 1, totalRol2: 0, estado: 'CONFIRMADO', metricasEquilibrio: {},
       fechaCreacion: ts, creadoPorUid: 'e2e-uid-admin',
     });
     const asignacion = (id, empleo) => ({

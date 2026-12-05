@@ -175,6 +175,8 @@ export interface CuadranteSimulacionUSResult {
     motivo: string;
   }>;
   planNavidad?: any;
+  /** Fotografía local de la fuente de ausencias usada en la simulación. */
+  firmaAusenciasOrigen?: string;
 }
 
 /**

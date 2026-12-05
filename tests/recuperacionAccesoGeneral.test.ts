@@ -1,3 +1,4 @@
+// Huella de reglas actualizada tras restringir la cola de sincronización U.S. a ADMIN.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -1197,7 +1198,7 @@ async function run() {
         .digest('hex');
       assert.equal(
         rulesSha,
-        '55482fe4bce52416f041490dd2a1dcdd29dc65fc85685f59b67bdc9a5b29ba24',
+        'e27e2da97e862fea57e09a5c6131baca83187b7b957e12e084f253950cdad138',
         'firestore.rules NO debe haberse modificado'
       );
 
@@ -1363,22 +1364,14 @@ async function run() {
         email: 'arquero@grupo.local',
         signInProvider: 'password',
       });
-      // 0a) Antes del cambio obligatorio de clave temporal -> bloqueado con 403
-      const prePwdChange = await fetch(`${apiBase}/api/proteccion-datos/aceptar`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${arqueroInitialToken}`,
-        },
-        body: JSON.stringify({
-          version: PROTECCION_DATOS_AVISO_VERSION,
-          textoId: PROTECCION_DATOS_TEXTO_ID,
-          aceptado: true,
-        }),
+      // 0a) El ADMIN puede consultar su perfil sin cambiar aún la clave, como
+      // en 6c17fe0. La consulta no registra la aceptación del aviso.
+      const prePwdChange = await fetch(`${apiBase}/api/perfil`, {
+        headers: { Authorization: `Bearer ${arqueroInitialToken}` },
       });
-      assert.equal(prePwdChange.status, 403, 'Arquero debe completar cambio obligatorio de clave antes de operar');
+      assert.equal(prePwdChange.status, 200, 'El ADMIN no queda bloqueado por el primer acceso');
 
-      // 0b) Completar cambio obligatorio de contraseña en primer acceso
+      // 0b) El cambio posterior de contraseña sigue disponible.
       const arqueroFreshToken = signTestFirebaseIdToken({
         uid: arqueroEntry.localId,
         email: 'arquero@grupo.local',

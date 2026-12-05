@@ -1,3 +1,4 @@
+// Huella de reglas actualizada tras restringir la cola de sincronización U.S. a ADMIN.
 /**
  * SUITE DE AUTENTICACIÓN CLIENTE FIREBASE AUTH + VERIFICACIÓN RS256 ZERO-IAM
  *
@@ -116,6 +117,7 @@ function signTestFirebaseIdToken(params: {
 
 async function startMockFirestoreRest() {
   const docs = new Map<string, Record<string, any>>();
+  const requests: string[] = [];
   const docPrefix = `/v1/projects/${TEST_PROJECT_ID}/databases/${TEST_DB_ID}/documents`;
 
   const formatDoc = (relPath: string, data: Record<string, any>) => ({
@@ -159,6 +161,7 @@ async function startMockFirestoreRest() {
     });
 
   const server = http.createServer(async (req, res) => {
+    requests.push(`${req.method} ${req.url}`);
     try {
       const authHeader = String(req.headers.authorization || '');
       if (!authHeader.startsWith('Bearer ')) {
@@ -331,6 +334,7 @@ async function startMockFirestoreRest() {
   return {
     baseUrl: `http://127.0.0.1:${addr.port}`,
     docs,
+    requests,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
 }
@@ -842,9 +846,9 @@ async function run() {
 
       const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
       assert.ok(
-        appSrc.includes('currentCuenta.requiereCambioCredenciales') &&
+        appSrc.includes('requiresInitialCredentialChange(currentCuenta)') &&
           appSrc.includes('forcedInitialAccount'),
-        'App.tsx debe impedir entrar en la aplicación mientras requiereCambioCredenciales sea true'
+        'App.tsx debe aplicar la política de acceso inicial según el rol'
       );
 
       const resolvedAdmin = resolveTechnicalAuthIdentifier('Admin1');
@@ -898,7 +902,7 @@ async function run() {
       // docs/correccion-reglas-reversion-aviso-v4-2026-12-02.md y RG-05).
       assert.equal(
         rulesSha,
-        '55482fe4bce52416f041490dd2a1dcdd29dc65fc85685f59b67bdc9a5b29ba24',
+        'e27e2da97e862fea57e09a5c6131baca83187b7b957e12e084f253950cdad138',
         'firestore.rules no debe haber sido modificado'
       );
 
@@ -916,9 +920,9 @@ async function run() {
     });
 
     // ---------------------------------------------------------------------
-    // L-05: Primer acceso obligatorio ADMIN 1 (Admin1 / Admin1) -> bloqueo total -> cambio -> re-acceso
+    // L-05: ADMIN conserva acceso inicial como en la versión histórica y puede cambiar su clave
     // ---------------------------------------------------------------------
-    await test('L-05: Acceso inicial con Admin1/Admin1 exige cambio obligatorio, bloquea toda la aplicación antes del cambio, actualiza vía Firebase Client SDK sin enviar clave al servidor y permite acceso posterior conservando auth_links y resto de cuentas', async () => {
+    await test('L-05: ADMIN accede con credenciales iniciales, puede cambiarlas y conserva vínculos y cuentas', async () => {
       const cuentasBefore = [...mockFs.docs.keys()].filter((k) => k.startsWith('cuentas/')).length;
       const authLinksBefore = [...mockFs.docs.keys()].filter((k) => k.startsWith('auth_links/')).length;
       const linkBefore = JSON.stringify(mockFs.docs.get('auth_links/fb-admin-1-prod-uid'));
@@ -985,26 +989,24 @@ async function run() {
         clientAuthAdapter: buildMockLoginAdapter(),
       });
       assert.equal(firstLoginOk.success, true);
-      assert.equal(firstLoginOk.passwordChangeRequired, true);
+      assert.equal(firstLoginOk.passwordChangeRequired, false);
       assert.equal(firstLoginOk.cuenta?.uid, 'admin-1-uid');
       assert.equal(firstLoginOk.cuenta?.rol, 'ADMIN');
       assert.equal(firstLoginOk.cuenta?.requiereCambioCredenciales, true);
       const initialSessionToken = firstLoginOk.sessionToken!;
       assert.ok(initialSessionToken);
 
-      // 2) Imposibilidad de acceder al resto de la aplicación ANTES de cambiar la contraseña
-      const rAdminBlocked = await fetch(`${apiBase}/api/admin/indices/sincronizar`, {
-        method: 'POST',
+      // 2) El ADMIN histórico puede consultar rutas operativas antes del cambio.
+      // El indicador original se conserva: no se cambia ninguna cuenta al leer.
+      const rPerfil = await fetch(`${apiBase}/api/perfil`, {
         headers: { Authorization: `Bearer ${initialSessionToken}` },
       });
-      assert.equal(rAdminBlocked.status, 403);
-      assert.equal((await rAdminBlocked.json()).code, 'PASSWORD_CHANGE_REQUIRED');
-
-      const rUsRouteBlocked = await fetch(`${apiBase}/api/ausencias-us/resumen-operativo`, {
+      assert.equal(rPerfil.status, 200);
+      const rUs = await fetch(`${apiBase}/api/ausencias-us/resumen-operativo`, {
         headers: { Authorization: `Bearer ${initialSessionToken}` },
       });
-      assert.equal(rUsRouteBlocked.status, 403);
-      assert.equal((await rUsRouteBlocked.json()).code, 'PASSWORD_CHANGE_REQUIRED');
+      assert.equal(rUs.status, 200);
+      assert.equal(mockFs.docs.get('cuentas/admin-1-uid')?.requiereCambioCredenciales, true);
 
       // 3) La política de contraseñas impide mantener "Admin1" o cualquier clave que contenga el usuario
       assert.equal(
@@ -1020,7 +1022,7 @@ async function run() {
         true
       );
 
-      // 4) Cambio obligatorio de contraseña mediante Firebase Client SDK (cero contraseñas al servidor)
+      // 4) Cambio voluntario mediante Firebase Client SDK (cero contraseñas al servidor)
       const changeBodiesSentToServer: Array<Record<string, any>> = [];
       tokenEpochOffset = 10;
       const changeRes = await changePasswordViaServer({
@@ -1356,6 +1358,57 @@ async function run() {
         false,
         'AuthContext no debe emparejar cuentas Google por correo electrónico'
       );
+    });
+    await test('L-07: mantenimiento verifica UID Firebase y ADMIN, rechaza otro ADMIN, usuario, anónimo y tokens falsos', async () => {
+      const prevMode = process.env.MAINTENANCE_MODE;
+      const prevOwner = process.env.MAINTENANCE_OWNER_FIREBASE_UID;
+      const now = Math.floor(Date.now() / 1000) + 30;
+      const ownerToken = signTestFirebaseIdToken({ sub: 'fb-admin-1-prod-uid', email: 'admin1@grupo.local', iat: now, auth_time: now, exp: now + 3600 });
+      const otherToken = signTestFirebaseIdToken({ sub: 'fb-other-admin', email: 'otro@grupo.local' });
+      const userToken = signTestFirebaseIdToken({ sub: 'fb-ug-01-uid', email: 'agente_ug_1@grupo.local' });
+      const forged = signTestFirebaseIdToken({ sub: 'fb-admin-1-prod-uid', privateKey: foreignPrivateKey });
+      mockFs.docs.set('cuentas/other-admin', { uid: 'other-admin', rol: 'ADMIN', activo: true, username: 'otro', nombre: 'TEST', tipoServicio: 'GUARDIA' });
+      mockFs.docs.set('auth_links/fb-other-admin', { firebaseUid: 'fb-other-admin', cuentaUid: 'other-admin', activo: true, rol: 'ADMIN' });
+      const callLogin = (token: string, totpCode?: string) => fetch(`${apiBase}/api/auth/login`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ firebaseIdToken: token, totpCode }),
+      });
+      try {
+        process.env.MAINTENANCE_MODE = 'true';
+        delete process.env.MAINTENANCE_OWNER_FIREBASE_UID;
+        assert.equal((await callLogin(ownerToken)).status, 503);
+        process.env.MAINTENANCE_OWNER_FIREBASE_UID = 'fb-admin-1-prod-uid';
+        assert.equal((await callLogin(forged)).status, 401);
+        const docsBefore = JSON.stringify([...mockFs.docs.entries()]);
+        assert.equal((await callLogin(otherToken)).status, 403);
+        assert.equal((await callLogin(userToken)).status, 403);
+        const readsBefore = mockFs.requests.length;
+        assert.equal((await fetch(`${apiBase}/api/perfil`, { headers: { Authorization: `Bearer ${otherToken}` } })).status, 403);
+        assert.equal((await fetch(`${apiBase}/api/perfil`, { headers: { Authorization: `Bearer ${userToken}` } })).status, 403);
+        assert.equal(mockFs.requests.length, readsBefore, 'UID ajeno se rechaza antes de consultar Firestore');
+        assert.equal((await fetch(`${apiBase}/api/perfil`, { headers: { Authorization: `Bearer ${forged}` } })).status, 401);
+        assert.equal((await fetch(`${apiBase}/api/perfil`)).status, 401);
+        assert.equal((await fetch(`${apiBase}/api/auth/refresh`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 503);
+        assert.equal(JSON.stringify([...mockFs.docs.entries()]), docsBefore, 'Las denegaciones no modifican cuentas ni vínculos');
+        const admin = mockFs.docs.get('cuentas/admin-1-uid')!;
+        assert.equal((await callLogin(ownerToken, computeTotpCode(String(admin.mfaSecret)))).status, 200);
+        assert.equal((await fetch(`${apiBase}/api/perfil`, { headers: { Authorization: `Bearer ${ownerToken}` } })).status, 200);
+        const priorAcceptance = JSON.stringify(mockFs.docs.get('aceptaciones_proteccion_datos/admin-1-uid') ?? null);
+        const attempt = await fetch(`${apiBase}/api/proteccion-datos/aceptar`, {
+          method: 'POST', headers: { Authorization: `Bearer ${ownerToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ aceptado: true, version: '2026-11-27-v4', textoId: 'aviso-proteccion-datos-ug-us-2026-11-27-v4' }),
+        });
+        assert.equal(attempt.status, 409);
+        assert.equal((await attempt.json() as any).code, 'MAINTENANCE_ACCEPTANCE_PAUSED');
+        assert.equal(JSON.stringify(mockFs.docs.get('aceptaciones_proteccion_datos/admin-1-uid') ?? null), priorAcceptance);
+        process.env.MAINTENANCE_OWNER_FIREBASE_UID = 'fb-ug-01-uid';
+        assert.equal((await callLogin(userToken)).status, 403, 'El UID propietario también debe vincularse a ADMIN');
+        assert.equal((await fetch(`${apiBase}/api/perfil`, { headers: { Authorization: `Bearer ${userToken}` } })).status, 403);
+      } finally {
+        if (prevMode === undefined) delete process.env.MAINTENANCE_MODE; else process.env.MAINTENANCE_MODE = prevMode;
+        if (prevOwner === undefined) delete process.env.MAINTENANCE_OWNER_FIREBASE_UID; else process.env.MAINTENANCE_OWNER_FIREBASE_UID = prevOwner;
+        mockFs.docs.delete('cuentas/other-admin');
+        mockFs.docs.delete('auth_links/fb-other-admin');
+      }
     });
   } finally {
     setAuthSessionToken(null);

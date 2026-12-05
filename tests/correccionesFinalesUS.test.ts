@@ -453,8 +453,7 @@ async function run() {
         'src/components/cambios/ResponderContraofertaModal.tsx',
         'src/components/cambios/VerDocumentoCambioModal.tsx',
         'src/components/cambios/DocumentosCambioSection.tsx',
-        // NOTA (2026-12): DetalleAprobacionCambioModal es exclusivo de ADMIN; por acuerdo de producto
-        // muestra los datos completos resueltos por personaId contra el directorio (ver nombreCompletoAdmin).
+        'src/components/cambios/DetalleAprobacionCambioModal.tsx',
         'src/components/ausencias/SolicitarAusenciaUSModal.tsx',
         'src/components/ausencias/DetalleDiasConsumidosModal.tsx',
         'src/services/excelUSCuadranteExport.ts',
@@ -467,7 +466,9 @@ async function run() {
         assert.ok(
           src.includes('getApprovedAliasUS') ||
             src.includes('resolveApprovedAliasById') ||
-            src.includes('getCuadranteDisplayAlias'),
+            src.includes('getCuadranteDisplayAlias') ||
+            src.includes('personalLabelOnScreen') ||
+            src.includes('personalLabelForScheduleOutput'),
           `${rel} debe usar los helpers de identidad visible U.S. (alias aprobado o nombre enmascarado)`
         );
       }

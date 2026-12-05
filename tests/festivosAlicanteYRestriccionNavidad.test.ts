@@ -252,7 +252,9 @@ async function runTests() {
     motivo: 'Asignado por administración de la U.S.',
     forzarPorAdmin: true,
     adminInfo: { uid: 'admin-01', nombre: 'Administrador Principal' },
-  });
+  }, async (_coleccion, _ausencia, avisos) => {
+    if (!avisos.some(aviso => aviso.esParaAdmin)) throw new Error('Falta aviso a Administración');
+  }, async () => []);
   assert(
     asignacionAdminNavidad.success,
     'El Administrador SÍ puede asignar permisos/vacaciones entre el 15 Dic y 15 Ene con forzarPorAdmin: true'

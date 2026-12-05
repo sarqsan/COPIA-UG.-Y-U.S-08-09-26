@@ -29,11 +29,10 @@ const mockStorage: Record<string, string> = {};
 };
 
 import {
-  solicitarAusenciaUS,
+  solicitarAusenciaUS as solicitarAusenciaUSReal,
   resolverSolicitudAusenciaUS,
-  modificarSolicitudAusenciaUS,
-  eliminarSolicitudAusenciaUS,
-  getSolicitudesAusenciaUS,
+  modificarSolicitudAusenciaUS as modificarSolicitudAusenciaUSReal,
+  eliminarSolicitudAusenciaUS as eliminarSolicitudAusenciaUSReal,
   limpiarTodasSolicitudesAusenciaUS,
 } from '../src/services/ausenciasUSService';
 import {
@@ -44,11 +43,45 @@ import {
   extraerEstadoContinuidadDesdeServiciosUS,
 } from '../src/services/cuadranteUSGeneratorService';
 import {
-  confirmarCuadrante,
+  setMemoryServiciosTest,
   getServiciosByCuadranteId,
 } from '../src/services/cuadranteService';
 import { calcularMetricasCuadranteUS } from '../src/services/cuadranteUSMetricsService';
 import { Persona } from '../src/types';
+import { actualizarAusenciasServicioUS } from '../src/utils/sincronizarAusenciaUS';
+
+// Persistencia explícitamente sintética: esta suite verifica cálculo y flujo;
+// la persistencia transaccional real se prueba con Firestore Emulator.
+const ausenciasSimuladas = new Map<string, any>();
+const anterioresSimulados = new Map<string, any>();
+let serviciosPublicados: any[] = [];
+let cuadranteSimulado = '';
+const leerSimulado = async () => [...ausenciasSimuladas.values()].filter(x => !x.eliminadoLogico).map(x => structuredClone(x));
+const altaSimulada: Parameters<typeof solicitarAusenciaUSReal>[1] = async (_coleccion, ausencia) => {
+  ausenciasSimuladas.set(ausencia.id, structuredClone(ausencia));
+};
+const actualizacionSimulada: NonNullable<Parameters<typeof modificarSolicitudAusenciaUSReal>[1]> = async (original, cambios) => {
+  const actual = ausenciasSimuladas.get(original.id);
+  if (!actual || actual.estado !== original.estado || actual.fechaInicio !== original.fechaInicio || actual.fechaFin !== original.fechaFin) throw new Error('Fotografía obsoleta');
+  anterioresSimulados.set(original.id, structuredClone(actual));
+  ausenciasSimuladas.set(original.id, { ...actual, ...structuredClone(cambios) });
+};
+const sincronizacionSimulada: NonNullable<Parameters<typeof modificarSolicitudAusenciaUSReal>[3]> = async id => {
+  const actual = ausenciasSimuladas.get(id);
+  const anterior = anterioresSimulados.get(id);
+  serviciosPublicados = serviciosPublicados.map(servicio => {
+    const ausencias = actualizarAusenciasServicioUS(servicio, { tipoAccion: actual.eliminadoLogico ? 'ELIMINAR' : 'MODIFICAR',
+      solicitudId: id, solicitudAnterior: anterior, solicitudNueva: actual.eliminadoLogico ? undefined : actual });
+    return ausencias ? { ...servicio, ausencias } : servicio;
+  });
+  if (cuadranteSimulado) setMemoryServiciosTest(cuadranteSimulado, serviciosPublicados as any);
+  return 'completada';
+};
+const solicitarAusenciaUS = (params: Parameters<typeof solicitarAusenciaUSReal>[0]) => solicitarAusenciaUSReal(params, altaSimulada, leerSimulado);
+const modificarSolicitudAusenciaUS = (params: Parameters<typeof modificarSolicitudAusenciaUSReal>[0]) => modificarSolicitudAusenciaUSReal(params, actualizacionSimulada, leerSimulado, sincronizacionSimulada);
+const eliminarSolicitudAusenciaUS = (params: Parameters<typeof eliminarSolicitudAusenciaUSReal>[0]) => eliminarSolicitudAusenciaUSReal(params, actualizacionSimulada, leerSimulado, sincronizacionSimulada);
+const getSolicitudesAusenciaUS = leerSimulado;
+
 
 let testsPass = 0;
 let testsFail = 0;
@@ -188,10 +221,11 @@ async function runSuite() {
     creadoPorNombre: adminInfo.nombre,
   });
 
-  const resConf = await confirmarCuadrante(simNov as any, adminInfo);
-  assert(resConf.success, 'Cuadrante de Noviembre confirmado y publicado');
-
   const cId = simNov.cuadrante.id;
+  cuadranteSimulado = cId;
+  serviciosPublicados = structuredClone(simNov.serviciosUS);
+  setMemoryServiciosTest(cId, serviciosPublicados as any);
+  assert(serviciosPublicados.length > 0, 'Servicios sintéticos preparados para la sincronización');
 
   // Modificar solicitud para añadir el día 2026-11-06 de nuevo y verificar que se propaga al cuadrante
   await modificarSolicitudAusenciaUS({

@@ -1,21 +1,35 @@
 import React, { useState, useEffect } from 'react';
+import { maskPersonalLabel } from '../../utils/personalDisplayPrivacy';
 import { PatrullaAuditLog } from '../../types/patrullaTypes';
 import { getPatrullasAuditLogs } from '../../services/patrullaService';
 import {
   X,
   History,
-  Shield,
   Search,
-  Filter,
-  User,
-  Clock,
-  Calendar,
 } from 'lucide-react';
 
 interface PatrullasAuditModalProps {
   isOpen: boolean;
   onClose: () => void;
 }
+
+/** La búsqueda solo consulta campos visibles, nunca detalles o motivos libres. */
+export const coincideFiltroAuditoriaPatrulla = (log: PatrullaAuditLog, texto: string): boolean => {
+  const q = texto.trim().toLowerCase();
+  return !q || String(log.numeroSecuencial).includes(q) || maskPersonalLabel(log.usuarioNombre).toLowerCase().includes(q);
+};
+
+export const PatrullaAuditContenido: React.FC<{ log: PatrullaAuditLog }> = ({ log }) => (
+  <>
+    <p className="text-slate-500 dark:text-slate-400 leading-relaxed">
+      El detalle libre se oculta para proteger los datos personales.
+    </p>
+    <div className="flex items-center gap-3 text-[10px] text-slate-400">
+      <span>Responsable: <strong className="text-slate-600 dark:text-slate-300">{maskPersonalLabel(log.usuarioNombre)}</strong></span>
+      {log.motivo && <span>Motivo libre oculto</span>}
+    </div>
+  </>
+);
 
 export const PatrullasAuditModal: React.FC<PatrullasAuditModalProps> = ({
   isOpen,
@@ -39,15 +53,7 @@ export const PatrullasAuditModal: React.FC<PatrullasAuditModalProps> = ({
 
   const logsFiltrados = logs.filter((log) => {
     if (filtroAccion !== 'TODAS' && log.accion !== filtroAccion) return false;
-    if (filtroTexto.trim()) {
-      const q = filtroTexto.toLowerCase();
-      const coincideNum = log.numeroSecuencial.toString().includes(q);
-      const coincideDetalle = log.detalles.toLowerCase().includes(q);
-      const coincideUsuario = log.usuarioNombre.toLowerCase().includes(q);
-      const coincideMotivo = log.motivo?.toLowerCase().includes(q);
-      return coincideNum || coincideDetalle || coincideUsuario || coincideMotivo;
-    }
-    return true;
+    return coincideFiltroAuditoriaPatrulla(log, filtroTexto);
   });
 
   const getAccionBadge = (accion: PatrullaAuditLog['accion']) => {
@@ -97,7 +103,7 @@ export const PatrullasAuditModal: React.FC<PatrullasAuditModalProps> = ({
             <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
             <input
               type="text"
-              placeholder="Buscar por número, usuario, motivo o detalle..."
+              placeholder="Buscar por número o responsable oculto..."
               value={filtroTexto}
               onChange={(e) => setFiltroTexto(e.target.value)}
               className="w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3 py-2 text-xs text-slate-800 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
@@ -148,26 +154,7 @@ export const PatrullasAuditModal: React.FC<PatrullasAuditModalProps> = ({
                   </span>
                 </div>
 
-                <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
-                  {log.detalles}
-                </p>
-
-                <div className="flex items-center gap-3 text-[10px] text-slate-400">
-                  <span>
-                    Responsable:{' '}
-                    <strong className="text-slate-600 dark:text-slate-300">
-                      {log.usuarioNombre}
-                    </strong>
-                  </span>
-                  {log.motivo && (
-                    <span>
-                      Motivo:{' '}
-                      <strong className="text-amber-600 dark:text-amber-400">
-                        {log.motivo}
-                      </strong>
-                    </span>
-                  )}
-                </div>
+                <PatrullaAuditContenido log={log} />
               </div>
             ))
           )}
