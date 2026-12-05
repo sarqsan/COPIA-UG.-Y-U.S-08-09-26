@@ -7282,10 +7282,10 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
   );
 
   // Confirmación explícita de términos: la identidad viene únicamente de la
-  // sesión verificada; el Admin SDK vuelve a comprobar cuenta, vínculo y ficha.
+  // sesión verificada; el almacén vuelve a comprobar cuenta, vínculo y ficha.
   app.get('/api/cambios/:id/acuerdo', requireAuth, requireDataProtection, rejectIfImpersonating,
     async (req: AuthenticatedRequest, res: Response) => {
-      if (store.storeMode !== 'firebase-admin' || !store.consultarAcuerdoCambio || !req.authUser?.firebaseUid) {
+      if (!['firebase-admin', 'zero-iam-firestore-rest'].includes(store.storeMode || '') || !store.consultarAcuerdoCambio || !req.authUser?.firebaseUid) {
         return res.status(503).json({ success: false, error: 'La consulta del acuerdo no está disponible.' });
       }
       try {
@@ -7298,7 +7298,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     });
   app.post('/api/cambios/:id/acuerdo/confirmar', requireAuth, requireDataProtection, rejectIfImpersonating,
     async (req: AuthenticatedRequest, res: Response) => {
-      if (store.storeMode !== 'firebase-admin' || !store.confirmarAcuerdoCambio || !req.authUser?.firebaseUid) {
+      if (!['firebase-admin', 'zero-iam-firestore-rest'].includes(store.storeMode || '') || !store.confirmarAcuerdoCambio || !req.authUser?.firebaseUid) {
         return res.status(503).json({ success: false, error: 'La confirmación del acuerdo no está disponible.' });
       }
       if (req.body?.confirmacionExplicita !== true || typeof req.body?.huellaMostrada !== 'string') {

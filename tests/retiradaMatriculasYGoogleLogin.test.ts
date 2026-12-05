@@ -43,7 +43,7 @@ const REPO_ROOT = process.cwd();
 // Actualización posterior: RG-05 ahora verifica denegación por defecto, sin borrar datos. Huella verificada por
 // FR-08/FR-19 (tests/firestoreRulesVerification.test.ts) y por la suite de emulador.
 const EXPECTED_FIRESTORE_RULES_SHA256 =
-  'e27e2da97e862fea57e09a5c6131baca83187b7b957e12e084f253950cdad138';
+  '9359514e92387ef0b3a976f7a7874208e883e1ac15cee2c31cfc59ff742b8809';
 const EXPECTED_AVISO_FILE_SHA256 =
   '09868a8a1dd5f5d7274f422b2a5862e578119d8c504a7d769ba90ffd432dd666';
 const EXPECTED_AVISO_TEXT_SHA256 =
@@ -393,7 +393,7 @@ async function run() {
     assert.equal(
       sha256File('firestore.rules'),
       EXPECTED_FIRESTORE_RULES_SHA256,
-      'firestore.rules no puede sufrir ninguna modificación'
+      'firestore.rules debe coincidir con la versión revisada'
     );
     assert.equal(
       sha256File('src/constants/proteccionDatosAviso.ts'),

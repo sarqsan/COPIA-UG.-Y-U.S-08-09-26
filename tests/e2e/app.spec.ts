@@ -269,6 +269,187 @@ test.describe('E2E gratuito Zero-IAM — Firestore REST bajo reglas', () => {
       });
     });
   }
+  for (const [unit, one, two, ownId, otherId, outsider] of [
+    ['GUARDIA', 'e2euguno', 'e2eugdos', 'e2e-p-gu1', 'e2e-p-gu2', 'e2euspe1'],
+    ['US', 'e2euspe1', 'e2euspe2', 'e2e-p-us1', 'e2e-p-us2', 'e2euguno'],
+  ] as const) {
+  test(`dos participantes ${unit} revisan y confirman términos sin IAM`, async ({ page, request }) => {
+    await withSyntheticChangeSchedule(unit, async db => {
+      const id = `e2e-zero-acuerdo-${unit.toLowerCase()}`;
+      const ref = db.collection('solicitudes_cambio').doc(id);
+      await ref.set({ id, estado: 'PENDIENTE_ADMIN', tipoServicio: unit, modalidad: 'CAMBIO_INDIVIDUAL',
+        cuadranteId: `e2e-change-${unit.toLowerCase()}`, servicioId: 'e2e-change-own', fechaServicio: '2099-01-05',
+        slotTipo: unit === 'US' ? 'diurno_1' : 'rol1_1', tipoCambio: 'SERVICIO', solicitantePersonaId: ownId, destinatarioPersonaId: otherId,
+        solicitanteNombre: 'ZZ E2E Uno', destinatarioNombre: 'ZZ E2E Dos', solicitanteGrupo: unit === 'US' ? 'US_SEGURIDAD' : 'U.G.', destinatarioGrupo: unit === 'US' ? 'US_SEGURIDAD' : 'U.G.',
+        fechaSolicitud: new Date().toISOString(), fechaExpiracion: new Date(Date.now() + 48 * 3600000).toISOString() });
+      const headers = (name: string) => ({ Authorization: `Bearer ${TOKENS[name].idToken}` });
+      try {
+        const url = `/api/cambios/${id}/acuerdo`;
+        expect((await request.get(url, { headers: headers(outsider) })).status()).not.toBe(200);
+        const first = await request.get(url, { headers: headers(one) });
+        expect(first.status(), await first.text()).toBe(200);
+        const firstData = await first.json();
+        expect(firstData.confirmado).toBe(false);
+        await login(page, one, TOKENS[one].password);
+        await page.getByRole('button', { name: /^Permutas/ }).click();
+        await page.getByRole('button', { name: 'Revisar y confirmar términos' }).click();
+        const dialog = page.getByRole('dialog', { name: 'Revisar y confirmar los términos' });
+        await expect(dialog.getByRole('button', { name: 'Confirmar estos términos' })).toBeDisabled();
+        await dialog.getByRole('checkbox').check();
+        await dialog.getByRole('button', { name: 'Confirmar estos términos' }).click();
+        await expect(dialog.getByText(/Tu confirmación para estos términos está registrada/)).toBeVisible();
+        const second = await request.get(url, { headers: headers(two) });
+        expect(second.status(), await second.text()).toBe(200);
+        const data = await second.json();
+        const confirmations = await Promise.all([0, 1].map(() => request.post(`${url}/confirmar`, { headers: headers(two), data: { confirmacionExplicita: true, huellaMostrada: data.huellaAcuerdo } })));
+        for (const response of confirmations) expect(response.status(), await response.text()).toBe(200);
+        expect((await ref.collection('aceptaciones_acuerdo').get()).size).toBe(2);
+        expect((await ref.collection('historial_aceptaciones_acuerdo').get()).size).toBe(2);
+        const receiptPath = `${EMULATOR_REST}/solicitudes_cambio/${id}/aceptaciones_acuerdo/destinatario`;
+        expect((await request.get(receiptPath, { headers: headers(one) })).status()).toBe(403);
+        expect((await request.delete(receiptPath, { headers: headers(two) })).status()).toBe(403);
+        const history = await ref.collection('historial_aceptaciones_acuerdo').get();
+        const historyPath = `${EMULATOR_REST}/solicitudes_cambio/${id}/historial_aceptaciones_acuerdo/${history.docs[0].id}`;
+        expect((await request.delete(historyPath, { headers: headers(one) })).status()).toBe(403);
+        await ref.update({ motivo: 'Términos cambiados' });
+        const stale = await request.post(`${url}/confirmar`, { headers: headers(two), data: { confirmacionExplicita: true, huellaMostrada: data.huellaAcuerdo } });
+        expect(stale.status()).toBe(409);
+        for (const who of [one, two]) {
+          const fresh = await request.get(url, { headers: headers(who) });
+          expect(fresh.status()).toBe(200);
+          const current = await fresh.json();
+          expect(current.confirmado).toBe(false);
+          expect((await request.post(`${url}/confirmar`, { headers: headers(who), data: { confirmacionExplicita: true, huellaMostrada: current.huellaAcuerdo } })).status()).toBe(200);
+        }
+        expect((await ref.collection('historial_aceptaciones_acuerdo').get()).size).toBe(4);
+        expect((await ref.get()).data()?.estado).toBe('PENDIENTE_ADMIN');
+      } finally {
+        for (const col of ['aceptaciones_acuerdo', 'historial_aceptaciones_acuerdo']) {
+          const docs = await ref.collection(col).get(); await Promise.all(docs.docs.map(d => d.ref.delete()));
+        }
+        await ref.delete();
+      }
+    });
+  });
+  }
+  test('acuerdo con cuenta histórica vinculada sin credenciales Admin', async ({ request }) => {
+    await withSyntheticChangeSchedule('GUARDIA', async db => {
+      const direct = db.collection('cuentas').doc('e2e-uid-gu1');
+      const legacy = db.collection('cuentas').doc('e2e-zero-legacy');
+      const link = db.collection('auth_links').doc('e2e-uid-gu1');
+      const original = (await direct.get()).data()!;
+      const ref = db.collection('solicitudes_cambio').doc('e2e-zero-legacy-sol');
+      const headers = { Authorization: `Bearer ${TOKENS.e2euguno.idToken}` };
+      const url = `/api/cambios/${ref.id}/acuerdo`;
+      try {
+        const seed = db.batch(); seed.delete(direct); seed.set(legacy, { ...original, id: legacy.id, uid: legacy.id });
+        seed.set(link, { firebaseUid: direct.id, cuentaUid: legacy.id, activo: true });
+        seed.set(ref, { id: ref.id, estado: 'PENDIENTE_ADMIN', tipoServicio: 'GUARDIA', cuadranteId: 'e2e-change-guardia',
+          servicioId: 'e2e-change-own', fechaServicio: '2099-01-05', slotTipo: 'rol1_1', solicitantePersonaId: 'e2e-p-gu1',
+          destinatarioPersonaId: 'e2e-p-gu2', fechaExpiracion: new Date(Date.now() + 48 * 3600000).toISOString() });
+        await seed.commit();
+        const terms = await request.get(url, { headers });
+        expect(terms.status(), await terms.text()).toBe(200);
+        const payload = { confirmacionExplicita: true, huellaMostrada: (await terms.json()).huellaAcuerdo };
+        const { FirestoreRestClient } = await import('../../server/firestoreRestClient');
+        const { acuerdoCambioZeroIam } = await import('../../server/zeroIamAcuerdoCambio');
+        const { runWithZeroIamAuthContext } = await import('../../server/firebaseRequestContext');
+        let intercepted = false;
+        const raceClient = new FirestoreRestClient({ projectId: PROJECT_ID, databaseId: manifest.database, emulatorHost: '127.0.0.1:8080',
+          fetchImpl: async (input, init) => {
+            if (!intercepted && String(input).includes(':commit')) { intercepted = true; await link.update({ activo: false }); }
+            return fetch(input, init);
+          } });
+        await expect(runWithZeroIamAuthContext({ firebaseUid: direct.id, cuentaUid: legacy.id, firebaseIdToken: TOKENS.e2euguno.idToken },
+          () => acuerdoCambioZeroIam(raceClient, { solicitudId: ref.id, cuentaUid: legacy.id, firebaseUid: direct.id }, payload.huellaMostrada))).rejects.toThrow();
+        expect(intercepted).toBe(true);
+        expect((await ref.collection('aceptaciones_acuerdo').get()).empty).toBe(true);
+        await link.update({ activo: true });
+        const first = await request.post(`${url}/confirmar`, { headers, data: payload });
+        expect(first.status(), await first.text()).toBe(200);
+        const second = await request.post(`${url}/confirmar`, { headers, data: payload });
+        expect(second.status(), await second.text()).toBe(200);
+        expect((await ref.collection('historial_aceptaciones_acuerdo').get()).size).toBe(1);
+        expect((await ref.collection('aceptaciones_acuerdo').doc('solicitante').get()).data()?.cuentaUid).toBe(legacy.id);
+      } finally {
+        await direct.set(original); await link.delete(); await legacy.delete();
+        for (const col of ['aceptaciones_acuerdo', 'historial_aceptaciones_acuerdo']) {
+          const docs = await ref.collection(col).get(); await Promise.all(docs.docs.map(d => d.ref.delete()));
+        }
+        await ref.delete();
+      }
+    });
+  });
+  test('acuerdos: carreras, suplantación y constancias falsas fallan cerradas', async ({ request }) => {
+    const { FirestoreRestClient } = await import('../../server/firestoreRestClient');
+    const { acuerdoCambioZeroIam } = await import('../../server/zeroIamAcuerdoCambio');
+    const { runWithZeroIamAuthContext } = await import('../../server/firebaseRequestContext');
+    await withSyntheticChangeSchedule('GUARDIA', async db => {
+      const ref = db.collection('solicitudes_cambio').doc('e2e-zero-races');
+      const uid = 'e2e-uid-gu1';
+      const personId = 'e2e-p-gu1';
+      const base = { id: ref.id, estado: 'PENDIENTE_ADMIN', tipoServicio: 'GUARDIA', modalidad: 'CAMBIO_INDIVIDUAL',
+        cuadranteId: 'e2e-change-guardia', servicioId: 'e2e-change-own', fechaServicio: '2099-01-05', slotTipo: 'rol1_1',
+        solicitantePersonaId: personId, destinatarioPersonaId: 'e2e-p-gu2', fechaExpiracion: new Date(Date.now() + 48 * 3600000).toISOString() };
+      const accountRef = db.collection('cuentas').doc(uid);
+      const personRef = db.collection('personas').doc(personId);
+      const originalAccount = (await accountRef.get()).data()!;
+      const originalPerson = (await personRef.get()).data()!;
+      const auth = { firebaseIdToken: TOKENS.e2euguno.idToken, firebaseUid: uid, cuentaUid: uid };
+      const plain = new FirestoreRestClient({ projectId: PROJECT_ID, databaseId: manifest.database, emulatorHost: '127.0.0.1:8080' });
+      try {
+        for (const target of ['solicitud', 'cuenta', 'persona', 'restauracion'] as const) {
+          await ref.set(base);
+          const terms = await runWithZeroIamAuthContext(auth, () => acuerdoCambioZeroIam(plain, { solicitudId: ref.id, cuentaUid: uid, firebaseUid: uid }));
+          let intercepted = false;
+          const client = new FirestoreRestClient({ projectId: PROJECT_ID, databaseId: manifest.database, emulatorHost: '127.0.0.1:8080',
+            fetchImpl: async (input, init) => {
+              if (!intercepted && String(input).includes(':commit')) {
+                intercepted = true;
+                if (target === 'solicitud') await ref.update({ motivo: 'Cambio concurrente' });
+                if (target === 'cuenta') await accountRef.update({ activo: false });
+                if (target === 'persona') await personRef.update({ activo: false });
+                if (target === 'restauracion') await db.collection('operaciones_criticas').doc('restauracion').set({ estado: 'EJECUTANDO' });
+              }
+              return fetch(input, init);
+            } });
+          await expect(runWithZeroIamAuthContext(auth, () => acuerdoCambioZeroIam(client, { solicitudId: ref.id, cuentaUid: uid, firebaseUid: uid }, terms.huellaAcuerdo))).rejects.toThrow();
+          expect(intercepted).toBe(true);
+          expect((await ref.collection('aceptaciones_acuerdo').get()).empty).toBe(true);
+          expect((await ref.collection('historial_aceptaciones_acuerdo').get()).empty).toBe(true);
+          await accountRef.set(originalAccount); await personRef.set(originalPerson);
+          await db.collection('operaciones_criticas').doc('restauracion').delete();
+        }
+        await ref.set(base);
+        const fake = { version: 1, solicitudId: ref.id, personaId: 'e2e-p-gu2', cuentaUid: 'e2e-uid-gu2', parte: 'DESTINATARIO',
+          huellaAcuerdo: 'a'.repeat(64), aceptadoEn: new Date().toISOString(), sello: 'a'.repeat(64) };
+        const { encodeFirestoreFields } = await import('../../server/firestoreRestClient');
+        const denied = await request.patch(`${EMULATOR_REST}/solicitudes_cambio/${ref.id}/aceptaciones_acuerdo/destinatario`, {
+          headers: { Authorization: `Bearer ${TOKENS.e2euguno.idToken}` }, data: { fields: encodeFirestoreFields(fake) },
+        });
+        expect(denied.status()).toBe(403);
+        // Un participante puede introducir un registro propio falso directamente,
+        // pero el servidor jamás lo considera una aceptación válida sin el HMAC.
+        const genuineTerms = await request.get(`/api/cambios/${ref.id}/acuerdo`, { headers: { Authorization: `Bearer ${TOKENS.e2euguno.idToken}` } });
+        expect(genuineTerms.status()).toBe(200);
+        const forged = { ...fake, personaId: personId, cuentaUid: uid, parte: 'SOLICITANTE', huellaAcuerdo: (await genuineTerms.json()).huellaAcuerdo };
+        const ownWrite = await request.patch(`${EMULATOR_REST}/solicitudes_cambio/${ref.id}/aceptaciones_acuerdo/solicitante`, {
+          headers: { Authorization: `Bearer ${TOKENS.e2euguno.idToken}` }, data: { fields: encodeFirestoreFields(forged) },
+        });
+        expect(ownWrite.status()).toBe(200);
+        const result = await request.get(`/api/cambios/${ref.id}/acuerdo`, { headers: { Authorization: `Bearer ${TOKENS.e2euguno.idToken}` } });
+        expect(result.status()).toBe(200);
+        expect((await result.json()).confirmado).toBe(false);
+      } finally {
+        await accountRef.set(originalAccount); await personRef.set(originalPerson);
+        await db.collection('operaciones_criticas').doc('restauracion').delete();
+        for (const col of ['aceptaciones_acuerdo', 'historial_aceptaciones_acuerdo']) {
+          const docs = await ref.collection(col).get(); await Promise.all(docs.docs.map(d => d.ref.delete()));
+        }
+        await ref.delete();
+      }
+    });
+  });
   test('las reglas impiden aprobar directamente incluso con cuenta administradora', async ({ request }) => {
     await withSyntheticChangeSchedule('GUARDIA', async db => {
       const ref = db.collection('solicitudes_cambio').doc('e2e-free-no-bypass');
@@ -289,11 +470,6 @@ test.describe('E2E gratuito Zero-IAM — Firestore REST bajo reglas', () => {
     const admin = { Authorization: `Bearer ${TOKENS.e2eadmin.idToken}` };
     const noAuth = await request.get('/api/auth/me');
     expect(noAuth.status()).toBe(401);
-    const user = { Authorization: `Bearer ${TOKENS.e2euguno.idToken}` };
-    const terms = await request.get('/api/cambios/e2e-inexistente/acuerdo', { headers: user });
-    expect(terms.status()).toBe(503);
-    const confirmation = await request.post('/api/cambios/e2e-inexistente/acuerdo/confirmar', { headers: user, data: { confirmacionExplicita: true, huellaMostrada: 'ficticia' } });
-    expect(confirmation.status()).toBe(503);
     const approval = await request.post('/api/admin/cambios/e2e-inexistente/aprobar', { headers: admin, data: {} });
     expect(approval.status()).toBe(503);
     expect((await approval.json()).code).toBe('APROBACION_CAMBIO_NO_DISPONIBLE');

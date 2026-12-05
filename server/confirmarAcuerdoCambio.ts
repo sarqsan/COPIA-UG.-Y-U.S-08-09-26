@@ -21,11 +21,18 @@ async function leerContexto(db: Firestore, tx: Transaction, params: Identidad) {
     if (direct.exists || !link.exists || link.data()?.cuentaUid !== params.cuentaUid || link.data()?.activo === false) throw new Error('El vínculo de identidad ha cambiado.');
   }
   const personaSnap = await tx.get(db.collection('personas').doc(cuenta.personaId));
-  if (!personaSnap.exists || personaSnap.data()?.activo !== true || personaSnap.data()?.eliminadoLogico === true) throw new Error('La ficha participante no está activa.');
-  const sol = { ...solSnap.data(), id: solSnap.id } as SolicitudCambio;
+  return { solRef, ...validarDatosContextoAcuerdo(params, solSnap.id, solSnap.data()!, cuenta, personaSnap.data()) };
+}
+
+/** Validación común para ambos almacenes, con datos leídos en la transacción. */
+export function validarDatosContextoAcuerdo(params: Identidad, solicitudId: string, solicitud: Record<string, any>, cuenta: Record<string, any>, persona: Record<string, any> | undefined) {
+  if (!esId(params.solicitudId) || !esId(params.cuentaUid) || !esId(params.firebaseUid) || solicitudId !== params.solicitudId ||
+      !cuenta || cuenta.activo !== true || cuenta.eliminadoLogico === true || cuenta.accesoSuspendido === true || !esId(cuenta.personaId) || (cuenta.uid && cuenta.uid !== params.cuentaUid)) {
+    throw new Error('La solicitud o la cuenta participante no están disponibles.');
+  }
+  if (!persona || persona.activo !== true || persona.eliminadoLogico === true) throw new Error('La ficha participante no está activa.');
+  const sol = { ...solicitud, id: solicitudId } as SolicitudCambio;
   const terminos = datosAcuerdoCambio(sol);
-  // Rechazar datos malformados antes de mostrarlos o sellarlos. El navegador
-  // solo puede representar texto, números y valores ausentes sin ambigüedad.
   if (Object.values(terminos).some(value => value !== null && typeof value !== 'string' && (typeof value !== 'number' || !Number.isFinite(value))) ||
       !esId(sol.cuadranteId) || !esId(sol.servicioId) || !esId(sol.solicitantePersonaId) || !esId(sol.destinatarioPersonaId) ||
       typeof sol.slotTipo !== 'string' || !sol.slotTipo.trim() || typeof sol.fechaServicio !== 'string' || !sol.fechaServicio.trim()) {
@@ -37,7 +44,7 @@ async function leerContexto(db: Firestore, tx: Transaction, params: Identidad) {
   const parte: ParteAcuerdo = cuenta.personaId === sol.solicitantePersonaId ? 'SOLICITANTE'
     : cuenta.personaId === sol.destinatarioPersonaId ? 'DESTINATARIO' : (() => { throw new Error('La cuenta no participa en la solicitud.'); })();
   if (sol.solicitantePersonaId === sol.destinatarioPersonaId) throw new Error('Los participantes no son válidos.');
-  return { solRef, cuenta, sol, ahora, parte };
+  return { cuenta, sol, ahora, parte };
 }
 
 /** Lectura privada para mostrar los términos exactos antes de pedir confirmación. */

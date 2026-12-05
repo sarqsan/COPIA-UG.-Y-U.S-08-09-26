@@ -1,3 +1,4 @@
+import { acuerdoCambioZeroIam } from './zeroIamAcuerdoCambio.js';
 import crypto from 'crypto';
 import type { Persona } from '../src/types/index.js';
 import type {
@@ -375,6 +376,8 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
     }),
     storeMode: 'zero-iam-firestore-rest',
 
+    async consultarAcuerdoCambio(params) { return acuerdoCambioZeroIam(rest, params); },
+    async confirmarAcuerdoCambio(params) { return acuerdoCambioZeroIam(rest, params, params.huellaMostrada); },
     async resolveAuthenticatedAccountByFirebaseUid(firebaseUid: string) {
       const ctx = requireAuthCtx();
       const { targetUid, viaAuthLink } = await resolveAccountUidForFirebaseUid(
