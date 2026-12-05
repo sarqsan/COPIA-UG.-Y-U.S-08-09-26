@@ -105,6 +105,7 @@ async function main() {
       assert.equal((await db.collection('solicitudes_cambio').doc(race.solId).get()).data()?.estado, 'PENDIENTE_ADMIN');
       assert.equal((await db.collection('notificaciones').get()).size, 0);
     }
+    console.log(`::notice title=Carrera de ausencia::Insertada antes de liberar la transacción: ${insertedBeforeRelease}; aprobación: ${approval[0].status}; reintentos: ${attempts}.`);
     console.log('[PASS] Emulador oficial: aprobación U.G./U.S., rollback y carrera de alta de ausencia.');
   } finally { await clear(); await deleteApp(app); }
 }
