@@ -223,3 +223,13 @@ La preparación de una aprobación opera ahora sobre una copia de la solicitud,
 de modo que una validación rechazada no deja por adelantado datos de resolución
 en la caché compartida. Esto tampoco corrige la confirmación anticipada al final
 del flujo heredado: la aprobación continúa pendiente de rediseño transaccional.
+
+
+### Preparación de la aprobación transaccional
+
+El motor de viabilidad se ha separado del servicio de cliente para poder reutilizarlo
+en servidor, conservando las exportaciones existentes. Esta extracción no cambia el
+flujo de aprobación ni lo hace atómico. Sigue pendiente diseñar y probar una única
+transacción que revalide los datos actuales y sus conflictos, y que confirme juntos
+solicitud, servicios, documento y avisos; debe fallar cerrada cuando no pueda garantizarse.
+Hasta entonces no considerar segura la autorización sin verificación independiente.
