@@ -538,11 +538,11 @@ async function runSuite() {
         headers: { Authorization: `Bearer ${adminToken}` },
         body: {
           documento: {
-            id: 'DOC-I04-001',
-            solicitudId: 'SOL-I04-001',
+            id: 'doc-mod-us-I04-001',
+            solicitudId: 'mod-us-2026-12-01',
             tipoServicio: 'GUARDIA',
-            personaA: { id: 'pers-ug-1', nombre: 'GUARDIA UNO' },
-            personaB: { id: 'pers-ug-2', nombre: 'GUARDIA DOS' },
+            personaA: { id: 'US_ADMIN', nombre: 'GUARDIA UNO' },
+            personaB: { id: 'US_PERSONAL', nombre: 'GUARDIA DOS' },
           },
         },
       });

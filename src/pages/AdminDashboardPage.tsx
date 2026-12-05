@@ -287,36 +287,11 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     if (procesandoAccionId) return;
     setProcesandoAccionId(sol.id);
     try {
-      const sUnidad = getUnidadSolicitud(sol);
-      const personalCompleto = todasLasPersonas && todasLasPersonas.length > 0 ? todasLasPersonas : personas;
-
-      // Cargar cuadrante y servicios específicos de la unidad de la solicitud
-      const cList = await getCuadrantes({ tipoServicio: sUnidad });
-      const cMatch =
-        cList.find((c) => c.id === sol.cuadranteId && c.fechaInicio <= sol.fechaServicio && c.fechaFin >= sol.fechaServicio) ||
-        cList.find((c) => c.fechaInicio <= sol.fechaServicio && c.fechaFin >= sol.fechaServicio && c.estado === 'CONFIRMADO') ||
-        cList.find((c) => c.fechaInicio <= sol.fechaServicio && c.fechaFin >= sol.fechaServicio);
-      let targetCuadranteId = cMatch?.id || sol.cuadranteId;
-      if (!targetCuadranteId) {
-        const cActivo = cList.find((c) => c.estado === 'CONFIRMADO' || c.estado === 'SIMULACION') || cList[0];
-        targetCuadranteId = cActivo?.id;
-      }
-      if (targetCuadranteId) {
-        sol.cuadranteId = targetCuadranteId;
-      }
-
-      const unidadActivoCoincide = (cuadranteActivo?.tipoServicio || 'GUARDIA') === sUnidad;
-      let srvs = (unidadActivoCoincide && targetCuadranteId === cuadranteActivo?.id) ? servicios : [];
-      if (targetCuadranteId && (!srvs || srvs.length === 0)) {
-        srvs = await getServiciosByCuadranteId(targetCuadranteId);
-      }
-
       const res = await aprobarSolicitudAdmin({
         solicitud: sol,
         adminInfo,
-        cuadranteId: targetCuadranteId || cuadranteActivo?.id || 'cuadrante-principal',
-        servicios: srvs,
-        personas: personalCompleto,
+        cuadranteId: sol.cuadranteId,
+        personas: todasLasPersonas && todasLasPersonas.length > 0 ? todasLasPersonas : personas,
       });
 
       if (res.success) {
@@ -751,11 +726,12 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                     </button>
                     <button
                       onClick={() => handleAprobarCambio(sol)}
-                      disabled={procesandoAccionId === sol.id}
+                      disabled
+                      title="La autorización está pausada hasta que pueda garantizarse una aprobación atómica."
                       className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl shadow-xs transition flex items-center gap-1 cursor-pointer"
                     >
                       <CheckCircle className="w-3.5 h-3.5" />
-                      {procesandoAccionId === sol.id ? 'Autorizando...' : 'Autorizar y Aplicar'}
+                      Autorización pausada
                     </button>
                     <button
                       onClick={() => handleRechazarCambio(sol)}

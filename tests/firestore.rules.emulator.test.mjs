@@ -740,6 +740,19 @@ async function main() {
       })
     );
 
+    // La aprobación y el justificante de una solicitud no se pueden escribir
+    // por separado, ni siquiera por un administrador cliente.
+    await assertFails(adminDb.doc('solicitudes_cambio/sol-ug-1').update({ estado: 'APROBADA_ADMIN' }));
+    await assertFails(adminDb.doc('solicitudes_cambio/creacion-aprobada').set({ estado: 'APROBADA_ADMIN' }));
+    await assertFails(adminDb.doc('documentos_cambios_firmados/doc-cambio-pausado').set({
+      codigoVerificacion: 'CSV-12345678', solicitudId: 'sol-ug-1',
+      personaA: { id: 'pers-ug-1' }, personaB: { id: 'pers-ug-2' },
+    }));
+    await assertSucceeds(adminDb.doc('documentos_cambios_firmados/doc-mod-us-prueba').set({
+      codigoVerificacion: 'US-CSV-12345678', solicitudId: 'mod-us-2026-12-01',
+      personaA: { id: 'US_ADMIN' }, personaB: { id: 'US_PERSONAL' },
+    }));
+
     // 12. 3.A: Propiedades inexistentes / documentos históricos sin campos opcionales
     // 12.1 Documentos antiguos sin tipoServicio y con solo grupo
     section('12.1 legacy-cuadrantes');

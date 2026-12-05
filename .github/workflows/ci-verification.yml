@@ -76,6 +76,25 @@ jobs:
           SUMMARY=$(grep -E '^\[PASS\]' /tmp/emulator-test.log | tail -n 10 | tr '\n' ' | ')
           echo "::notice title=Firestore Emulator Summary::$SUMMARY"
 
+  aprobacion-emulator:
+    name: Aprobación transaccional (Emulador Firestore)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+      - run: npm ci --no-audit --no-fund
+      - run: npm install -g firebase-tools
+      - name: Transacción U.G. y U.S. con Firestore oficial
+        run: firebase emulators:exec --config firebase.emulator.json --project demo-ug-us-rules-test --only firestore "npx tsx tests/aprobacionAtomica.firestore.emulator.test.ts"
+
   e2e-emulator:
     name: E2E sintético (Emulador Firestore + Playwright)
     runs-on: ubuntu-latest

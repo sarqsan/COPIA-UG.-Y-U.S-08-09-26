@@ -1,12 +1,12 @@
 // REGLAS DE MANTENIMIENTO PARA UN SOLO UID FIREBASE
 // UID: admin-1-uid
-// Origen firestore.maintenance.rules SHA-256: 3914b7d07ac1096845eaa022b054b47ca2b6768d802cd67d1b2ef5f8b69384ca
+// Origen firestore.maintenance.rules SHA-256: 636479cf58feda028e2bdd4c0b4c113915315d7766bfc5c94fa9c994af92b354
 // Generado por scripts/generateOwnerMaintenanceRules.mjs; validar antes de publicar.
 
 // ============================================================================
 // FIRESTORE RULES — MODO MANTENIMIENTO, ADMIN OPERATIVO
 // ARCHIVO GENERADO POR scripts/generateMaintenanceRules.mjs
-// Origen: firestore.rules (SHA-256: 23bd171ef8ef6878367faa99a6b75c443bfb97b09c392eb8f073c7a9e0fd78bb)
+// Origen: firestore.rules (SHA-256: 7ed4bd54ad86ba2c6512151fa4cd6320e49e3bec409b13079129685db68544a4)
 // Las reglas ordinarias siguen aplicándose a ADMIN; las consultas y escrituras
 // operativas de usuarios no ADMIN quedan denegadas. Excepciones de sesión:
 // cuenta, vínculo y constancia propios; ciclo de sesión, revocaciones y auditoría.
@@ -1010,8 +1010,15 @@ service cloud.firestore {
     match /solicitudes_cambio/{solicitudId} {
       allow get: if request.auth != null && request.auth.uid == 'admin-1-uid' && (isAdmin() && (canGetSolicitudCambio(resource.data)));
       allow list: if request.auth != null && request.auth.uid == 'admin-1-uid' && (isAdmin() && (canListSolicitudCambio(resource.data)));
-      allow create: if request.auth != null && request.auth.uid == 'admin-1-uid' && (isAdmin() && (canCreateSolicitudCambio(request.resource.data)));
-      allow update: if request.auth != null && request.auth.uid == 'admin-1-uid' && (isAdmin() && (canUpdateSolicitudCambio(resource.data, request.resource.data)));
+      // Hasta disponer de una autorización transaccional en servidor, ningún
+      // cliente (tampoco ADMIN) puede crear o transicionar a APROBADA_ADMIN.
+      allow create: if request.auth != null && request.auth.uid == 'admin-1-uid' && (isAdmin() && ('estado' in request.resource.data &&
+        request.resource.data.estado != 'APROBADA_ADMIN' &&
+        canCreateSolicitudCambio(request.resource.data)));
+      allow update: if request.auth != null && request.auth.uid == 'admin-1-uid' && (isAdmin() && ('estado' in request.resource.data &&
+        (request.resource.data.estado != 'APROBADA_ADMIN' ||
+          ('estado' in resource.data && resource.data.estado == 'APROBADA_ADMIN')) &&
+        canUpdateSolicitudCambio(resource.data, request.resource.data)));
       allow delete: if request.auth != null && request.auth.uid == 'admin-1-uid' && (false);
     }
 
@@ -1020,12 +1027,17 @@ service cloud.firestore {
     // ------------------------------------------------------------------------
     match /documentos_cambios_firmados/{docId} {
       allow read: if request.auth != null && request.auth.uid == 'admin-1-uid' && (isAdmin() && (canReadSignedDoc(resource.data)));
+      // Solo diligencias U.S. independientes; no justificantes de solicitudes.
       allow create: if request.auth != null && request.auth.uid == 'admin-1-uid' && (isAdmin() && (isAdmin() &&
         'codigoVerificacion' in request.resource.data &&
         request.resource.data.codigoVerificacion is string &&
         request.resource.data.codigoVerificacion.size() >= 8 &&
+        docId.matches('^doc-mod-us-.*$') &&
         'solicitudId' in request.resource.data &&
-        request.resource.data.solicitudId is string));
+        request.resource.data.solicitudId is string &&
+        request.resource.data.solicitudId.matches('^mod-us-[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        'personaA' in request.resource.data && request.resource.data.personaA.id == 'US_ADMIN' &&
+        'personaB' in request.resource.data && request.resource.data.personaB.id == 'US_PERSONAL'));
       allow update, delete: if request.auth != null && request.auth.uid == 'admin-1-uid' && (false);
     }
 

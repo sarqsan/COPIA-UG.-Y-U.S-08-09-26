@@ -233,3 +233,43 @@ flujo de aprobación ni lo hace atómico. Sigue pendiente diseñar y probar una 
 transacción que revalide los datos actuales y sus conflictos, y que confirme juntos
 solicitud, servicios, documento y avisos; debe fallar cerrada cuando no pueda garantizarse.
 Hasta entonces no considerar segura la autorización sin verificación independiente.
+
+
+### Pausa preventiva de autorizaciones (rama, sin desplegar)
+
+La autorización heredada se ha retirado del servicio cliente y sustituido por
+un rechazo explícito sin escrituras. El rechazo administrativo permanece disponible.
+Las reglas preparadas bloquean al cliente, incluso ADMIN, al crear o transicionar
+una solicitud a APROBADA_ADMIN; los históricos ya aprobados se conservan. También
+bloquean crear justificantes de solicitudes fuera de la futura transacción, y el
+endpoint de sellado rechaza solicitudes de cambio. Se conserva el sellado de las
+diligencias independientes de modificación U.S. La prueba local comprueba que
+intentos concurrentes U.G./U.S. no mutan caché, solicitud ni servicio.
+
+**No es la transacción solicitada**: no se pueden aprobar cambios con este cliente.
+Las reglas todavía no están publicadas y no limitan Admin SDK u otros escritores
+privilegiados. Un cliente antiguo con permisos para editar servicios puede seguir
+modificando cuadrantes por separado; no se garantiza exclusividad al desplegar.
+La pausa requiere revisar los clientes activos, reglas y secuencia de despliegue
+conjuntamente. Faltan transacción de servidor, revalidación de servicios y ausencias
+y sus escritores concurrentes, métricas, rollback, idempotencia y pruebas oficiales.
+Las pruebas antiguas de aprobación satisfactoria no reflejan la pausa y fallan;
+no se ha marcado como completado ni se han suprimido sus expectativas.
+
+
+### Motor de aprobación en preparación
+
+Se ha implementado un primer motor servidor que lee solicitud, cuenta, fichas,
+cuadrantes, servicios e incidencias dentro de una transacción de Firebase Admin,
+y prepara conjuntamente documento sellado, servicios, métricas, estado, avisos
+y auditoría. El motor falla ante lecturas incompletas, puestos obsoletos, ausencia,
+falta de firma o conflicto de escritura. Hay pruebas sintéticas para U.G., U.S.,
+mismo día, ausencia, rollback y solicitudes concurrentes; se ha añadido una prueba
+específica para el emulador Firestore oficial.
+
+**No está activado**: la API y la interfaz mantienen la pausa. Las pruebas sintéticas
+no demuestran el comportamiento real de los bloqueos ni la interacción con todos
+los escritores de ausencias o cuadrantes, incluidos los privilegiados. También está
+pendiente conectar el cliente a la API, invalidar cachés solo tras confirmación,
+adaptar y ejecutar la suite integral y probar ambos sentidos de carreras con otros
+escritores. No autorizar su uso ni considerarlo terminado hasta completar eso.

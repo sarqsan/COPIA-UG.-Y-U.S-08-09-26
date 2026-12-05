@@ -20,7 +20,6 @@ import { db } from '../firebase/config';
 import { MAINTENANCE_MODE } from '../constants/maintenance';
 import { sanitizeForFirestore } from '../utils/firestoreSanitizer';
 import { personaAsignadaEnSlot } from '../utils/serviciosContraoferta';
-import { validarPuestosCambio } from '../utils/validarPuestosCambio';
 import {
   getUnidadPersona, resolverUnidadPersonaConServicios, getOffsetDate, evaluarMotivosIncompatibilidadCambioUS,
   validarViabilidadCambio, validarViabilidadPermuta,
@@ -42,14 +41,12 @@ import {
 import { registrarAuditLog } from './auditService';
 import { reportDataAccessIssue, clearDataAccessIssue } from './dataAccessDiagnostics';
 import { recordFirestoreRead } from './firestoreReadUsage';
-import { crearNotificacion, guardarSolicitudConNotificaciones, prepararNotificacion, registrarNotificacionLocal, type NuevaNotificacion } from './notificacionesService';
-import { getServiciosByCuadranteId, aplicarCambioServiciosAutorizado, getCuadrantes } from './cuadranteService';
+import { guardarSolicitudConNotificaciones, prepararNotificacion, registrarNotificacionLocal, type NuevaNotificacion } from './notificacionesService';
+import { getServiciosByCuadranteId } from './cuadranteService';
 import { getPersonas } from './personasService';
 import { assertNotImpersonating } from '../utils/impersonationGuard';
-import { computeDocumentContentHash, generateSecureRandomHex } from '../utils/cryptoHelper';
 import { getApprovedAliasUS } from '../utils/aliasHelper';
 import { getCuadranteDisplayAlias } from '../utils/cuadranteDisplayHelper';
-import { sealDocumentoViaServer, getAuthSessionToken } from './authClientService';
 
 const SOLICITUDES_COLLECTION = 'solicitudes_cambio';
 const DOCUMENTOS_FIRMA_COLLECTION = 'documentos_cambios_firmados';
@@ -1551,13 +1548,8 @@ export const cancelarSolicitudCambio = async (params: {
 };
 
 /**
- * El administrador aprueba o rechaza el cambio acordado.
- * Al autorizar:
- * - Se comprueban las firmas electrónicas necesarias.
- * - Se genera automáticamente el Documento Justificativo Firmado con código de verificación.
- * - Se modifica personaIdReal en el cuadrante (preservando personaIdOriginal).
- * - Si hay servicio de devolución, se aplica también.
- * - Se emite registro inmutable en AuditLogs.
+ * Rechazo transaccional del cambio acordado.
+ * La autorización está pausada hasta que se implemente su transacción completa.
  */
 export const resolverSolicitudAdmin = async (params: {
   solicitudId: string;
@@ -1569,7 +1561,7 @@ export const resolverSolicitudAdmin = async (params: {
   servicios?: ServicioDia[];
 }, motor: MotorTransicion = transicionarEnFirestore): Promise<{ success: boolean; message: string; documentoId?: string }> => {
   assertNotImpersonating('resolverSolicitudAdmin');
-  const { solicitudId, aprobada, motivoRechazo, firmaAdmin, adminInfo, personas, servicios: serviciosProp } = params;
+  const { solicitudId, aprobada, motivoRechazo, adminInfo, personas } = params;
   if (!aprobada) {
     const now = new Date().toISOString();
     const motivo = motivoRechazo?.trim() || 'Rechazada por administración';
@@ -1595,429 +1587,12 @@ export const resolverSolicitudAdmin = async (params: {
     }
     return { success: resultado.success, message: resultado.message };
   }
-  let sol: SolicitudCambio | undefined;
-  if (MAINTENANCE_MODE) {
-    try {
-      const snapshot = await getDocFromServer(doc(db, SOLICITUDES_COLLECTION, solicitudId));
-      if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) throw new Error('Solicitud sin confirmación');
-      sol = snapshot.exists() ? { ...snapshot.data(), id: snapshot.id } as SolicitudCambio : undefined;
-    } catch (err) {
-      reportDataAccessIssue('solicitudes_cambio', err);
-      return { success: false, message: 'No se puede verificar la solicitud en el servidor.' };
-    }
-  } else {
-    loadLocalCache();
-    sol = memorySolicitudesCache.find((s) => s.id === solicitudId);
-    if (!sol) sol = (await getSolicitudCambioById(solicitudId)) || undefined;
-  }
-  if (!sol) {
-    return { success: false, message: 'Solicitud no encontrada.' };
-  }
-  // Los preparativos no deben modificar la instancia compartida en caché
-  // cuando la validación posterior rechace la aprobación.
-  sol = { ...sol };
-
-  // Control estricto de máquina de estados (R-06): impedir re-resolver estados terminales
-  if (['APROBADA_ADMIN', 'RECHAZADA_ADMIN', 'CANCELADA', 'RECHAZADA_COMPAÑERO'].includes(sol.estado)) {
-    return {
-      success: false,
-      message: `La solicitud ya fue cerrada definitivamente (estado: ${sol.estado}) y no puede reprocesarse.`,
-    };
-  }
-  if (sol.estado !== 'PENDIENTE_ADMIN') {
-    return { success: false, message: 'La solicitud debe estar acordada y pendiente de autorización antes de aprobarla.' };
-  }
-  if (aprobada && sol.fechaExpiracion && Date.now() > new Date(sol.fechaExpiracion).getTime()) {
-    return {
-      success: false,
-      message: 'La solicitud ha superado su plazo de validez (72h) y debe renovarse antes de autorizarse.',
-    };
-  }
-
-  const now = new Date().toISOString();
-  sol.fechaResolucionAdmin = now;
-  sol.adminResolucionUid = adminInfo.uid;
-  sol.adminResolucionNombre = adminInfo.nombre;
-
-  // Si es APROBADA:
-  // 1. Obtener personal y servicios actuales para comprobar viabilidad matemática
-  const personasList = (personas && personas.length > 0) ? personas : await getPersonas();
-  let solicitanteObj = personasList.find((p) => p.id === sol.solicitantePersonaId);
-  if (!solicitanteObj && sol.solicitanteNombre) {
-    solicitanteObj = personasList.find(
-      (p) =>
-        p.nombre.toLowerCase().includes(sol.solicitanteNombre.toLowerCase()) ||
-        sol.solicitanteNombre.toLowerCase().includes(p.nombre.toLowerCase())
-    );
-  }
-  const unidadSol = getUnidadSolicitud(sol);
-  const esUnidadUS = unidadSol === 'US';
-
-  if (!solicitanteObj) {
-    solicitanteObj = {
-      id: sol.solicitantePersonaId || (esUnidadUS ? 'solicitante-us' : 'solicitante-ug'),
-      nombre: sol.solicitanteNombre || 'Usuario Solicitante',
-      empleo: sol.puesto || (esUnidadUS ? 'ROL 2' : 'ROL 1'),
-      activo: true,
-      grupo: sol.solicitanteGrupo || (esUnidadUS ? 'US_SEGURIDAD' : 'U.G.'),
-      tipoServicio: esUnidadUS ? 'US' : 'GUARDIA',
-      telefono: '',
-      fechaCreacion: now,
-      fechaActualizacion: now,
-    };
-  }
-
-  let destinatarioObj = personasList.find((p) => p.id === sol.destinatarioPersonaId);
-  if (!destinatarioObj && sol.destinatarioNombre) {
-    destinatarioObj = personasList.find(
-      (p) =>
-        p.nombre.toLowerCase().includes(sol.destinatarioNombre.toLowerCase()) ||
-        sol.destinatarioNombre.toLowerCase().includes(p.nombre.toLowerCase())
-    );
-  }
-
-  if (!destinatarioObj) {
-    destinatarioObj = {
-      id: sol.destinatarioPersonaId || (esUnidadUS ? 'destinatario-us' : 'destinatario-ug'),
-      nombre: sol.destinatarioNombre || 'Usuario Destinatario',
-      empleo: sol.destinatarioEmpleo || sol.puesto || (esUnidadUS ? 'ROL 2' : 'ROL 1'),
-      activo: true,
-      grupo: sol.destinatarioGrupo || (esUnidadUS ? 'US_SEGURIDAD' : 'U.G.'),
-      tipoServicio: esUnidadUS ? 'US' : 'GUARDIA',
-      telefono: '',
-      fechaCreacion: now,
-      fechaActualizacion: now,
-    };
-  }
-
-  // Resolver cuadrante correspondiente a la unidad asegurando que cubra las fechas reales
-  const cList = await getCuadrantes({ tipoServicio: esUnidadUS ? 'US' : 'GUARDIA' });
-  const cMatchPrincipal =
-    cList.find(
-      (c) =>
-        c.id === sol.cuadranteId &&
-        c.fechaInicio <= sol.fechaServicio &&
-        c.fechaFin >= sol.fechaServicio
-    ) ||
-    cList.find(
-      (c) =>
-        c.fechaInicio <= sol.fechaServicio &&
-        c.fechaFin >= sol.fechaServicio &&
-        c.estado === 'CONFIRMADO'
-    ) ||
-    cList.find(
-      (c) => c.fechaInicio <= sol.fechaServicio && c.fechaFin >= sol.fechaServicio
-    );
-
-  let targetCuadranteId = cMatchPrincipal?.id || sol.cuadranteId;
-  if (!targetCuadranteId) {
-    const activo = cList.find((c) => c.estado === 'CONFIRMADO' || c.estado === 'SIMULACION') || cList[0];
-    if (activo) {
-      targetCuadranteId = activo.id;
-    }
-  }
-  if (targetCuadranteId) {
-    sol.cuadranteId = targetCuadranteId;
-  }
-
-  const serviciosPropUnidad = (serviciosProp || []).filter((s: any) =>
-    esUnidadUS ? s?.diurno !== undefined : s?.titulares !== undefined
-  );
-  let servicios: ServicioDia[] = (serviciosPropUnidad.length > 0)
-    ? [...serviciosPropUnidad]
-    : (targetCuadranteId ? await getServiciosByCuadranteId(targetCuadranteId) : []);
-
-  // Asegurar que servicios contenga la fecha principal
-  if (!servicios.some((s) => s.fecha === sol.fechaServicio)) {
-    if (targetCuadranteId) {
-      const srvsPrincipal = await getServiciosByCuadranteId(targetCuadranteId);
-      servicios.push(...srvsPrincipal);
-    }
-    if (!servicios.some((s) => s.fecha === sol.fechaServicio)) {
-      for (const c of cList) {
-        const srvsExtra = await getServiciosByCuadranteId(c.id);
-        if (srvsExtra.some((s) => s.fecha === sol.fechaServicio)) {
-          servicios.push(...srvsExtra);
-          sol.cuadranteId = c.id;
-          targetCuadranteId = c.id;
-          break;
-        }
-      }
-    }
-  }
-
-  // Asegurar que servicios contenga la fecha de devolución si existe
-  if (sol.servicioDevolucionFecha && !servicios.some((s) => s.fecha === sol.servicioDevolucionFecha)) {
-    const cMatchDev = cList.find(
-      (c) =>
-        c.fechaInicio <= sol.servicioDevolucionFecha! &&
-        c.fechaFin >= sol.servicioDevolucionFecha!
-    );
-    if (cMatchDev) {
-      const srvsDev = await getServiciosByCuadranteId(cMatchDev.id);
-      servicios.push(...srvsDev);
-    } else {
-      for (const c of cList) {
-        const srvsExtra = await getServiciosByCuadranteId(c.id);
-        if (srvsExtra.some((s) => s.fecha === sol.servicioDevolucionFecha)) {
-          servicios.push(...srvsExtra);
-          break;
-        }
-      }
-    }
-  }
-
-  // Deduplicar servicios por id/fecha
-  const mapSrvsRes = new Map<string, ServicioDia>();
-  servicios.forEach((s) => mapSrvsRes.set(`${s.cuadranteId || ''}/${s.id || s.fecha}`, s));
-  servicios = Array.from(mapSrvsRes.values());
-
-  const esPermuta = Boolean(sol.servicioDevolucionFecha) || sol.modalidad === 'PERMUTA';
-
-  // Esta comprobación evita el fallback a un puesto ajeno antes de generar el
-  // documento. No sustituye una revalidación transaccional contra servidor.
-  const puestos = validarPuestosCambio(sol, servicios);
-  if (!puestos.valido) return { success: false, message: puestos.motivo || 'No se pudieron verificar los puestos acordados.' };
-
-  if (servicios && servicios.length > 0) {
-    if (esPermuta && sol.servicioDevolucionFecha) {
-      const tipoDevAdmin: 'SERVICIO' | 'IMAGINARIA' =
-        sol.servicioDevolucionTipo ||
-        (sol.servicioDevolucionSlot?.includes('imag') ? 'IMAGINARIA' : 'SERVICIO');
-
-      const checkPermuta = validarViabilidadPermuta({
-        solicitante: solicitanteObj,
-        destinatario: destinatarioObj,
-        fechaServicioA: sol.fechaServicio,
-        fechaServicioB: sol.servicioDevolucionFecha,
-        servicios,
-        slotTipoA: sol.slotTipo,
-        slotTipoB: sol.servicioDevolucionSlot,
-        tipoCambioA: sol.tipoCambio,
-        tipoCambioB: tipoDevAdmin,
-      });
-      if (!checkPermuta.valido) {
-        return {
-          success: false,
-          message: `No se puede autorizar la permuta: ${checkPermuta.motivo}`,
-        };
-      }
-    } else {
-      const check = validarViabilidadCambio(
-        solicitanteObj,
-        destinatarioObj,
-        sol.fechaServicio,
-        servicios,
-        sol.tipoCambio || 'SERVICIO',
-        sol.slotTipo
-      );
-      if (!check.valido) {
-        return {
-          success: false,
-          message: `No se puede aprobar el cambio: ${check.motivo}`,
-        };
-      }
-    }
-  }
-
-  // 2. Generar Documento Electrónico con Integridad Criptográfica SHA-256 + Sellado en Servidor (R-05)
-  const nonceVerificacion = generateSecureRandomHex(6).toUpperCase();
-  const documentoId = `doc-cambio-${Date.now()}-${nonceVerificacion.slice(0, 6)}`;
-
-  // Etiquetas almacenadas SIEMPRE ordinario-seguras (alias aprobado o nombre enmascarado).
-  // El ADMIN re-resuelve el alias exacto/dato disponible por personaId en render y exportación.
-  const unidadDoc: TipoServicio = esUnidadUS ? 'US' : 'GUARDIA';
-  const personaANombreDoc = getCuadranteDisplayAlias(solicitanteObj, unidadDoc);
-  const personaBNombreDoc = getCuadranteDisplayAlias(destinatarioObj, unidadDoc);
-  const personaAAdminLabel = adminVisibleLabel(personas, sol.solicitantePersonaId, sol.solicitanteNombre, unidadDoc);
-  const personaBAdminLabel = adminVisibleLabel(personas, sol.destinatarioPersonaId, sol.destinatarioNombre, unidadDoc);
-
-  let documentoFirmado: DocumentoCambioFirmado = {
-    id: documentoId,
-    solicitudId: sol.id,
-    codigoVerificacion: '',
-    tipoCambio: sol.tipoCambio || 'SERVICIO',
-    tipoServicio: unidadSol,
-    cuadranteId: sol.cuadranteId,
-    fechaEmision: now,
-    fechaServicioA: sol.fechaServicio,
-    slotTipoA: sol.slotTipo,
-    personaA: {
-      id: solicitanteObj.id,
-      nombre: personaANombreDoc,
-      empleo: solicitanteObj.empleo,
-      grupo: solicitanteObj.grupo,
-      firma: sol.firmaSolicitante || 'ACEPTACION_ELECTRONICA_REGISTRADA',
-      fechaFirma: sol.fechaFirmaSolicitante || sol.fechaSolicitud,
-    },
-    fechaServicioB: sol.servicioDevolucionFecha,
-    slotTipoB: sol.servicioDevolucionSlot,
-    personaB: {
-      id: destinatarioObj.id,
-      nombre: personaBNombreDoc,
-      empleo: destinatarioObj.empleo,
-      grupo: destinatarioObj.grupo,
-      firma: sol.firmaDestinatario || 'ACEPTACION_ELECTRONICA_REGISTRADA',
-      fechaFirma: sol.fechaFirmaDestinatario || now,
-    },
-    autorizacionAdmin: {
-      adminUid: adminInfo.uid,
-      adminNombre: adminInfo.nombre,
-      firma: firmaAdmin || `AUTORIZACION_ADMIN_${adminInfo.uid}_${now}`,
-      fechaAutorizacion: now,
-      resolucion: 'AUTORIZADO',
-    },
-    detalles: `Autorización de cambio de ${sol.tipoCambio === 'IMAGINARIA' ? 'imaginaria' : esUnidadUS ? 'servicio U.S.' : 'guardia 24h'} correspondiente al día ${sol.fechaServicio}. ${sol.servicioDevolucionFecha ? `Incluye devolución acordada para el ${sol.servicioDevolucionFecha}.` : ''}`,
-    motivo: sol.motivo || 'Acuerdo de servicio entre partes',
-    versionDocumento: 2,
-    nivelFirmaLegal: 'ACEPTACION_ELECTRONICA_INTERNA_NO_CUALIFICADA_EIDAS',
-  };
-
-  // Calcular digest SHA-256 canónico del documento
-  const sha256Local = await computeDocumentContentHash({
-    ...documentoFirmado,
-    personaA: { ...documentoFirmado.personaA, firma: documentoFirmado.personaA.firma || '' },
-    personaB: { ...documentoFirmado.personaB, firma: documentoFirmado.personaB.firma || '' },
-    autorizacionAdmin: {
-      ...documentoFirmado.autorizacionAdmin,
-      firma: documentoFirmado.autorizacionAdmin.firma || '',
-    },
-    motivo: documentoFirmado.motivo || '',
-  });
-
-  // Sellar con HMAC-SHA256 en el servidor si hay sesión activa; fallback determinista SHA-256 + CSPRNG si offline
-  let sealedByServer = false;
-  if (getAuthSessionToken()) {
-    const serverSeal = await sealDocumentoViaServer(
-      documentoFirmado,
-      esUnidadUS ? 'US-CSV' : 'CSV'
-    );
-    if (serverSeal.success && serverSeal.documento) {
-      documentoFirmado = serverSeal.documento;
-      sealedByServer = true;
-    }
-  }
-
-  if (!sealedByServer) {
-    documentoFirmado.sha256Contenido = sha256Local;
-    documentoFirmado.algoritmoIntegridad = 'SHA256-CANONICAL-v2';
-    documentoFirmado.selladoEnServidor = false;
-    documentoFirmado.codigoVerificacion = `${esUnidadUS ? 'US-CSV' : 'CSV'}-${sha256Local.slice(0, 12).toUpperCase()}-${nonceVerificacion}`;
-  }
-
-  const codigoVerificacion = documentoFirmado.codigoVerificacion;
-  memoryDocumentosFirmadosCache.unshift(documentoFirmado);
-
-  if (!sealedByServer) {
-    try {
-      await setDoc(doc(db, DOCUMENTOS_FIRMA_COLLECTION, documentoId), sanitizeForFirestore(documentoFirmado));
-    } catch (err: any) {
-      console.warn('Persistencia de documento firmado en Firestore diferida:', err.message || err);
-    }
-  }
-
-  // 3. Modificar el cuadrante de forma atómica (actualiza titular real, posibles devoluciones y recalcula métricas)
-  const modRes = await aplicarCambioServiciosAutorizado({
-    cuadranteId: sol.cuadranteId,
-    solicitud: sol,
-    codigoVerificacion,
-    personas,
-    adminInfo,
-    serviciosActuales: servicios,
-  });
-
-  if (!modRes.success) {
-    return {
-      success: false,
-      message: `Error al aplicar el cambio en el cuadrante: ${modRes.message}`,
-    };
-  }
-
-  // 4. Actualizar estado de la solicitud inmediatamente
-  sol.estado = 'APROBADA_ADMIN';
-  sol.firmaAdmin = firmaAdmin || 'FIRMA_ADMIN_REGISTRADA';
-  sol.fechaFirmaAdmin = now;
-  sol.documentoFirmadoId = documentoId;
-  const cachedIndex = memorySolicitudesCache.findIndex(item => item.id === sol!.id);
-  if (cachedIndex >= 0) memorySolicitudesCache[cachedIndex] = sol;
-  else memorySolicitudesCache.unshift(sol);
-  saveLocalCache();
-
-  try {
-    const docRef = doc(db, SOLICITUDES_COLLECTION, solicitudId);
-    await setDoc(
-      docRef,
-      sanitizeForFirestore({
-        estado: 'APROBADA_ADMIN',
-        fechaResolucionAdmin: now,
-        adminResolucionUid: adminInfo.uid,
-        adminResolucionNombre: adminInfo.nombre,
-        firmaAdmin: sol.firmaAdmin,
-        fechaFirmaAdmin: now,
-        documentoFirmadoId: documentoId,
-      }),
-      { merge: true }
-    );
-  } catch (err: any) {
-    console.warn('Actualización de solicitud en Firestore diferida:', err.message || err);
-  }
-
-  // 5. Registrar auditoría inmutable diferenciada
-  await registrarAuditLog({
-    adminUid: adminInfo.uid,
-    adminNombre: adminInfo.nombre,
-    accion: esPermuta ? 'APROBAR_PERMUTA' : 'APROBAR_CAMBIO_INDIVIDUAL',
-    cuadranteId: sol.cuadranteId,
-    fechaAfectada: sol.fechaServicio,
-    personaIdOriginal: sol.solicitantePersonaId,
-    personaIdReal: sol.destinatarioPersonaId,
-    personaNombre: adminVisibleLabel(personas, sol.destinatarioPersonaId, sol.destinatarioNombre, esUnidadUS ? 'US' : 'GUARDIA'),
-    detalles: esPermuta
-      ? `PERMUTA AUTORIZADA Y APLICADA por ${adminInfo.nombre} (Documento: ${codigoVerificacion}). Intercambio simultáneo: ${adminVisibleLabel(personas, sol.solicitantePersonaId, sol.solicitanteNombre, esUnidadUS ? 'US' : 'GUARDIA')} (${sol.fechaServicio}) ↔ ${adminVisibleLabel(personas, sol.destinatarioPersonaId, sol.destinatarioNombre, esUnidadUS ? 'US' : 'GUARDIA')} (${sol.servicioDevolucionFecha}). Validación del resultado final: VÁLIDA (descansos reglamentarios respetados).`
-      : `CAMBIO INDIVIDUAL AUTORIZADO Y APLICADO por ${adminInfo.nombre} (Documento: ${codigoVerificacion}) en fecha ${sol.fechaServicio}. Titular original: ${adminVisibleLabel(personas, sol.solicitantePersonaId, sol.solicitanteNombre, esUnidadUS ? 'US' : 'GUARDIA')} -> Realiza: ${adminVisibleLabel(personas, sol.destinatarioPersonaId, sol.destinatarioNombre, esUnidadUS ? 'US' : 'GUARDIA')}.${sol.servicioDevolucionFecha ? ` Devolución: ${sol.servicioDevolucionFecha}.` : ''}`,
-  });
-
-  // 6. Notificar a ambos usuarios y al Administrador (Centro de Notificaciones)
-  await crearNotificacion({
-    tipo: 'SOLICITUD_APROBADA_ADMIN',
-    tipoServicio: esUnidadUS ? 'US' : 'GUARDIA',
-    titulo: 'Cambio de Servicio Autorizado por Administración',
-    mensaje: `Cambio de servicio autorizado por Administración. Documento justificativo: ${codigoVerificacion}.`,
-    destinatarioPersonaId: sol.solicitantePersonaId,
-    referenciaId: solicitudId,
-    cuadranteId: sol.cuadranteId,
-    servicioId: sol.servicioId,
-    linkTab: 'mis-servicios',
-  });
-  await crearNotificacion({
-    tipo: 'SOLICITUD_APROBADA_ADMIN',
-    tipoServicio: esUnidadUS ? 'US' : 'GUARDIA',
-    titulo: 'Cambio de Servicio Autorizado por Administración',
-    mensaje: `Cambio de servicio autorizado por Administración. Has asumido ${esUnidadUS ? 'el servicio' : 'la guardia'} del ${sol.fechaServicio}. Documento justificativo: ${codigoVerificacion}.`,
-    destinatarioPersonaId: sol.destinatarioPersonaId,
-    referenciaId: solicitudId,
-    cuadranteId: sol.cuadranteId,
-    servicioId: sol.servicioId,
-    linkTab: 'mis-servicios',
-  });
-
-  // Notificación específica para el Centro de Notificaciones del Administrador
-  await crearNotificacion({
-    tipo: 'SOLICITUD_APROBADA_ADMIN',
-    tipoServicio: esUnidadUS ? 'US' : 'GUARDIA',
-    titulo: `Cambio Autorizado y Aplicado: ${personaAAdminLabel} ➔ ${personaBAdminLabel}`,
-    mensaje: `Se ha autorizado y aplicado en el cuadrante el cambio para el ${sol.fechaServicio}.${sol.servicioDevolucionFecha ? ` Devolución: ${sol.servicioDevolucionFecha}.` : ''} Documento justificativo emitido: ${codigoVerificacion}.`,
-    esParaAdmin: true,
-    linkTab: 'cuadrantes',
-    referenciaId: documentoId,
-    cuadranteId: sol.cuadranteId,
-    servicioId: sol.servicioId,
-  });
-
+  // La aprobación heredada ejecutaba varias escrituras independientes y podía
+  // comunicar éxito tras un fallo. No autorizar hasta que el servidor pueda
+  // confirmar conjuntamente todos los efectos y revalidar la concurrencia.
   return {
-    success: true,
-    message: 'Cambio autorizado y aplicado correctamente.',
-    documentoId,
+    success: false,
+    message: 'La autorización está temporalmente bloqueada: todavía no se puede garantizar una aprobación atómica. La solicitud y el cuadrante no se han modificado.',
   };
 };
 
@@ -2173,13 +1748,12 @@ export const aprobarSolicitudAdmin = async (params: {
   servicios?: ServicioDia[];
   personas?: Persona[];
 }): Promise<{ success: boolean; message: string; documentoId?: string }> => {
-  const personasList = params.personas || (await getPersonas());
   return resolverSolicitudAdmin({
     solicitudId: params.solicitud.id,
     aprobada: true,
     firmaAdmin: params.firmaAdmin,
     adminInfo: params.adminInfo,
-    personas: personasList,
+    personas: params.personas || [],
     servicios: params.servicios,
   });
 };

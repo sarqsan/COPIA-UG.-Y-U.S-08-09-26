@@ -521,6 +521,7 @@ async function runSuite() {
       for (const ep of [
         '/api/email/enviar-documento-cambio',
         '/api/documentos/sellar',
+        '/api/admin/cambios/sol-sintetica/aprobar',
       ]) {
         const res = await httpRequest(baseUrl, 'POST', ep, { body: {} });
         assert.equal(res.status, 401, `${ep} debe devolver 401 sin token`);
@@ -530,6 +531,15 @@ async function runSuite() {
         const res = await httpRequest(baseUrl, 'POST', removedEp, { body: {} });
         assert.equal(res.status, 404, `${removedEp} debe responder 404 tras su retirada`);
       }
+    });
+
+    await test('La nueva autorización exige ADMIN y falla cerrada mientras se verifica la transacción', async () => {
+      const endpoint = '/api/admin/cambios/sol-sintetica/aprobar';
+      const ordinary = await httpRequest(baseUrl, 'POST', endpoint, { headers: { Authorization: `Bearer ${userToken}` }, body: {} });
+      assert.equal(ordinary.status, 403);
+      const admin = await httpRequest(baseUrl, 'POST', endpoint, { headers: { Authorization: `Bearer ${adminToken}` }, body: {} });
+      assert.equal(admin.status, 503);
+      assert.equal(admin.body.code, 'APROBACION_CAMBIO_NO_DISPONIBLE');
     });
 
     await test('R-04.4 /api/analizar-parte-medico desmantelado permanentemente (HTTP 410 Gone)', async () => {
@@ -551,17 +561,17 @@ async function runSuite() {
     console.log('\n--- R-05: Sellado Criptográfico SHA-256 + HMAC (v2), Inmutabilidad y Compatibilidad v1 ---');
     await test('R-05.1 Sellado /api/documentos/sellar exige ADMIN, garantiza inmutabilidad (409) y verificación detecta alteración', async () => {
       const documentoBase = {
-        id: 'DOC-TEST-001',
-        solicitudId: 'SOL-TEST-001',
+        id: 'doc-mod-us-TEST-001',
+        solicitudId: 'mod-us-2026-12-01',
         tipoCambio: 'INTERCAMBIO',
         cuadranteId: 'cuad-2026-12',
         fechaEmision: '2026-11-27T12:00:00.000Z',
         fechaServicioA: '2026-12-01',
         slotTipoA: 'TITULAR',
-        personaA: { id: 'pers-ug-101', nombre: 'GARCIA TEST', empleo: 'ROL 1', grupo: 'U.G.' },
+        personaA: { id: 'US_ADMIN', nombre: 'GARCIA TEST', empleo: 'ROL 1', grupo: 'U.G.' },
         fechaServicioB: '2026-12-05',
         slotTipoB: 'TITULAR',
-        personaB: { id: 'pers-ug-202', nombre: 'LOPEZ TEST', empleo: 'ROL 2', grupo: 'U.G.' },
+        personaB: { id: 'US_PERSONAL', nombre: 'LOPEZ TEST', empleo: 'ROL 2', grupo: 'U.G.' },
         detalles: 'Permuta ordinaria de servicio',
       };
 
@@ -571,6 +581,14 @@ async function runSuite() {
         body: { documento: documentoBase, prefijo: 'CSV' },
       });
       assert.equal(forbiddenSeal.status, 403);
+
+      // Una solicitud de cambio no puede sellarse fuera de la transacción.
+      const pausedSeal = await httpRequest(baseUrl, 'POST', '/api/documentos/sellar', {
+        headers: { Authorization: `Bearer ${adminToken}` },
+        body: { documento: { ...documentoBase, id: 'doc-cambio-test', solicitudId: 'cambio-test' } },
+      });
+      assert.equal(pausedSeal.status, 503);
+      assert.equal(pausedSeal.body.code, 'APROBACION_CAMBIO_PAUSADA');
 
       // Admin sella documento -> 201
       const sealed = await httpRequest(baseUrl, 'POST', '/api/documentos/sellar', {

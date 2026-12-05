@@ -1,0 +1,84 @@
+// Datos sintéticos; nunca usa credenciales ni recursos de producción.
+import assert from 'node:assert/strict';
+import { initializeApp, deleteApp } from 'firebase-admin/app';
+import { getFirestore } from 'firebase-admin/firestore';
+import { aprobarCambioTransaccional } from '../server/aprobacionCambioTransaccional';
+import { verifyCambioDocumentIntegrity } from '../server/securityConfig';
+
+const host = process.env.FIRESTORE_EMULATOR_HOST || '';
+if (!/^(127\.0\.0\.1|localhost):\d+$/.test(host)) throw new Error('Solo se permite el emulador Firestore local.');
+const app = initializeApp({ projectId: process.env.GCLOUD_PROJECT || 'demo-ug-us-rules-test' }, 'aprobacion-atomica-test');
+const db = getFirestore(app);
+const actor = { uid: 'atomico-admin', nombre: 'Admin Sintético', firebaseUid: 'atomico-admin' };
+const slot = (id: string) => ({ personaIdOriginal: id, personaIdReal: id, empleoRequerido: 'ROL 1', tipoOrigen: 'GENERADO_AUTOMATICO', estadoAsignacion: 'PROGRAMADO' });
+async function seed(unit: 'GUARDIA' | 'US', key: string) {
+  const prefix = `atomico-${key}`;
+  const cid = `${prefix}-cuad`;
+  const persona = (id: string) => ({ id: `${prefix}-${id}`, nombre: `Sintético ${id}`, telefono: '', activo: true, grupo: unit === 'US' ? 'US_SEGURIDAD' : 'U.G.', empleo: 'ROL 1', tipoServicio: unit });
+  const batch = db.batch();
+  batch.set(db.collection('cuentas').doc(actor.uid), { uid: actor.uid, rol: 'ADMIN', activo: true });
+  for (const id of ['a','b','c']) batch.set(db.collection('personas').doc(`${prefix}-${id}`), persona(id));
+  batch.set(db.collection('cuadrantes').doc(cid), { id: cid, tipoServicio: unit, estado: 'CONFIRMADO', fechaInicio: '2099-01-09', fechaFin: '2099-01-15' });
+  for (let n = 9; n <= 15; n++) {
+    const sid = `${prefix}-s${n}`;
+    const data = unit === 'US' ? { diurno: { titulares: [slot(n === 10 ? `${prefix}-a` : n === 14 ? `${prefix}-b` : '')] }, nocturno: { titulares: [] }, imaginaria: slot('') }
+      : { titulares: { rol1: [slot(n === 10 ? `${prefix}-a` : n === 14 ? `${prefix}-b` : '')], rol2: [] }, imaginarias: { rol1: slot(''), rol2: slot('') } };
+    batch.set(db.collection('cuadrantes').doc(cid).collection('servicios').doc(sid), { id: sid, cuadranteId: cid, fecha: `2099-01-${String(n).padStart(2, '0')}`, ...data });
+  }
+  const solId = `${prefix}-sol`;
+  batch.set(db.collection('solicitudes_cambio').doc(solId), { id: solId, estado: 'PENDIENTE_ADMIN', tipoServicio: unit, modalidad: 'PERMUTA', cuadranteId: cid,
+    servicioId: `${prefix}-s10`, fechaServicio: '2099-01-10', slotTipo: unit === 'US' ? 'diurno_1' : 'rol1_1', tipoCambio: 'SERVICIO',
+    solicitantePersonaId: `${prefix}-a`, destinatarioPersonaId: `${prefix}-b`, firmaSolicitante: 'firma-a', firmaDestinatario: 'firma-b',
+    fechaFirmaSolicitante: '2026-01-01T00:00:00Z', fechaFirmaDestinatario: '2026-01-01T00:00:00Z', fechaExpiracion: '2098-12-31T00:00:00Z',
+    servicioDevolucionFecha: '2099-01-14', servicioDevolucionId: `${prefix}-s14`, servicioDevolucionSlot: unit === 'US' ? 'diurno_1' : 'rol1_1', servicioDevolucionTipo: 'SERVICIO' });
+  await batch.commit();
+  return { cid, solId, prefix };
+}
+async function clear() {
+  for (const name of ['cuadrantes', 'personas', 'cuentas', 'solicitudes_cambio', 'documentos_cambios_firmados', 'notificaciones', 'auditLogs', 'ausencias_us', 'incidencias_ausencia']) {
+    const snapshot = await db.collection(name).get();
+    for (const d of snapshot.docs) {
+      if (name === 'cuadrantes') { const sub = await d.ref.collection('servicios').get(); await Promise.all(sub.docs.map(x => x.ref.delete())); }
+      await d.ref.delete();
+    }
+  }
+}
+async function main() {
+  try {
+    for (const unit of ['GUARDIA', 'US'] as const) {
+      await clear();
+      const { cid, solId, prefix } = await seed(unit, unit.toLowerCase());
+      const concurrent = await Promise.allSettled([aprobarCambioTransaccional(db, solId, actor), aprobarCambioTransaccional(db, solId, actor)]);
+      assert.equal(concurrent.filter(x => x.status === 'fulfilled').length, 1, `${unit}: solo un intento puede confirmar`);
+      const success = concurrent.find(x => x.status === 'fulfilled') as PromiseFulfilledResult<Awaited<ReturnType<typeof aprobarCambioTransaccional>>>;
+      const sol = (await db.collection('solicitudes_cambio').doc(solId).get()).data()!;
+      assert.equal(sol.estado, 'APROBADA_ADMIN'); assert.equal(sol.documentoFirmadoId, success.value.documentoId);
+      const doc = (await db.collection('documentos_cambios_firmados').doc(sol.documentoFirmadoId).get()).data()!;
+      assert.equal(verifyCambioDocumentIntegrity(doc).valido, true);
+      const srvA = (await db.collection('cuadrantes').doc(cid).collection('servicios').doc(`${prefix}-s10`).get()).data()!;
+      const srvB = (await db.collection('cuadrantes').doc(cid).collection('servicios').doc(`${prefix}-s14`).get()).data()!;
+      const slotA = unit === 'US' ? srvA.diurno.titulares[0] : srvA.titulares.rol1[0];
+      const slotB = unit === 'US' ? srvB.diurno.titulares[0] : srvB.titulares.rol1[0];
+      assert.equal(slotA.personaIdReal, `${prefix}-b`); assert.equal(slotA.personaIdOriginal, `${prefix}-a`);
+      assert.equal(slotB.personaIdReal, `${prefix}-a`); assert.equal(slotB.personaIdOriginal, `${prefix}-b`);
+      assert.equal((await db.collection('notificaciones').where('referenciaId', '==', solId).get()).size, 3);
+      assert.equal((await db.collection('auditLogs').where('accion', '==', 'APROBAR_PERMUTA').get()).size, 1);
+
+      await clear();
+      const failed = await seed(unit, `${unit.toLowerCase()}-error`);
+      // Conflicto inmutable preexistente obliga a abortar al confirmar; se
+      // comprueba que ninguna de las demás escrituras haya quedado aplicada.
+      const crypto = await import('node:crypto');
+      const hash = crypto.createHash('sha256').update(failed.solId).digest('hex').slice(0, 32);
+      await db.collection('documentos_cambios_firmados').doc(`doc-cambio-${hash}`).create({ id: 'preexistente' });
+      await assert.rejects(aprobarCambioTransaccional(db, failed.solId, actor));
+      assert.equal((await db.collection('solicitudes_cambio').doc(failed.solId).get()).data()?.estado, 'PENDIENTE_ADMIN');
+      const unchanged = (await db.collection('cuadrantes').doc(failed.cid).collection('servicios').doc(`${failed.prefix}-s10`).get()).data()!;
+      assert.equal((unit === 'US' ? unchanged.diurno.titulares[0] : unchanged.titulares.rol1[0]).personaIdReal, `${failed.prefix}-a`);
+      assert.equal((await db.collection('notificaciones').get()).size, 0);
+      assert.equal((await db.collection('auditLogs').get()).size, 0);
+    }
+    console.log('[PASS] Emulador oficial: aprobación U.G./U.S., concurrencia e integridad/rollback de todas las escrituras.');
+  } finally { await clear(); await deleteApp(app); }
+}
+main().catch(err => { console.error(err); process.exitCode = 1; });

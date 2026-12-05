@@ -1005,12 +1005,12 @@ async function runSuite() {
             },
             body: JSON.stringify({
               documento: {
-                id: 'DOC-Z06-001',
-                solicitudId: 'SOL-Z06-001',
+                id: 'doc-mod-us-Z06-001',
+                solicitudId: 'mod-us-2026-12-01',
                 tipoCambio: 'PERMUTA',
                 fechaEmision: '2026-11-28T10:00:00.000Z',
-                personaA: { id: 'pers-us-legacy-001', nombre: 'CondorUS' },
-                personaB: { id: 'pers-us-2', nombre: 'LinceUS' },
+                personaA: { id: 'US_ADMIN', nombre: 'CondorUS' },
+                personaB: { id: 'US_PERSONAL', nombre: 'LinceUS' },
               },
             }),
           });

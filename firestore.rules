@@ -998,8 +998,15 @@ service cloud.firestore {
     match /solicitudes_cambio/{solicitudId} {
       allow get: if canGetSolicitudCambio(resource.data);
       allow list: if canListSolicitudCambio(resource.data);
-      allow create: if canCreateSolicitudCambio(request.resource.data);
-      allow update: if canUpdateSolicitudCambio(resource.data, request.resource.data);
+      // Hasta disponer de una autorización transaccional en servidor, ningún
+      // cliente (tampoco ADMIN) puede crear o transicionar a APROBADA_ADMIN.
+      allow create: if 'estado' in request.resource.data &&
+        request.resource.data.estado != 'APROBADA_ADMIN' &&
+        canCreateSolicitudCambio(request.resource.data);
+      allow update: if 'estado' in request.resource.data &&
+        (request.resource.data.estado != 'APROBADA_ADMIN' ||
+          ('estado' in resource.data && resource.data.estado == 'APROBADA_ADMIN')) &&
+        canUpdateSolicitudCambio(resource.data, request.resource.data);
       allow delete: if false;
     }
 
@@ -1008,12 +1015,17 @@ service cloud.firestore {
     // ------------------------------------------------------------------------
     match /documentos_cambios_firmados/{docId} {
       allow read: if canReadSignedDoc(resource.data);
+      // Solo diligencias U.S. independientes; no justificantes de solicitudes.
       allow create: if isAdmin() &&
         'codigoVerificacion' in request.resource.data &&
         request.resource.data.codigoVerificacion is string &&
         request.resource.data.codigoVerificacion.size() >= 8 &&
+        docId.matches('^doc-mod-us-.*$') &&
         'solicitudId' in request.resource.data &&
-        request.resource.data.solicitudId is string;
+        request.resource.data.solicitudId is string &&
+        request.resource.data.solicitudId.matches('^mod-us-[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        'personaA' in request.resource.data && request.resource.data.personaA.id == 'US_ADMIN' &&
+        'personaB' in request.resource.data && request.resource.data.personaB.id == 'US_PERSONAL';
       allow update, delete: if false;
     }
 

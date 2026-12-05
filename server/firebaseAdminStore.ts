@@ -1,3 +1,4 @@
+import { aprobarCambioTransaccional, type ActorAprobacion, type AprobacionConfirmada } from './aprobacionCambioTransaccional.js';
 import { verifyFirebaseIdTokenWithAdmin } from './firebaseAdminTokenVerifier.js';
 import { getConfiguredFirebaseProjectId, type VerifiedFirebaseIdToken, type VerifyFirebaseIdTokenOptions } from './firebaseIdTokenVerifier.js';
 import fs from 'fs';
@@ -620,6 +621,8 @@ export interface ServerDataStore extends PersistentLockoutStore {
   saveInvitation(invite: InvitationRecord): Promise<void>;
   getInvitationByTokenId(tokenId: string): Promise<InvitationRecord | null>;
   markInvitationUsed(tokenId: string, usedByUid: string): Promise<boolean>;
+  /** Exclusivo de Firebase Admin; nunca sustituir por operaciones REST separadas. */
+  aprobarCambioTransaccional?(solicitudId: string, actor: ActorAprobacion): Promise<AprobacionConfirmada>;
   getDocumentoByCodigo(codigoVerificacion: string): Promise<Record<string, any> | null>;
   saveSealedDocumento(docId: string, docData: Record<string, any>): Promise<void>;
   persistSecurityAudit(entry: SecurityAuditEntry): Promise<void>;
@@ -2039,6 +2042,9 @@ export async function createFirebaseAdminServerStore(
       return verifyFirebaseIdTokenWithAdmin(token, adminAuth, getConfiguredFirebaseProjectId());
     },
     storeMode: 'firebase-admin',
+    async aprobarCambioTransaccional(solicitudId, actor) {
+      return aprobarCambioTransaccional(adminDb, solicitudId, actor);
+    },
 
     async findAccountByIdentifier(identifier: string) {
       const clean = normalize(identifier);

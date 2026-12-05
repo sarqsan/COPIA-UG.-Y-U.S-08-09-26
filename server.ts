@@ -1,3 +1,4 @@
+import { AprobacionCambioError } from './server/planAprobacionCambio.js';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
@@ -7279,6 +7280,28 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     }
   );
 
+  // La aprobación no se ejecuta con almacenes heredados o sin transacción Admin.
+  app.post('/api/admin/cambios/:id/aprobar', requireAuth, requireAdmin, requireDataProtection, rejectIfImpersonating,
+    async (req: AuthenticatedRequest, res: Response) => {
+      // Pausa explícita hasta acreditar el motor en el emulador y revisar los
+      // escritores concurrentes de cuadrantes y ausencias. No activar por env.
+      const transaccionVerificada = false;
+      if (!transaccionVerificada || store.storeMode !== 'firebase-admin' || !store.aprobarCambioTransaccional) {
+        return res.status(503).json({ success: false, code: 'APROBACION_CAMBIO_NO_DISPONIBLE', error: 'La aprobación transaccional no está disponible.' });
+      }
+      try {
+        const result = await store.aprobarCambioTransaccional(req.params.id, {
+          uid: req.authUser!.uid, nombre: req.authUser!.nombre, firebaseUid: req.authUser!.firebaseUid,
+        });
+        return res.status(200).json({ success: true, ...result });
+      } catch (error: any) {
+        if (error instanceof AprobacionCambioError) return res.status(409).json({ success: false, code: error.code, error: error.message });
+        console.error('[Aprobación cambio] Error en transacción:', error?.code || 'desconocido');
+        return res.status(503).json({ success: false, code: 'APROBACION_CAMBIO_INCIERTA',
+          error: 'No se pudo confirmar la aprobación. Comprueba el estado de la solicitud antes de reintentar.' });
+      }
+    });
+
   // =========================================================================
   // 6. SELLADO CRIPTOGRÁFICO Y VERIFICACIÓN INDEPENDIENTE DE CSV (R-05)
   // =========================================================================
@@ -7297,6 +7320,15 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             success: false,
             error: 'Faltan campos obligatorios del documento de cambio para el sellado.',
           });
+        }
+
+        // El sellado de solicitudes ya no puede anticiparse a la aprobación.
+        // Solo se mantiene el uso independiente de las diligencias manuales U.S.
+        if (typeof documento.id !== 'string' || !documento.id.startsWith('doc-mod-us-') ||
+            typeof documento.solicitudId !== 'string' || !/^mod-us-\d{4}-\d{2}-\d{2}$/.test(documento.solicitudId) ||
+            documento.personaA.id !== 'US_ADMIN' || documento.personaB?.id !== 'US_PERSONAL') {
+          return res.status(503).json({ success: false, code: 'APROBACION_CAMBIO_PAUSADA',
+            error: 'El sellado de solicitudes está pausado hasta disponer de una aprobación atómica.' });
         }
 
         const safePrefix = prefijo === 'US-CSV' ? 'US-CSV' : 'CSV';
