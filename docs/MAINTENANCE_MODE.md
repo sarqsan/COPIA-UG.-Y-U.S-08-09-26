@@ -1,7 +1,5 @@
 # Mantenimiento: usuarios bloqueados y ADMIN operativo
 
-La prueba de mantenimiento descrita aquí cubre principalmente el servidor Admin. El camino gratuito Zero-IAM, todavía en desarrollo, solo se ha comprobado en emulador para el cartel, el bloqueo de usuarios y otros ADMIN y algunas consultas del propietario. La aprobación y restauración no están disponibles en Zero-IAM; los acuerdos se prueban con reglas normales en el emulador y las demás operaciones deben verificarse por separado. No se ha verificado la configuración productiva.
-
 Estado de desarrollo: **no activar ni publicar sin autorización expresa y verificación integral**. Este modo no migra ni borra datos. ADMIN puede efectuar cambios deliberados, por lo que sí puede modificar datos después de activarlo.
 
 ## Funcionamiento previsto

@@ -312,14 +312,11 @@ async function main() {
     const ugDb = testEnv.authenticatedContext('ug-1', { rol: 'USUARIO', pdVersion: CURRENT_DP_VERSION }).firestore();
     const usDb = testEnv.authenticatedContext('us-1', { rol: 'USUARIO', pdVersion: CURRENT_DP_VERSION }).firestore();
 
-    section('Constancias: lectura ADMIN, denegación de ajenos y escritura malformada');
+    section('Constancias de acuerdo solo servidor');
     for (const db of [anonDb, adminDb, ugDb, usDb]) {
       for (const sub of ['aceptaciones_acuerdo', 'historial_aceptaciones_acuerdo']) {
         const ref = db.doc(`solicitudes_cambio/sol-ug-88/${sub}/solicitante`);
-        // ADMIN puede consultar incluso una constancia inexistente. Los demás
-        // no acceden a la parte de una solicitud inexistente/no participante.
-        if (db === adminDb) await assertSucceeds(ref.get());
-        else await assertFails(ref.get());
+        await assertFails(ref.get());
         await assertFails(ref.set({ sello: 'falso' }));
         await assertFails(ref.delete());
       }

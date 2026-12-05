@@ -124,10 +124,8 @@ export function getCsvHmacSecret(): string {
  * Valida de forma anticipada (fail-fast) los secretos y credenciales obligatorias
  * al arrancar en producción. Nunca incluye valores de secretos en mensajes ni logs.
  *
- * En arquitectura Zero-IAM (predeterminada en producción), `FIREBASE_SERVICE_ACCOUNT_JSON`
- * y `GOOGLE_APPLICATION_CREDENTIALS` NO son obligatorias para arrancar `/api/*`:
- * la identidad se verifica con Firebase ID Tokens RS256 y las operaciones sobre Firestore
- * se ejecutan vía REST con el token del usuario bajo `firestore.rules`.
+ * La aplicación desplegable exige Firebase Admin cuando el llamador lo solicita;
+ * nunca usa el antiguo almacén REST del usuario como alternativa implícita.
  */
 export function assertProductionSecurityConfig(options?: {
   requireFirebaseAdmin?: boolean;

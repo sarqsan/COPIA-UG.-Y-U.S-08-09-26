@@ -1,15 +1,16 @@
-import { acuerdoCambioZeroIam } from './zeroIamAcuerdoCambio.js';
+// Fixture histórica de pruebas; no se importa desde la aplicación desplegable.
+// No constituye un almacén admitido en el servidor de producción.
 import crypto from 'crypto';
-import type { Persona } from '../src/types/index.js';
+import type { Persona } from '../../src/types/index.js';
 import type {
   AliasDecisionRecord,
   AliasProposalRecord,
   AliasProposalStatus,
   DataProtectionAcceptanceRecord,
-} from '../src/constants/proteccionDatosAviso.js';
-import type { CustomAliasPolicyConfig } from './aliasPolicyService.js';
-import type { SecurityAuditEntry } from './authMiddleware.js';
-import type { AttemptTracker, InvitationRecord } from './securityConfig.js';
+} from '../../src/constants/proteccionDatosAviso.js';
+import type { CustomAliasPolicyConfig } from '../../server/aliasPolicyService.js';
+import type { SecurityAuditEntry } from '../../server/authMiddleware.js';
+import type { AttemptTracker, InvitationRecord } from '../../server/securityConfig.js';
 import {
   AuthLinkConflictError,
   BackupIntegrityError,
@@ -34,37 +35,37 @@ import {
   type AuthLinkRecord,
   type ServerDataStore,
   type StoredAccountRecord,
-} from './firebaseAdminStore.js';
+} from '../../server/firebaseAdminStore.js';
 import {
   FirestoreRestClient,
   FirestoreRestError,
   type FirestoreRestConfig,
   type FirestoreRestWriteOp,
-} from './firestoreRestClient.js';
+} from '../../server/firestoreRestClient.js';
 import {
   getConfiguredFirebaseProjectId,
   verifyFirebaseIdTokenZeroIam,
   type VerifyFirebaseIdTokenOptions,
-} from './firebaseIdTokenVerifier.js';
-import { getApprovedVisibleAlias } from '../src/utils/aliasHelper.js';
-import { isNeutralPlaceholderLabel, maskDisplayName } from '../src/utils/nameMask.js';
+} from '../../server/firebaseIdTokenVerifier.js';
+import { getApprovedVisibleAlias } from '../../src/utils/aliasHelper.js';
+import { isNeutralPlaceholderLabel, maskDisplayName } from '../../src/utils/nameMask.js';
 import {
   getProjectedIdentityState,
   hasUsableProjectedIdentity,
   isDegradedProjectedIdentity,
-} from '../src/utils/projectedIdentity.js';
+} from '../../src/utils/projectedIdentity.js';
 import {
   PROJECTED_IDENTITY_STATE_FIELD,
   type ProjectedIdentityState,
-} from '../src/constants/dataIntegrity.js';
+} from '../../src/constants/dataIntegrity.js';
 
 // Compatibilidad temporal para los consumidores de la implementación anterior.
 import {
   runWithZeroIamAuthContext, getZeroIamAuthContext, updateZeroIamAuthContext,
   type ZeroIamRequestAuthContext,
-} from './firebaseRequestContext.js';
-export { runWithZeroIamAuthContext, getZeroIamAuthContext, updateZeroIamAuthContext } from './firebaseRequestContext.js';
-export type { ZeroIamRequestAuthContext } from './firebaseRequestContext.js';
+} from '../../server/firebaseRequestContext.js';
+export { runWithZeroIamAuthContext, getZeroIamAuthContext, updateZeroIamAuthContext } from '../../server/firebaseRequestContext.js';
+export type { ZeroIamRequestAuthContext } from '../../server/firebaseRequestContext.js';
 
 export class ZeroIamRulesTransitionPendingError extends Error {
   readonly code = 'RULES_TRANSITION_PENDING';
@@ -376,8 +377,6 @@ export function createZeroIamServerStore(options: ZeroIamStoreOptions = {}): Ser
     }),
     storeMode: 'zero-iam-firestore-rest',
 
-    async consultarAcuerdoCambio(params) { return acuerdoCambioZeroIam(rest, params); },
-    async confirmarAcuerdoCambio(params) { return acuerdoCambioZeroIam(rest, params, params.huellaMostrada); },
     async resolveAuthenticatedAccountByFirebaseUid(firebaseUid: string) {
       const ctx = requireAuthCtx();
       const { targetUid, viaAuthLink } = await resolveAccountUidForFirebaseUid(

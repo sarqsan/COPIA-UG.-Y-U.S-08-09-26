@@ -156,12 +156,6 @@ jobs:
           SUMMARY=$(grep -E 'passed|✓' /tmp/e2e-test.log | tail -n 12 | tr '\n' ' | ')
           echo "::notice title=E2E Summary::$SUMMARY"
 
-      - name: E2E Zero-IAM sin credenciales Admin contra Firestore oficial
-        run: npm run test:e2e
-        env:
-          E2E_ZERO_IAM: 'true'
-          E2E_GREP: 'E2E gratuito Zero-IAM'
-
       - name: Compilación de mantenimiento para emulador
         run: npm run build
         env:
@@ -188,12 +182,6 @@ jobs:
         env:
           E2E_MAINTENANCE: 'true'
           MAINTENANCE_MODE: 'true'
-
-      - name: E2E de mantenimiento Zero-IAM (acceso y bloqueo)
-        run: npm run test:e2e:maintenance
-        env:
-          E2E_ZERO_IAM: 'true'
-          E2E_GREP: 'visitante ve el cartel|usuario y otro ADMIN quedan fuera|ADMIN consulta datos confirmados'
 
       - name: Subir evidencias Playwright (solo en fallo)
         if: failure()

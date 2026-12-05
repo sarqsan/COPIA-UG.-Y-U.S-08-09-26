@@ -273,10 +273,9 @@ function buildDataProtectionStatus(
 }
 
 export async function createServerApp(options: CreateServerAppOptions = {}) {
-  // El modo Zero-IAM no necesita cuenta de servicio, pero nunca funciona sin
-  // los secretos de servidor. El selector de almacén valida Admin explícito.
+  // La configuración de producción debe permitir la conexión real del servidor.
   if (!options.store) {
-    assertProductionSecurityConfig({ requireFirebaseAdmin: false });
+    assertProductionSecurityConfig({ requireFirebaseAdmin: true });
   }
 
   const app = express();
@@ -515,11 +514,11 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
   const firebaseClientAuth = isZeroIamMode || Boolean(
     store.isFirebaseAdminReady && (options.firebaseClientAuth === true || !options.store)
   );
-  // Zero-IAM verifica firma RS256 y claims contra claves públicas Firebase;
-  // Admin usa Admin Auth. Ninguno acepta tokens propios como Firebase.
+  // El almacén Admin verifica con Admin Auth. Solo un almacén de pruebas
+  // explícito puede proporcionar el adaptador del verificador histórico.
   const nativeTokenVerifier = store.isFirebaseAdminReady
     ? store.verifyNativeFirebaseIdToken
-    : (isZeroIamMode || options.store) && store.verifyLegacyFirebaseToken
+    : options.store && store.verifyLegacyFirebaseToken
       ? (token: string) => store.verifyLegacyFirebaseToken!(token, options.zeroIamVerifyOptions)
       : undefined;
   if (firebaseClientAuth && (!nativeTokenVerifier || !store.resolveAuthenticatedAccountByFirebaseUid)) {
@@ -7282,10 +7281,10 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
   );
 
   // Confirmación explícita de términos: la identidad viene únicamente de la
-  // sesión verificada; el almacén vuelve a comprobar cuenta, vínculo y ficha.
+  // sesión verificada; el Admin SDK vuelve a comprobar cuenta, vínculo y ficha.
   app.get('/api/cambios/:id/acuerdo', requireAuth, requireDataProtection, rejectIfImpersonating,
     async (req: AuthenticatedRequest, res: Response) => {
-      if (!['firebase-admin', 'zero-iam-firestore-rest'].includes(store.storeMode || '') || !store.consultarAcuerdoCambio || !req.authUser?.firebaseUid) {
+      if (store.storeMode !== 'firebase-admin' || !store.consultarAcuerdoCambio || !req.authUser?.firebaseUid) {
         return res.status(503).json({ success: false, error: 'La consulta del acuerdo no está disponible.' });
       }
       try {
@@ -7298,7 +7297,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     });
   app.post('/api/cambios/:id/acuerdo/confirmar', requireAuth, requireDataProtection, rejectIfImpersonating,
     async (req: AuthenticatedRequest, res: Response) => {
-      if (!['firebase-admin', 'zero-iam-firestore-rest'].includes(store.storeMode || '') || !store.confirmarAcuerdoCambio || !req.authUser?.firebaseUid) {
+      if (store.storeMode !== 'firebase-admin' || !store.confirmarAcuerdoCambio || !req.authUser?.firebaseUid) {
         return res.status(503).json({ success: false, error: 'La confirmación del acuerdo no está disponible.' });
       }
       if (req.body?.confirmacionExplicita !== true || typeof req.body?.huellaMostrada !== 'string') {
@@ -7499,12 +7498,6 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     requireDataProtection,
     rejectIfImpersonating,
     async (req: AuthenticatedRequest, res: Response) => {
-      // El restaurador REST heredado no participa del cierre distribuido; no
-      // se debe ejecutar mientras no cuente con el aislamiento y recuperación.
-      if (store.storeMode === 'zero-iam-firestore-rest') {
-        return res.status(503).json({ success: false, code: 'RESTAURACION_NO_DISPONIBLE', datosModificados: false,
-          error: 'La restauración está pausada en este modo. No se ha iniciado ninguna escritura.' });
-      }
       try {
         const { backupId } = req.body || {};
         const cleanBackupId = String(backupId || '').trim();

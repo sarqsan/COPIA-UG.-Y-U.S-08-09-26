@@ -13,8 +13,8 @@
  *  T-03: Vinculación de cuenta heredada U.S. sin tipoServicio + onboarding completo
  *        (cambio contraseña -> decisión alias -> Aviso v4) + aislamiento bilateral
  *        estricto U.G. (Rol 1 y Rol 2) <-> U.S. + bloqueo 403 en operaciones ADMIN.
- *  T-04: Integridad SHA-256 para respaldos y bloqueo sin escrituras de la
- *        restauración REST no aislada (U.G. y U.S.).
+ *  T-04: Integridad SHA-256 obligatoria en respaldos y restauraciones de transición
+ *        (U.G. y U.S., 0 DELETE físicos, archivado lógico y rechazo ante manipulación).
  */
 
 import assert from 'node:assert/strict';
@@ -23,8 +23,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { createServerApp } from '../server';
-import { computeBackupPayloadSha256, validateInlineBackupIntegrity } from '../server/firebaseAdminStore';
-import { createZeroIamServerStore } from '../server/zeroIamServerStore';
+import { computeBackupPayloadSha256 } from '../server/firebaseAdminStore';
+import { createZeroIamServerStore } from './helpers/legacyZeroIamStore';
 import {
   encodeFirestoreFields,
   decodeFirestoreFields,
@@ -927,7 +927,7 @@ async function run() {
       // ---------------------------------------------------------------------
       // T-04: Integridad SHA-256 obligatoria en respaldos y restauraciones (U.G. y U.S.)
       // ---------------------------------------------------------------------
-      await test('T-04: Integridad SHA-256 y restauración REST pausada sin escrituras', async () => {
+      await test('T-04: Integridad SHA-256 obligatoria en respaldos/restauraciones U.G. y U.S. (0 DELETE físicos, rechazo ante manipulación)', async () => {
         const datosUS = {
           cuadrantes: [
             {
@@ -974,7 +974,7 @@ async function run() {
           datos: datosUS,
         });
 
-        // La integridad es válida, pero REST no restaura sin aislamiento distribuido.
+        // Restauración U.S. íntegra -> 200, preserva patrullas U.G. intactas, 0 DELETE físicos
         const rRestoreUs = await fetch(`${apiBase}/api/admin/respaldos/restaurar`, {
           method: 'POST',
           headers: {
@@ -986,14 +986,15 @@ async function run() {
             tipoServicio: 'US',
           }),
         });
-        assert.deepEqual(validateInlineBackupIntegrity('bkp-transition-us-ok', { datos: datosUS, checksumSha256: shaUS }), datosUS);
-        assert.equal(rRestoreUs.status, 503);
-        assert.equal((await rRestoreUs.json()).code, 'RESTAURACION_NO_DISPONIBLE');
+        assert.equal(rRestoreUs.status, 200);
+        const restoreUsBody = await rRestoreUs.json();
+        assert.equal(restoreUsBody.success, true);
+        assert.ok(restoreUsBody.backupEmergenciaId);
         assert.equal(mockFs.deleteCalls.length, 0);
-        assert.ok(mockFs.docs.get('patrullas/pat-ug-hist-1'));
-        assert.equal(mockFs.docs.has('cuadrantes/cuad-us-restored-1'), false);
+        assert.ok(mockFs.docs.get('patrullas/pat-ug-hist-1'), 'Restauración U.S. no debe alterar U.G.');
+        assert.ok(mockFs.docs.get('cuadrantes/cuad-us-restored-1'));
 
-        // Se comprueba la misma política para U.G.
+        // Restauración U.G. íntegra -> 200, preserva cuadrante U.S. intacto, 0 DELETE físicos
         const datosUG = {
           cuadrantes: [
             {
@@ -1051,13 +1052,15 @@ async function run() {
             tipoServicio: 'GUARDIA',
           }),
         });
-        assert.deepEqual(validateInlineBackupIntegrity('bkp-transition-ug-ok', { datos: datosUG, checksumSha256: shaUG }), datosUG);
-        assert.equal(rRestoreUg.status, 503);
-        assert.equal((await rRestoreUg.json()).code, 'RESTAURACION_NO_DISPONIBLE');
+        assert.equal(rRestoreUg.status, 200);
+        const restoreUgBody = await rRestoreUg.json();
+        assert.equal(restoreUgBody.success, true);
+        assert.ok(restoreUgBody.backupEmergenciaId);
         assert.equal(mockFs.deleteCalls.length, 0);
-        assert.equal(mockFs.docs.has('patrullas/pat-ug-restored-1'), false);
+        assert.ok(mockFs.docs.get('cuadrantes/cuad-us-restored-1'), 'Restauración U.G. no debe alterar U.S.');
+        assert.ok(mockFs.docs.get('patrullas/pat-ug-restored-1'));
 
-        // El verificador detecta la manipulación; la restauración sigue pausada.
+        // Respaldo manipulado (SHA-256 inválido) -> rechazado antes de alterar datos
         const datosTampered = {
           ...datosUS,
           cuadrantes: [
@@ -1092,9 +1095,7 @@ async function run() {
             tipoServicio: 'US',
           }),
         });
-        assert.throws(() => validateInlineBackupIntegrity('bkp-transition-tampered', { datos: datosTampered, checksumSha256: shaUS }));
-        assert.equal(rTampered.status, 503);
-        assert.equal((await rTampered.json()).code, 'RESTAURACION_NO_DISPONIBLE');
+        assert.notEqual(rTampered.status, 200);
         assert.equal(mockFs.docs.has('cuadrantes/cuad-us-tampered-999'), false);
         assert.equal(mockFs.deleteCalls.length, 0);
       });

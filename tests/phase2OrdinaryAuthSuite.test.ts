@@ -28,7 +28,7 @@ import {
   decodeFirestoreValue,
   encodeFirestoreFields,
 } from '../server/firestoreRestClient';
-import { createZeroIamServerStore } from '../server/zeroIamServerStore';
+import { createZeroIamServerStore } from './helpers/legacyZeroIamStore';
 import {
   activarAccesoCuentaAdmin,
   activarAccesoLoteAdmin,
@@ -1602,7 +1602,7 @@ async function run() {
         .digest('hex');
       assert.equal(
         rulesSha,
-        '9359514e92387ef0b3a976f7a7874208e883e1ac15cee2c31cfc59ff742b8809',
+        'e27e2da97e862fea57e09a5c6131baca83187b7b957e12e084f253950cdad138',
         'firestore.rules NO debe haberse modificado'
       );
 

@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import {
   buildDirectorioOperativoDoc,
   preserveProjectedIdentity,
-} from '../server/zeroIamServerStore';
+} from './helpers/legacyZeroIamStore';
 import {
   countDegradedProjectedIdentities,
   getProjectedIdentityState,

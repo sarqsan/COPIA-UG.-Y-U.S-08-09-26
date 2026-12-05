@@ -21,7 +21,7 @@ import http from 'node:http';
 import { initializeTestEnvironment } from '@firebase/rules-unit-testing';
 import { createServerApp } from '../server';
 import { FirestoreRestClient } from '../server/firestoreRestClient';
-import { createZeroIamServerStore } from '../server/zeroIamServerStore';
+import { createZeroIamServerStore } from './helpers/legacyZeroIamStore';
 
 const PROJECT_ID = `demo-neutral-${Date.now()}`;
 const EMULATOR_HOST = process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8080';

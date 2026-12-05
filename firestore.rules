@@ -1002,49 +1002,6 @@ service cloud.firestore {
           ('estado' in resource.data && resource.data.estado == 'APROBADA_ADMIN')) &&
         canUpdateSolicitudCambio(resource.data, request.resource.data);
       allow delete: if false;
-
-      // La regla no puede verificar HMAC: los registros son datos no fiables
-      // hasta que el servidor verifique el sello y la huella del acuerdo.
-      // Nadie puede escribir la parte de otro ni alterar el historial.
-      function esPartePropia(key) {
-        let uid = resolvedAccountUid();
-        let cta = get(cuentaPathFor(uid)).data;
-        let sol = get(/databases/$(database)/documents/solicitudes_cambio/$(solicitudId)).data;
-        return isSignedIn() && exists(cuentaPathFor(uid)) &&
-          cta.get('activo', false) == true && cta.get('accesoSuspendido', false) != true &&
-          cta.get('eliminadoLogico', false) != true &&
-          (uid == request.auth.uid || (exists(authLinkPath()) && get(authLinkPath()).data.get('activo', true) != false &&
-            get(authLinkPath()).data.get('cuentaUid', '') == uid)) &&
-          ((key == 'solicitante' && cta.get('personaId', '') == sol.get('solicitantePersonaId', null)) ||
-           (key == 'destinatario' && cta.get('personaId', '') == sol.get('destinatarioPersonaId', null)));
-      }
-      function reciboPropio(key, data) {
-        let cta = get(cuentaActualPath()).data;
-        let sol = get(/databases/$(database)/documents/solicitudes_cambio/$(solicitudId)).data;
-        return sinRestauracionActiva() && esPartePropia(key) && sol.get('estado', '') == 'PENDIENTE_ADMIN' &&
-          data.keys().hasAll(['version', 'solicitudId', 'personaId', 'cuentaUid', 'parte', 'huellaAcuerdo', 'aceptadoEn', 'sello']) &&
-          data.version == 1 && data.solicitudId == solicitudId && data.cuentaUid == resolvedAccountUid() &&
-          data.personaId == cta.get('personaId', null) &&
-          data.parte == (key == 'solicitante' ? 'SOLICITANTE' : 'DESTINATARIO') &&
-          data.huellaAcuerdo is string && data.huellaAcuerdo.matches('^[a-f0-9]{64}$') &&
-          data.sello is string && data.sello.matches('^[a-f0-9]{64}$') && data.aceptadoEn is string;
-      }
-      match /aceptaciones_acuerdo/{parte} {
-        allow get: if sinRestauracionActiva() && (isAdmin() || esPartePropia(parte));
-        allow list: if sinRestauracionActiva() && isAdmin();
-        allow create, update: if request.resource.data.keys().hasOnly(['version', 'solicitudId', 'personaId', 'cuentaUid', 'parte', 'huellaAcuerdo', 'aceptadoEn', 'sello']) &&
-          reciboPropio(parte, request.resource.data);
-        allow delete: if false;
-      }
-      match /historial_aceptaciones_acuerdo/{historialId} {
-        allow get: if isAdmin() || (resource.data.parte == 'SOLICITANTE' ? esPartePropia('solicitante') : esPartePropia('destinatario'));
-        allow list: if isAdmin();
-        allow create: if request.resource.data.keys().hasOnly(['id', 'version', 'solicitudId', 'personaId', 'cuentaUid', 'parte', 'huellaAcuerdo', 'aceptadoEn', 'sello']) &&
-          request.resource.data.id == historialId &&
-          reciboPropio(request.resource.data.parte == 'SOLICITANTE' ? 'solicitante' : 'destinatario', request.resource.data) &&
-          request.resource.data.diff(getAfter(/databases/$(database)/documents/solicitudes_cambio/$(solicitudId)/aceptaciones_acuerdo/$(request.resource.data.parte == 'SOLICITANTE' ? 'solicitante' : 'destinatario')).data).affectedKeys().hasOnly(['id']);
-        allow update, delete: if false;
-      }
     }
 
     // ------------------------------------------------------------------------

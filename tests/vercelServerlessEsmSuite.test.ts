@@ -299,7 +299,7 @@ async function run() {
         }
       );
 
-      // Zero-IAM arranca sin Admin pero exige token; nunca usa memoria en producción.
+      // Sin configuración Admin no se inicia el antiguo almacén ni se usan datos ficticios.
       await withEnv({
         VERCEL_ENV: 'preview', VERCEL_URL: 'preview-copia-ug-us.vercel.app',
         NODE_ENV: 'production',
@@ -308,12 +308,11 @@ async function run() {
         FIREBASE_SERVICE_ACCOUNT_JSON: undefined, GOOGLE_APPLICATION_CREDENTIALS: undefined,
         FIREBASE_AUTH_MODE: 'zero-iam', ALLOW_PREVIEW_ISOLATED_MODE: undefined,
       }, async () => {
-        const health = await httpRequestJson(baseUrl, 'GET', '/api/health');
-        assert.equal(health.status, 200);
-        const me = await httpRequestJson(baseUrl, 'GET', '/api/auth/me');
-        assert.equal(me.status, 401);
-        const sync = await httpRequestJson(baseUrl, 'POST', '/api/admin/indices/sincronizar', { body: {} });
-        assert.equal(sync.status, 401);
+        for (const path of ['/api/health', '/api/auth/me', '/api/admin/indices/sincronizar']) {
+          const response = await httpRequestJson(baseUrl, 'GET', path);
+          assert.equal(response.status, 503);
+          assert.equal(response.json?.code, 'SERVER_CONFIG_INCOMPLETE');
+        }
       });
 
     } finally {

@@ -8,7 +8,7 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 
 import { createServerApp } from '../server.js';
-import { createZeroIamServerStore } from '../server/zeroIamServerStore.js';
+import { createZeroIamServerStore } from './helpers/legacyZeroIamStore.js';
 import {
   computeNextTokenValidAfterValue,
   getAllowedCorsOrigins,
@@ -1198,7 +1198,7 @@ async function run() {
         .digest('hex');
       assert.equal(
         rulesSha,
-        '9359514e92387ef0b3a976f7a7874208e883e1ac15cee2c31cfc59ff742b8809',
+        'e27e2da97e862fea57e09a5c6131baca83187b7b957e12e084f253950cdad138',
         'firestore.rules NO debe haberse modificado'
       );
 

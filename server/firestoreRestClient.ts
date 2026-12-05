@@ -179,8 +179,7 @@ export interface FirestoreStructuredQueryFilter {
 }
 
 export interface FirestoreRestWriteOp {
-  type: 'set' | 'merge' | 'create' | 'delete' | 'verify';
-  precondition?: { exists?: boolean; updateTime?: string };
+  type: 'set' | 'merge' | 'create' | 'delete';
   docPath: string;
   data?: Record<string, any>;
 }
@@ -256,7 +255,7 @@ export class FirestoreRestClient {
     relDocPath: string,
     idToken: string,
     transaction?: string
-  ): Promise<{ id: string; data: Record<string, any>; exists: boolean; updateTime?: string }> {
+  ): Promise<{ id: string; data: Record<string, any>; exists: boolean }> {
     const encoded = encodeDocPathSegments(relDocPath);
     const txQuery = transaction ? `?transaction=${encodeURIComponent(transaction)}` : '';
     try {
@@ -269,7 +268,6 @@ export class FirestoreRestClient {
         id: extractDocIdFromName(String(json?.name || relDocPath)),
         data: decodeFirestoreFields(json?.fields),
         exists: true,
-        updateTime: typeof json?.updateTime === 'string' ? json.updateTime : undefined,
       };
     } catch (err: any) {
       if (err instanceof FirestoreRestError && err.status === 404) {
@@ -378,10 +376,6 @@ export class FirestoreRestClient {
     if (op.type === 'delete') {
       return { delete: name };
     }
-    if (op.type === 'verify') {
-      if (!op.precondition || (op.precondition.exists === undefined && !op.precondition.updateTime)) throw new Error('Precondición de verificación ausente.');
-      return { verify: name, currentDocument: op.precondition };
-    }
     const cleanData = op.data || {};
     const fields = encodeFirestoreFields(cleanData);
     const writeObj: Record<string, any> = {
@@ -390,7 +384,6 @@ export class FirestoreRestClient {
         fields,
       },
     };
-    if (op.precondition) writeObj.currentDocument = op.precondition;
     if (op.type === 'merge') {
       writeObj.updateMask = {
         fieldPaths: Object.keys(fields),

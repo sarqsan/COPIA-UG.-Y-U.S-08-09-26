@@ -3221,21 +3221,20 @@ export async function createFirebaseAdminServerStore(
 }
 
 /**
- * En producción sin credenciales privilegiadas usa Firestore REST bajo el token
- * del usuario y las reglas. Nunca se recurre a memoria ni se degrada cuando
- * Admin fue solicitado explícitamente o sus credenciales son inválidas.
+ * El servidor real utiliza Firebase Admin SDK. Nunca arranca el almacén REST
+ * anterior ni finge persistencia en memoria en producción.
  */
 export async function createDefaultServerStore(): Promise<ServerDataStore> {
   const hasServiceAccount = Boolean(process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim());
   const hasAdc = Boolean(process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim());
   const authMode = (process.env.FIREBASE_AUTH_MODE || '').trim().toLowerCase();
-  if (isStrictProductionEnv()) assertProductionSecurityConfig({ requireFirebaseAdmin: authMode === 'admin-sdk' });
-  if (authMode === 'admin-sdk') return createFirebaseAdminServerStore();
-  if (authMode === 'zero-iam' || (isStrictProductionEnv() && !hasServiceAccount && !hasAdc)) {
-    const { createZeroIamServerStore } = await import('./zeroIamServerStore.js');
-    return createZeroIamServerStore();
+  if (authMode && authMode !== 'admin-sdk') {
+    throw new ProductionConfigError('Modo de autenticación no admitido; el servidor solo admite Firebase Admin.', ['FIREBASE_AUTH_MODE']);
   }
-  if (hasServiceAccount || hasAdc || isStrictProductionEnv()) return createFirebaseAdminServerStore();
+  if (isStrictProductionEnv()) assertProductionSecurityConfig({ requireFirebaseAdmin: true });
+  if (authMode === 'admin-sdk' || hasServiceAccount || hasAdc || isStrictProductionEnv()) {
+    return createFirebaseAdminServerStore();
+  }
   console.warn('[ServerStore] Almacén en memoria, exclusivo de desarrollo/pruebas locales.');
   return createInMemoryServerStore();
 }

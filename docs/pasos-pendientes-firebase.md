@@ -11,13 +11,13 @@
 
 Dime únicamente si coinciden proyecto y base, si existe la variable de credencial de servidor, y si puedes confirmar tu UID; no necesito su contraseña ni ninguna clave. No se pudo comprobar tu proyecto Vercel con la conexión actual: la consulta anterior devolvió acceso denegado.
 
-## Alternativa gratuita en preparación
+## Configuración de servidor y límites
 
-El propietario ha decidido conservar el nivel gratuito, sin activar facturación ni crear claves privadas. Esta rama prepara un servidor Zero-IAM que usa el ID token del usuario y las reglas de Firestore si no hay credenciales Admin. Sigue en pruebas; no equivale funcionalmente al modo Admin ni implica que esté listo para producción.
+El propietario ha rechazado tanto el modo anterior como activar facturación o crear claves privadas. La rama vuelve a exigir Firebase Admin para el servidor en producción. Si falta una identidad Admin funcional, falla cerrado; no conecta a un almacén alternativo ni usa memoria.
 
-La consulta y confirmación de acuerdos se han probado en Zero-IAM solo con emulador y dependen de las reglas nuevas, no verificadas en producción. La aprobación transaccional y restauración siguen bloqueadas en Zero-IAM. El restablecimiento administrativo de contraseñas y la revocación inmediata global también necesitan privilegios Admin. La prueba de navegador con emulador comprueba acceso U.G./U.S. y algunas restricciones, no las reglas ni los datos reales. Hay que diseñar y comprobar una alternativa segura para los flujos críticos antes de abrir el servicio. Si el entorno ya tiene credenciales Admin, su mera presencia selecciona ese modo salvo que se configure explícitamente `FIREBASE_AUTH_MODE=zero-iam`; no cambiar variables reales sin verificar y coordinar.
+No se ha verificado si ya existe una identidad o configuración Admin válida para este proyecto y este entorno. Consultar primero su existencia y permisos sin copiar secretos, crear claves, cambiar facturación ni modificar variables. No se garantiza que sea posible disponer de una identidad sin costes en el plan o entorno real. Admin SDK no queda sujeto a las reglas cliente de Firestore.
 
-No cambies `AUTH_SESSION_SECRET`, `CSV_HMAC_SECRET` ni otras claves existentes sin revisar las consecuencias; la rotación puede impedir leer datos cifrados o validar constancias anteriores.
+No cambies `AUTH_SESSION_SECRET`, `CSV_HMAC_SECRET` ni otras claves existentes sin revisar las consecuencias: la rotación puede afectar datos cifrados o constancias.
 
 ## Mantenimiento y puesta en marcha
 

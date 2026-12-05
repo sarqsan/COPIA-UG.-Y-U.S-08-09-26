@@ -4,7 +4,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 import { createServerApp } from '../server.js';
-import { createZeroIamServerStore } from '../server/zeroIamServerStore.js';
+import { createZeroIamServerStore } from './helpers/legacyZeroIamStore.js';
 import {
   AdminPasswordResetError,
   createAdminPasswordResetServiceFromEnv,
