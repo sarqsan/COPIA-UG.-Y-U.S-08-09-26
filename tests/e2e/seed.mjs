@@ -98,7 +98,8 @@ export async function seedSyntheticData() {
       id: 'e2e-maint-cuadrante', cicloId: 'E2E-2026-A',
       nombre: 'ZZ E2E Cuadrante actualizado', tipoServicio: 'GUARDIA', grupo: 'U.G.',
       fechaInicio: fecha, fechaFin: fecha, totalDias: 1, totalPersonas: 1,
-      totalRol1: 1, totalRol2: 0, estado: 'ACTIVO', metricasEquilibrio: {},
+      // Las ediciones transaccionales exigen un cuadrante confirmado.
+      totalRol1: 1, totalRol2: 0, estado: 'CONFIRMADO', metricasEquilibrio: {},
       fechaCreacion: ts, creadoPorUid: 'e2e-uid-admin',
     });
     const asignacion = (id, empleo) => ({
