@@ -142,6 +142,10 @@ export const setMemoryServiciosTest = (cuadranteId: string, servicios: ServicioD
 };
 
 
+/** Solo para verificar efectos locales en pruebas, sin forzar lecturas remotas. */
+export const getMemoryServiciosTest = (cuadranteId: string): ServicioDia[] =>
+  structuredClone(memoryServiciosCache.get(cuadranteId) || []);
+
 export const clearMemoryServiciosTest = () => {
   memoryServiciosCache.clear();
   saveLocalCache();
@@ -2654,26 +2658,20 @@ export const regenerarCuadranteLimpioUG = async (
     creadoPorNombre: adminInfo.nombre,
   };
 
-  // Asegurar lectura de caché previo
-  loadLocalCache();
-
-  // Reemplazar exclusivamente cuadrantes de GUARDIA en caché de memoria, preservando 100% de los de U.S.
-  const cuadrantesUS = memoryCuadrantesCache.filter(
-    (c) => (c.tipoServicio || (c.id?.includes('-us-') || (c as any).configuracionUS ? 'US' : 'GUARDIA')) === 'US'
-  );
-  memoryCuadrantesCache = [normalizeCuadrante(cuadranteGuardia), ...cuadrantesUS];
-  memoryServiciosCache.set(cuadranteGuardia.id, simGuardia.servicios);
-  saveLocalCache();
+  // No anunciar ni publicar el cuadrante local antes de confirmar todos los
+  // lotes. Una interrupción puede haber archivado o creado datos parciales.
+  const afectados = [cuadranteGuardia.id];
 
   try {
     // NC-10: Archivar lógicamente cuadrantes U.G. anteriores para evitar duplicados sin borrado físico
     const colRef = collection(db, CUADRANTES_COLLECTION);
-    const snap = await getDocs(colRef);
+    const snap = await getDocsFromServer(colRef);
     const nowArch = new Date().toISOString();
     for (const d of snap.docs) {
       const data = d.data() as CuadranteMaestro;
       const dataTipo = data.tipoServicio || (data.id?.includes('-us-') || (data as any).configuracionUS ? 'US' : 'GUARDIA');
       if (dataTipo === 'GUARDIA' && d.id !== cuadranteGuardia.id) {
+        afectados.push(d.id);
         await setDoc(
           d.ref,
           { eliminadoLogico: true, estado: 'ARCHIVADO', eliminadoEn: nowArch },
@@ -2699,7 +2697,11 @@ export const regenerarCuadranteLimpioUG = async (
     }
   } catch (e) {
     console.warn('Error guardando nuevo cuadrante limpio en Firestore:', e);
+    try { await invalidarCuadrantesTrasCambio(afectados); } catch { /* La confirmación sigue siendo incierta. */ }
+    return { success: false, message: 'No se pudo completar la regeneración. Algunas escrituras pueden haberse aplicado; revisa los cuadrantes y el respaldo antes de reintentar.' };
   }
+  try { await invalidarCuadrantesTrasCambio(afectados); }
+  catch (e) { console.warn('Regeneración confirmada; recarga la vista del cuadrante.', e); }
 
   return {
     success: true,

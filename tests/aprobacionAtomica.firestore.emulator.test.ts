@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { aprobarCambioTransaccional } from '../server/aprobacionCambioTransaccional';
+import { conAislamientoRestauracion } from '../server/aislamientoRestauracion';
 import { verifyCambioDocumentIntegrity } from '../server/securityConfig';
 import { altaAusenciaUSConCobertura } from '../server/altaAusenciaUSConCobertura';
 import { crearAceptacionAcuerdo, huellaAcuerdoCambio } from '../server/aceptacionAcuerdoCambio';
@@ -42,7 +43,7 @@ async function seed(unit: 'GUARDIA' | 'US', key: string) {
   return { cid, solId, prefix };
 }
 async function clear() {
-  for (const name of ['cuadrantes', 'personas', 'cuentas', 'solicitudes_cambio', 'documentos_cambios_firmados', 'notificaciones', 'auditLogs', 'ausencias_us', 'incidencias_ausencia']) {
+  for (const name of ['cuadrantes', 'personas', 'cuentas', 'solicitudes_cambio', 'documentos_cambios_firmados', 'notificaciones', 'auditLogs', 'ausencias_us', 'incidencias_ausencia', 'operaciones_criticas']) {
     const snapshot = await db.collection(name).get();
     for (const d of snapshot.docs) {
       if (name === 'cuadrantes') { const sub = await d.ref.collection('servicios').get(); await Promise.all(sub.docs.map(x => x.ref.delete())); }
@@ -226,6 +227,84 @@ async function main() {
       assert.equal((await db.collection('notificaciones').get()).size, 0);
     }
     console.log(`::notice title=Carrera de ausencia::Insertada antes de liberar la transacción: ${insertedBeforeRelease}; aprobación: ${approval[0].status}; reintentos: ${attempts}.`);
+
+    // Dos instancias quedan coordinadas por el documento transaccional, no
+    // por un mutex del proceso. La aprobación no puede atravesar una restauración.
+    await clear();
+    const locked = await seed('US', 'restauracion-activa');
+    let notifyLock!: () => void, finishRestore!: () => void;
+    const lockEntered = new Promise<void>(r => { notifyLock = r; });
+    const finish = new Promise<void>(r => { finishRestore = r; });
+    const restoring = conAislamientoRestauracion(db, 'respaldo-sintetico', actor, async () => { notifyLock(); await finish; });
+    await lockEntered;
+    await assert.rejects(aprobarCambioTransaccional(db, locked.solId, actor), /restauración en curso/i);
+    await assert.rejects(altaAusenciaUSConCobertura(db, { id: 'ausencia-durante-restauracion', personaId: `${locked.prefix}-b`, estado: 'APROBADA', fechaInicio: '2099-01-10', fechaFin: '2099-01-10' }), /restauración en curso/i);
+    await assert.rejects(confirmarAcuerdoCambio(db, { solicitudId: locked.solId, cuentaUid: 'cualquiera', firebaseUid: 'cualquiera', huellaMostrada: '0'.repeat(64) }), /restauración en curso/i);
+    assert.equal((await db.collection('ausencias_us').doc('ausencia-durante-restauracion').get()).exists, false);
+    await assert.rejects(conAislamientoRestauracion(db, 'otro-respaldo', actor, async () => {}), /restauración en curso/i);
+    assert.equal((await db.collection('solicitudes_cambio').doc(locked.solId).get()).data()?.estado, 'PENDIENTE_ADMIN');
+    finishRestore(); await restoring;
+    await aprobarCambioTransaccional(db, locked.solId, actor);
+    assert.equal((await db.collection('solicitudes_cambio').doc(locked.solId).get()).data()?.estado, 'APROBADA_ADMIN');
+
+    // Orden inverso: si la aprobación ya leyó el control, la adquisición
+    // concurrente no puede permitir que ambos commits pasen simultáneamente.
+    await clear();
+    const inversa = await seed('GUARDIA', 'restauracion-inversa');
+    let aprobacionLista!: () => void, seguirAprobacion!: () => void, seguirRestauracion!: () => void;
+    const leida = new Promise<void>(r => { aprobacionLista = r; });
+    const liberarAprobacion = new Promise<void>(r => { seguirAprobacion = r; });
+    const liberarRestauracion = new Promise<void>(r => { seguirRestauracion = r; });
+    let visitas = 0;
+    const aprobacionEnCurso = aprobarCambioTransaccional(db, inversa.solId, actor, { despuesDeLeer: async () => {
+      if (++visitas === 1) { aprobacionLista(); await liberarAprobacion; }
+    }});
+    await leida;
+    let estadoAlEntrar: string | undefined;
+    const restauracionEnCurso = conAislamientoRestauracion(db, 'inversa', actor, async () => {
+      estadoAlEntrar = (await db.collection('solicitudes_cambio').doc(inversa.solId).get()).data()?.estado;
+      await liberarRestauracion;
+    });
+    await new Promise(r => setTimeout(r, 500));
+    seguirAprobacion();
+    const resultadoInverso = await Promise.allSettled([aprobacionEnCurso]);
+    seguirRestauracion();
+    await restauracionEnCurso;
+    if (estadoAlEntrar === 'PENDIENTE_ADMIN') {
+      assert.equal(resultadoInverso[0].status, 'rejected', 'La aprobación no puede confirmar durante una restauración ya adquirida');
+    } else {
+      assert.equal(estadoAlEntrar, 'APROBADA_ADMIN', 'La restauración solo comienza después de la aprobación confirmada');
+      assert.equal(resultadoInverso[0].status, 'fulfilled');
+    }
+
+    // Un fallo parcial mantiene el cierre hasta recuperar el respaldo exacto;
+    // un fallo confirmado anterior a modificar datos sí libera el bloqueo.
+    const partial = Object.assign(new Error('fallo parcial sintético'), { code: 'RESTORE_PARTIAL_FAILURE', backupEmergenciaId: 'emergencia-sintetica' });
+    await assert.rejects(conAislamientoRestauracion(db, 'original', actor, async () => { throw partial; }), /fallo parcial/);
+    assert.equal((await db.collection('operaciones_criticas').doc('restauracion').get()).data()?.estado, 'RECUPERACION');
+    await assert.rejects(conAislamientoRestauracion(db, 'respaldo-ajeno', actor, async () => {}), /restauración en curso/i);
+    const falloRecuperacion = Object.assign(new Error('no hay respaldo previo'), { code: 'EMERGENCY_BACKUP_FAILED' });
+    await assert.rejects(conAislamientoRestauracion(db, 'emergencia-sintetica', actor, async () => { throw falloRecuperacion; }), /respaldo previo/);
+    assert.equal((await db.collection('operaciones_criticas').doc('restauracion').get()).data()?.estado, 'RECUPERACION');
+    const parcialRecuperacion = Object.assign(new Error('recuperación parcial'), { code: 'RESTORE_PARTIAL_FAILURE', backupEmergenciaId: 'resguardo-de-datos-parciales' });
+    await assert.rejects(conAislamientoRestauracion(db, 'emergencia-sintetica', actor, async () => { throw parcialRecuperacion; }), (err: any) => {
+      assert.equal(err.backupEmergenciaId, 'emergencia-sintetica');
+      assert.equal(err.restauracionYaParcial, true);
+      return /recuperación parcial/.test(err.message);
+    });
+    assert.equal((await db.collection('operaciones_criticas').doc('restauracion').get()).data()?.backupEmergenciaId, 'emergencia-sintetica');
+    await assert.rejects(conAislamientoRestauracion(db, 'resguardo-de-datos-parciales', actor, async () => {}), /restauración en curso/i);
+    await conAislamientoRestauracion(db, 'emergencia-sintetica', actor, async () => {});
+    assert.equal((await db.collection('operaciones_criticas').doc('restauracion').get()).exists, false);
+    const emergency = Object.assign(new Error('emergencia sintética'), { code: 'EMERGENCY_BACKUP_FAILED' });
+    await assert.rejects(conAislamientoRestauracion(db, 'original', actor, async () => { throw emergency; }), /emergencia/);
+    assert.equal((await db.collection('operaciones_criticas').doc('restauracion').get()).exists, false);
+    await assert.rejects(conAislamientoRestauracion(db, 'original', actor, async () => { throw new Error('resultado incierto'); }), /resultado incierto/);
+    assert.equal((await db.collection('operaciones_criticas').doc('restauracion').get()).data()?.estado, 'ESTADO_INCIERTO');
+    await assert.rejects(conAislamientoRestauracion(db, 'original', actor, async () => {}), /restauración en curso/i);
+    // Limpieza exclusiva del emulador; en un entorno real exige revisión operativa.
+    await db.collection('operaciones_criticas').doc('restauracion').delete();
+    console.log('[PASS] Exclusión distribuida entre restauraciones y aprobación; fallo parcial recuperable.');
 
     // Ruta HTTP auténtica con almacenamiento de identidad sintético y el
     // mismo motor transaccional conectado al emulador. El cliente no envía

@@ -902,7 +902,7 @@ async function run() {
       // docs/correccion-reglas-reversion-aviso-v4-2026-12-02.md y RG-05).
       assert.equal(
         rulesSha,
-        'fafc86d741e3cc677db59cd228007ce8197c4f7a79c2dfc545f698fb809fa572',
+        'e27e2da97e862fea57e09a5c6131baca83187b7b957e12e084f253950cdad138',
         'firestore.rules no debe haber sido modificado'
       );
 

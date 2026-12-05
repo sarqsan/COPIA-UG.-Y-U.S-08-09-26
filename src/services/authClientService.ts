@@ -1170,6 +1170,7 @@ export interface ServerBackupRestoreResult {
   httpStatus?: number;
   code?: string;
   datosModificados?: boolean;
+  datosPreviamenteParciales?: boolean;
   networkError?: boolean;
   tipoServicio?: 'GUARDIA' | 'US';
   backupEmergenciaId?: string;
@@ -1203,12 +1204,12 @@ function getSafeRestoreFallbackMessage(httpStatus: number, code?: string): strin
     if (code === 'EMERGENCY_BACKUP_FAILED') {
       return 'Restauración detenida antes de modificar datos: no se pudo almacenar o verificar el respaldo previo de emergencia.';
     }
-    return 'El servicio administrativo de restauración no está disponible temporalmente. No se ha modificado ningún dato.';
+    return 'El servicio administrativo de restauración no está disponible. Comprueba el estado y los respaldos antes de reintentar.';
   }
   if (httpStatus >= 500) {
     return 'El servidor no pudo completar la restauración solicitada. La operación se ha detenido sin aplicar cambios desde el navegador.';
   }
-  return 'El servidor rechazó la solicitud de restauración. No se ha modificado ningún dato.';
+  return 'El servidor rechazó la solicitud de restauración. Comprueba el estado y los respaldos antes de reintentar.';
 }
 
 function sanitizeServerRestoreError(
@@ -1250,9 +1251,13 @@ export async function restoreBackupViaAdminServer(
         success: false,
         httpStatus: res.status,
         code: code || `HTTP_${res.status}`,
-        datosModificados: data?.datosModificados === false ? false : undefined,
+        datosModificados: data?.datosPreviamenteParciales === true ? undefined : data?.datosModificados === false ? false : undefined,
+        datosPreviamenteParciales: data?.datosPreviamenteParciales === true,
+        backupEmergenciaId: typeof data?.backupEmergenciaId === 'string' && /^[a-zA-Z0-9_-]{1,200}$/.test(data.backupEmergenciaId) ? data.backupEmergenciaId : undefined,
         networkError: false,
-        error: sanitizeServerRestoreError(data?.error, res.status, code),
+        error: data?.datosPreviamenteParciales === true && !data?.error
+          ? 'La recuperación no se ha completado y los datos ya estaban parcialmente restaurados. Conserva el respaldo íntegro y revisa el estado.'
+          : sanitizeServerRestoreError(data?.error, res.status, code),
       };
     }
 
@@ -1268,11 +1273,11 @@ export async function restoreBackupViaAdminServer(
       success: false,
       httpStatus: 0,
       code: isAbort ? 'NETWORK_TIMEOUT' : 'NETWORK_ERROR',
-      datosModificados: false,
+      datosModificados: undefined,
       networkError: true,
       error: isAbort
-        ? 'La conexión con el servidor administrativo agotó el tiempo de espera. Restauración abortada sin modificar ningún dato.'
-        : 'No se pudo conectar con el servidor administrativo para validar y ejecutar la restauración. Operación abortada sin modificar ningún dato.',
+        ? 'La conexión con el servidor agotó el tiempo de espera. El resultado es incierto: comprueba el estado y los respaldos antes de reintentar.'
+        : 'Se perdió la conexión con el servidor. El resultado es incierto: comprueba el estado y los respaldos antes de reintentar.',
     };
   }
 }

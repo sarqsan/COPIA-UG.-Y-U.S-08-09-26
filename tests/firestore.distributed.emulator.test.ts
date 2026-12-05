@@ -23,6 +23,7 @@ import { getApps, deleteApp } from 'firebase-admin/app';
 import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 
 import { createServerApp } from '../server';
+import { conAislamientoRestauracion } from '../server/aislamientoRestauracion';
 import {
   BackupIntegrityError,
   canonicalJsonStringify,
@@ -163,6 +164,20 @@ async function runSuite(): Promise<void> {
 
     const appRefA = getApps().find((a) => a.name === 'dist-emulator-store-A')!;
     const rawDb = getFirestore(appRefA);
+
+    // También las rutas que usan Admin SDK (y por tanto eluden reglas) leen
+    // el mismo cierre dentro de la transacción que escribe la ficha.
+    const personaPrueba: any = { id: 'persona-lock-sintetica', nombre: 'Sintético', activo: true, grupo: 'U.G.', tipoServicio: 'GUARDIA', empleo: 'ROL 1' };
+    await rawDb.doc(`personas/${personaPrueba.id}`).set(personaPrueba);
+    await rawDb.doc('cuentas/cuenta-lock-sintetica').set({ uid: 'cuenta-lock-sintetica', personaId: personaPrueba.id, activo: true, rol: 'USUARIO' });
+    await conAislamientoRestauracion(rawDb, 'lock-prueba', { uid: 'admin-emu', nombre: 'Admin' }, async () => {
+      await assert.rejects(storeA.savePersona({ ...personaPrueba, nombre: 'No debe guardarse' }), /restauración en curso/i);
+      await assert.rejects(storeB.updateUserAliasOnly('cuenta-lock-sintetica', personaPrueba.id, 'No guardar', '2026-01-01T00:00:00Z'), /restauración en curso/i);
+    });
+    checkEqual((await rawDb.doc(`personas/${personaPrueba.id}`).get()).data()?.nombre, 'Sintético', 'Una ficha Admin SDK no se modifica durante una restauración');
+    checkEqual((await rawDb.doc('cuentas/cuenta-lock-sintetica').get()).data()?.alias, undefined, 'No se modifica la cuenta durante la actualización de alias bloqueada');
+    await rawDb.doc(`personas/${personaPrueba.id}`).delete();
+    await rawDb.doc('cuentas/cuenta-lock-sintetica').delete();
 
     // Una raíz heredada sin historial no debe desaparecer al actualizarla, tampoco
     // si dos instancias guardan aceptaciones simultáneamente.
@@ -708,6 +723,23 @@ async function runSuite(): Promise<void> {
     } finally {
       await new Promise<void>((resolve) => httpAdminSrv.close(() => resolve()));
     }
+
+    // Fallar tras el primer lote de borrado: otra instancia solo puede
+    // recuperar el respaldo de emergencia, nunca iniciar otra restauración.
+    let partial: any;
+    try {
+      await storeA.restoreBackupByUnitAdmin('bkp-us-target-emu', { uid: 'admin-emu', nombre: 'Admin Emulador' }, {
+        onBeforeBatchCommit: async ({ phase, batchIndex }) => {
+          if (phase === 'DELETE' && batchIndex === 2) throw new Error('fallo sintético después del primer lote');
+        },
+      });
+    } catch (err) { partial = err; }
+    checkEqual(partial?.code, 'RESTORE_PARTIAL_FAILURE', 'Fallo real por lotes informa estado parcial');
+    checkEqual((await rawDb.collection('operaciones_criticas').doc('restauracion').get()).data()?.estado, 'RECUPERACION', 'Bloqueo permanece activo para recuperación');
+    await assert.rejects(storeB.restoreBackupByUnitAdmin('bkp-us-target-emu', { uid: 'admin-emu', nombre: 'Admin Emulador' }), /restauración en curso/i);
+    const recuperacionParcial = await storeB.restoreBackupByUnitAdmin(partial.backupEmergenciaId, { uid: 'admin-emu', nombre: 'Admin Emulador' });
+    check(recuperacionParcial.success, 'La otra instancia recupera desde el respaldo de emergencia exacto');
+    checkEqual((await rawDb.collection('operaciones_criticas').doc('restauracion').get()).exists, false, 'La recuperación completa libera el bloqueo');
 
     // Subprueba 4B: Restauración real sobre dataset > 1 MiB -> crea respaldo de emergencia FRAGMENTADO en Firestore
     const restoreRes = await storeA.restoreBackupByUnitAdmin('bkp-us-target-emu', {

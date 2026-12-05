@@ -1,3 +1,4 @@
+import { RESTAURACION_LOCK_COLLECTION, RESTAURACION_LOCK_ID } from './aislamientoRestauracion.js';
 import crypto from 'node:crypto';
 import type { Firestore } from 'firebase-admin/firestore';
 import type { Persona, SolicitudCambio } from '../src/types/index.js';
@@ -25,7 +26,10 @@ export async function aprobarCambioTransaccional(db: Firestore, solicitudId: str
   return db.runTransaction(async tx => {
     const solRef = db.collection('solicitudes_cambio').doc(solicitudId);
     const cuentaRef = db.collection('cuentas').doc(actor.uid);
-    const [solSnap, cuentaSnap] = await Promise.all([tx.get(solRef), tx.get(cuentaRef)]);
+    const [solSnap, cuentaSnap, restauracion] = await Promise.all([
+      tx.get(solRef), tx.get(cuentaRef), tx.get(db.collection(RESTAURACION_LOCK_COLLECTION).doc(RESTAURACION_LOCK_ID)),
+    ]);
+    if (restauracion.exists) fail('Hay una restauración en curso o pendiente de recuperación; inténtalo cuando finalice.');
     if (!solSnap.exists) fail('La solicitud no existe.');
     const cuenta = cuentaSnap.data();
     if (!cuenta || cuenta.rol !== 'ADMIN' || cuenta.activo !== true || cuenta.accesoSuspendido === true) fail('La cuenta administradora ya no está activa.');

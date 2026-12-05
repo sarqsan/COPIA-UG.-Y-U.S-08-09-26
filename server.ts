@@ -7525,6 +7525,10 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
         return res.status(200).json(result);
       } catch (err: any) {
+        if (err?.code === 'RESTAURACION_EN_CURSO') {
+          return res.status(409).json({ success: false, code: 'RESTAURACION_EN_CURSO', datosModificados: false,
+            error: 'Hay una restauración en curso o pendiente de recuperación. Revisa su estado antes de continuar.' });
+        }
         if (err instanceof BackupIntegrityError || err?.code === 'BACKUP_INTEGRITY_ERROR') {
           recordSecurityAudit(
             req,
@@ -7557,11 +7561,13 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             success: false,
             code: 'EMERGENCY_BACKUP_FAILED',
             datosModificados: false,
+            datosPreviamenteParciales: err.restauracionYaParcial === true,
             backupId: err.backupId,
-            backupEmergenciaId: err.backupEmergenciaId,
+            backupEmergenciaId: err.restauracionYaParcial ? err.respaldoRecuperacionId : err.backupEmergenciaId,
             tipoServicio: err.tipoServicio,
-            error:
-              'Restauración detenida antes de modificar datos: no se pudo almacenar o verificar el respaldo previo de emergencia.',
+            error: err.restauracionYaParcial
+              ? 'No se ha podido reintentar la recuperación. Los datos ya estaban parcialmente restaurados; conserva el respaldo íntegro indicado y vuelve a intentar la recuperación.'
+              : 'Restauración detenida antes de modificar datos: no se pudo almacenar o verificar el respaldo previo de emergencia.',
           });
         }
         if (err instanceof PartialRestoreError || err?.code === 'RESTORE_PARTIAL_FAILURE') {

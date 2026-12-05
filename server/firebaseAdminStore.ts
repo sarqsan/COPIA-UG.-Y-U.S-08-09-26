@@ -1,3 +1,4 @@
+import { conAislamientoRestauracion, exigirSinRestauracion } from './aislamientoRestauracion.js';
 import { aprobarCambioTransaccional, type ActorAprobacion, type AprobacionConfirmada } from './aprobacionCambioTransaccional.js';
 import { confirmarAcuerdoCambio, consultarAcuerdoCambio } from './confirmarAcuerdoCambio.js';
 import { verifyFirebaseIdTokenWithAdmin } from './firebaseAdminTokenVerifier.js';
@@ -2265,7 +2266,10 @@ export async function createFirebaseAdminServerStore(
       },
 
       async savePersona(persona: Persona) {
-        await adminDb.collection('personas').doc(persona.id).set(persona, { merge: true });
+        await adminDb.runTransaction(async tx => {
+          await exigirSinRestauracion(adminDb, tx);
+          tx.set(adminDb.collection('personas').doc(persona.id), persona, { merge: true });
+        });
       },
 
       async saveInvitation(invite: InvitationRecord) {
@@ -2574,45 +2578,22 @@ export async function createFirebaseAdminServerStore(
         alias: string,
         updatedAtIso: string
       ) {
-        const batch = adminDb.batch();
-        const cuentaRef = adminDb.collection('cuentas').doc(uid);
-        batch.set(
-          cuentaRef,
-          {
-            alias,
-            aliasActualizadoEn: updatedAtIso,
-          },
-          { merge: true }
-        );
-
-        const accSnap = await cuentaRef.get();
-        const currentAcc = accSnap.exists ? (accSnap.data() as StoredAccountRecord) : null;
-        const targetPersonaId = personaId || currentAcc?.personaId || null;
-        if (targetPersonaId) {
-          const personaRef = adminDb.collection('personas').doc(targetPersonaId);
-          batch.set(
-            personaRef,
-            {
-              alias,
-              aliasActualizadoEn: updatedAtIso,
-              fechaActualizacion: updatedAtIso,
-            },
-            { merge: true }
-          );
-        }
-        await batch.commit();
-
-        const updatedCuenta = currentAcc
-          ? { ...currentAcc, id: currentAcc.id || uid, uid, alias, aliasActualizadoEn: updatedAtIso }
-          : null;
-        let updatedPersona: Persona | null = null;
-        if (targetPersonaId) {
-          const pSnap = await adminDb.collection('personas').doc(targetPersonaId).get();
-          if (pSnap.exists) {
-            updatedPersona = { id: pSnap.id, ...(pSnap.data() as Omit<Persona, 'id'>) };
-          }
-        }
-        return { cuenta: updatedCuenta, persona: updatedPersona };
+        return adminDb.runTransaction(async tx => {
+          await exigirSinRestauracion(adminDb, tx);
+          const cuentaRef = adminDb.collection('cuentas').doc(uid);
+          const accSnap = await tx.get(cuentaRef);
+          const currentAcc = accSnap.exists ? (accSnap.data() as StoredAccountRecord) : null;
+          const targetPersonaId = personaId || currentAcc?.personaId || null;
+          const personaRef = targetPersonaId ? adminDb.collection('personas').doc(targetPersonaId) : null;
+          const personaSnap = personaRef ? await tx.get(personaRef) : null;
+          const personaCambios = { alias, aliasActualizadoEn: updatedAtIso, fechaActualizacion: updatedAtIso };
+          tx.set(cuentaRef, { alias, aliasActualizadoEn: updatedAtIso }, { merge: true });
+          if (personaRef) tx.set(personaRef, personaCambios, { merge: true });
+          return {
+            cuenta: currentAcc ? { ...currentAcc, id: currentAcc.id || uid, uid, alias, aliasActualizadoEn: updatedAtIso } : null,
+            persona: personaSnap?.exists ? { ...personaSnap.data() as Persona, id: personaSnap.id, ...personaCambios } : null,
+          };
+        });
       },
 
       // NC-10 + I-06 + 3.E: Restauración privilegiada por unidad vía Firebase Admin SDK
@@ -2623,6 +2604,7 @@ export async function createFirebaseAdminServerStore(
         const { respaldo, datos } = await readBackupPayloadWithIntegrity(backupId);
         const tipoServicio: 'GUARDIA' | 'US' = respaldo.tipoServicio === 'US' ? 'US' : 'GUARDIA';
 
+        return conAislamientoRestauracion(adminDb, backupId, actor, async () => {
         let batchesEjecutados = 0;
         let maxOpsPorBatch = 0;
 
@@ -3123,6 +3105,7 @@ export async function createFirebaseAdminServerStore(
           conteoResguardoEmergencia: conteoPorColeccion,
           mensaje: `Restauración administrativa completada para ${tipoServicio === 'US' ? 'U.S.' : 'U.G.'} (${cuadrantesRestaurados} cuadrantes, ${serviciosRestaurados} servicios, ${personasRestauradas} personas, ${ausenciasIncidenciasRestauradas} ausencias/incidencias, ${compensacionesRestauradas} compensaciones activas, ${compensacionesLegacyRestauradas} compensaciones legacy). Resguardo previo completo (${needsFragmentation ? `fragmentado en ${backupEmergenciaFragmentos} partes` : 'inline'}): ${backupEmergenciaId}.`,
         };
+        });
       },
 
       // 3.G + 2.1: Limitador de tasa estrictamente distribuido respaldado por transacción atómica en Firestore

@@ -1,3 +1,4 @@
+import { exigirSinRestauracion } from './aislamientoRestauracion.js';
 import crypto from 'node:crypto';
 import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import type { SolicitudCambio } from '../src/types/index.js';
@@ -7,6 +8,7 @@ const esId = (id: unknown): id is string => typeof id === 'string' && id.length 
 type Identidad = { solicitudId: string; cuentaUid: string; firebaseUid: string };
 
 async function leerContexto(db: Firestore, tx: Transaction, params: Identidad) {
+  await exigirSinRestauracion(db, tx);
   if (!esId(params.solicitudId) || !esId(params.cuentaUid) || !esId(params.firebaseUid)) throw new Error('La identidad o los términos no son válidos.');
   const solRef = db.collection('solicitudes_cambio').doc(params.solicitudId);
   const [solSnap, cuentaSnap] = await Promise.all([tx.get(solRef), tx.get(db.collection('cuentas').doc(params.cuentaUid))]);

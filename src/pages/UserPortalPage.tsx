@@ -1,7 +1,7 @@
 import { SerializadorPorClave } from '../utils/serializadorPorClave';
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../firebase/context';
-import { detectarAprobacionesNuevas } from '../utils/detectarAprobaciones';
+import { useActualizacionAprobaciones } from '../hooks/useActualizacionAprobaciones';
 import {
   CuadranteMaestro,
   ServicioDia,
@@ -516,28 +516,18 @@ export const UserPortalPage: React.FC = () => {
   }, [isCambioModalOpen, cuadrantesConfirmados, serviciosPorCuadrante]);
 
 
+  useActualizacionAprobaciones({
+    identidad: JSON.stringify([currentPersona?.id, currentCuenta?.uid, userTipoServicio]),
+    suscribir: callback => subscribeSolicitudesCambio(callback, undefined, userTipoServicio, currentPersona?.id),
+    publicarSolicitudes: setSolicitudes,
+    invalidar: invalidarCuadrantesTrasCambio,
+    recargar: cargarDatos,
+    informarError: () => setDataLoadNotice('No se pudo actualizar el cuadrante. Reintenta la carga.'),
+  });
+
   useEffect(() => {
-    let activo = true;
-    let estadosAnteriores = new Map<string, string>();
     cargarDatos();
 
-    const unsubscribeSolicitudes = subscribeSolicitudesCambio(
-      (sols) => {
-        setSolicitudes(sols);
-        // La primera instantánea puede llegar después de una lectura anterior
-        // del cuadrante: también invalida aprobaciones recién descubiertas.
-        const cambios = detectarAprobacionesNuevas(estadosAnteriores, sols);
-        estadosAnteriores = cambios.estados;
-        if (cambios.cuadrantes.length) {
-          void invalidarCuadrantesTrasCambio(cambios.cuadrantes)
-            .then(() => { if (activo) return cargarDatos(); })
-            .catch(() => { if (activo) setDataLoadNotice('No se pudo actualizar el cuadrante. Reintenta la carga.'); });
-        }
-      },
-      undefined,
-      userTipoServicio,
-      currentPersona?.id
-    );
     const unsubscribeAusenciasUS =
       userTipoServicio === 'US'
         ? subscribeAusenciasUS(
@@ -570,8 +560,6 @@ export const UserPortalPage: React.FC = () => {
 
     window.addEventListener('patrullas_updated', handlePatrullasUpdate);
     return () => {
-      activo = false;
-      unsubscribeSolicitudes();
       unsubscribeAusenciasUS();
       window.removeEventListener('patrullas_updated', handlePatrullasUpdate);
     };

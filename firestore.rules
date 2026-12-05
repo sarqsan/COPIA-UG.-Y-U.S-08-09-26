@@ -24,6 +24,13 @@ service cloud.firestore {
     // ------------------------------------------------------------------------
     // FUNCIONES AUXILIARES DE CONTROL DE ACCESO, RBAC Y PROTECCIÓN DE DATOS
     // ------------------------------------------------------------------------
+    // El Admin SDK conserva el cierre durante restauraciones y estados
+    // parciales. Ningún cliente puede modificar los datos restaurables hasta
+    // que el servidor confirme la finalización o recuperación.
+    function sinRestauracionActiva() {
+      return !exists(/databases/$(database)/documents/operaciones_criticas/restauracion);
+    }
+
     function currentDataProtectionVersion() {
       return '2026-11-27-v4';
     }
@@ -949,7 +956,7 @@ service cloud.firestore {
     // ------------------------------------------------------------------------
     match /personas/{personaId} {
       allow read: if canReadOwnPersonaOrAdmin(personaId);
-      allow create, update: if isAdmin();
+      allow create, update: if sinRestauracionActiva() && isAdmin();
       allow delete: if false; // Borrado lógico mediante activo=false
     }
 
@@ -968,12 +975,12 @@ service cloud.firestore {
     match /cuadrantes/{cuadranteId} {
       allow get: if canAccessAdminOrUnitGet(resource.data);
       allow list: if canAccessAdminOrUnitList(resource.data);
-      allow create, update: if isAdmin();
+      allow create, update: if sinRestauracionActiva() && isAdmin();
       allow delete: if false; // Preservación histórica: archivar en cliente o restaurar vía Admin SDK
 
       match /servicios/{servicioId} {
         allow read: if canAccessAdminOrUnitGet(get(/databases/$(database)/documents/cuadrantes/$(cuadranteId)).data);
-        allow create, update: if isAdmin();
+        allow create, update: if sinRestauracionActiva() && isAdmin();
         allow delete: if false;
       }
     }
@@ -987,10 +994,10 @@ service cloud.firestore {
       allow list: if canListSolicitudCambio(resource.data);
       // Hasta disponer de una autorización transaccional en servidor, ningún
       // cliente (tampoco ADMIN) puede crear o transicionar a APROBADA_ADMIN.
-      allow create: if 'estado' in request.resource.data &&
+      allow create: if sinRestauracionActiva() && 'estado' in request.resource.data &&
         request.resource.data.estado != 'APROBADA_ADMIN' &&
         canCreateSolicitudCambio(request.resource.data);
-      allow update: if 'estado' in request.resource.data &&
+      allow update: if sinRestauracionActiva() && 'estado' in request.resource.data &&
         (request.resource.data.estado != 'APROBADA_ADMIN' ||
           ('estado' in resource.data && resource.data.estado == 'APROBADA_ADMIN')) &&
         canUpdateSolicitudCambio(resource.data, request.resource.data);
@@ -1028,8 +1035,8 @@ service cloud.firestore {
     // ------------------------------------------------------------------------
     match /incidencias_ausencia/{incidenciaId} {
       allow read: if canAccessAdminOrUG();
-      allow create: if canCreateIncidenciaUG(request.resource.data);
-      allow update: if canUpdateIncidenciaUG(resource.data, request.resource.data);
+      allow create: if sinRestauracionActiva() && canCreateIncidenciaUG(request.resource.data);
+      allow update: if sinRestauracionActiva() && canUpdateIncidenciaUG(resource.data, request.resource.data);
       allow delete: if false;
     }
 
@@ -1038,22 +1045,22 @@ service cloud.firestore {
     // Creación alineada con 'PENDIENTE_ADMIN' (y compatible con 'PENDIENTE'), impidiendo auto-aprobación.
     match /ausencias_us/{ausenciaId} {
       allow read: if canReadAusenciaUS(resource.data);
-      allow create: if canCreateAusenciaUS(request.resource.data);
-      allow update: if isAdmin();
+      allow create: if sinRestauracionActiva() && canCreateAusenciaUS(request.resource.data);
+      allow update: if sinRestauracionActiva() && isAdmin();
       allow delete: if false;
     }
 
     // C-04: Colección activa utilizada por compensacionImaginariasUSService.ts
     match /imaginarias_activadas_us/{compId} {
       allow read: if canAccessAdminOrUS();
-      allow create, update: if isAdmin();
+      allow create, update: if sinRestauracionActiva() && isAdmin();
       allow delete: if false;
     }
 
     // Compatibilidad preservada con colección histórica/complementaria
     match /compensacion_imaginarias_us/{compId} {
       allow read: if canAccessAdminOrUS();
-      allow create, update: if isAdmin();
+      allow create, update: if sinRestauracionActiva() && isAdmin();
       allow delete: if false;
     }
 
@@ -1097,7 +1104,7 @@ service cloud.firestore {
     // ------------------------------------------------------------------------
     match /patrullas/{patrullaId} {
       allow read: if canAccessAdminOrUG();
-      allow create, update: if isAdmin();
+      allow create, update: if sinRestauracionActiva() && isAdmin();
       allow delete: if false;
     }
 

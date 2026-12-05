@@ -1,3 +1,4 @@
+import { exigirSinRestauracion } from './aislamientoRestauracion.js';
 import type { Firestore } from 'firebase-admin/firestore';
 import crypto from 'node:crypto';
 import { fechaValida } from './planAprobacionCambio.js';
@@ -24,6 +25,7 @@ export async function altaAusenciaUSConCobertura(db: Firestore, ausencia: Record
   if (!Number.isInteger(dias) || dias > 366) throw new Error('Periodo de ausencia fuera del límite seguro.');
   const inicio = getOffsetDate(ausencia.fechaInicio, -1);
   return db.runTransaction(async tx => {
+    await exigirSinRestauracion(db, tx);
     const masters = await tx.get(db.collection('cuadrantes').limit(LIMITE + 1));
     let incompleto = masters.size > LIMITE;
     const seleccionados = masters.docs.filter(doc => {
