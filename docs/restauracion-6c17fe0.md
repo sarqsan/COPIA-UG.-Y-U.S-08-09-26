@@ -273,3 +273,77 @@ los escritores de ausencias o cuadrantes, incluidos los privilegiados. También 
 pendiente conectar el cliente a la API, invalidar cachés solo tras confirmación,
 adaptar y ejecutar la suite integral y probar ambos sentidos de carreras con otros
 escritores. No autorizar su uso ni considerarlo terminado hasta completar eso.
+
+
+La prueba del emulador oficial de Firestore pasó para U.G., U.S., el conflicto
+de documento preexistente y dos intentos simultáneos sobre la misma solicitud.
+En la prueba de carrera, una alta de ausencia esperó mientras la transacción
+estaba bloqueada y se ejecutó después de confirmarse la aprobación; por ello
+**no prueba que el otro escritor valide la ausencia frente al cambio recién
+aprobado**. Hay que corregir y probar también ese segundo escritor antes de
+levantar la pausa. El prototipo de llamada cliente e invalidación de caché no
+se ha integrado: requiere una solución y pruebas para recargas, funcionamiento
+sin conexión, lecturas en vuelo y varias pestañas, además del resultado incierto
+de una respuesta interrumpida. La API, el cliente y los botones siguen
+deliberadamente bloqueados, sin activar el motor transaccional.
+
+#### Revisión pendiente de escritores y pruebas
+
+El inventario inicial identifica rutas que no comparten todavía un protocolo
+transaccional con la aprobación; no es una auditoría completa:
+
+- U.S.: `solicitarAusenciaUS`, `resolverSolicitudAusenciaUS` y
+  `modificarSolicitudAusenciaUS` en `src/services/ausenciasUSService.ts`
+  escriben documentos de ausencia; las reglas permiten actualización por ADMIN.
+- U.G.: `comunicarAusencia` y `resolverIncidenciaAdmin` en
+  `src/services/ausenciasService.ts` escriben incidencias.
+- Servicios y cuadrantes: `src/services/cuadranteService.ts` contiene varias
+  rutas de edición, publicación y ajuste; también hay operaciones privilegiadas
+  en `server/firebaseAdminStore.ts`, que no están sujetas a reglas de cliente.
+
+Antes de habilitar hay que definir qué operaciones posteriores a una permuta
+aprobada pueden modificarse y cómo se validan, integrar todos los escritores
+pertinentes (incluidos los privilegiados) y ensayar carreras en ambos órdenes.
+No basta con que la transacción de aprobación detecte cambios anteriores.
+
+La prueba sintética incluye ahora permutas entre dos cuadrantes para ambas
+unidades y comprueba que las métricas persistidas usen alias. Se añadieron casos
+análogos al test del emulador oficial, pero **los casos nuevos no se han ejecutado
+contra el emulador** en este entorno, donde no hay Java ni Firebase CLI. La suite
+integral histórica continúa fallando: sus escenarios de autorización esperan
+un resultado exitoso incompatible con la pausa. No se han alterado esas
+expectativas para aparentar una verificación completa.
+
+En la revisión del acuerdo se detectó que las reglas anteriores de
+`canCuentaUpdateSolicitud` permitían al destinatario, desde
+`PENDIENTE_COMPAÑERO`, cambiar la devolución y pasar directamente a
+`PENDIENTE_ADMIN`; ADMIN podía modificar solicitudes indiscriminadamente.
+Las reglas de esta rama se han reforzado: la respuesta directa no puede cambiar
+los términos, una modificación de devolución exige contraoferta, y el rechazo
+administrativo no altera el acuerdo. La creación exige la identidad propia y
+prohíbe introducir firmas ajenas, incluso para cuentas ADMIN. Esto restringe a
+ADMIN sin persona vinculada la creación directa de solicitudes; debe verificarse
+el impacto funcional antes de publicar. Se han añadido pruebas adversariales al
+emulador y al job dedicado, **todavía no ejecutadas en esta versión**. Las reglas
+preparadas no se han desplegado y Admin SDK las evade.
+
+Estas barreras no prueban los acuerdos existentes, que pudieron crearse con las
+reglas anteriores, ni vinculan criptográficamente las firmas con los términos.
+La comprobación del planificador sobre el orden de firmas de una contraoferta
+identificada solo detecta un caso inconsistente: **no sustituye un acuerdo
+verificable**. Antes de activar la aprobación hay que vincular las aceptaciones
+a la versión exacta del acuerdo, auditar los escritores privilegiados y probar
+reglas, API y carreras, sin invalidar silenciosamente solicitudes históricas.
+
+El planificador también rechaza modalidades y tipos desconocidos y devoluciones
+con identificador o puesto pero sin fecha, sin modificar documentos. Se conserva
+la compatibilidad con el tipo de devolución por defecto presente en algunos
+cambios individuales. Estos nuevos casos pasaron en pruebas sintéticas locales;
+la aprobación continúa bloqueada.
+
+Las pruebas de transacción U.G./U.S., incluidos los nuevos casos de dos
+cuadrantes, también pasaron con el emulador alternativo local Hidane 0.7.0.
+No es el emulador oficial ni implementa las reglas de seguridad, por lo que
+no sustituye la ejecución pendiente con Firebase. En su carrera de ausencia
+la inserción también terminó después de la aprobación: sigue pendiente validar
+el escritor posterior.

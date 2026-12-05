@@ -152,6 +152,16 @@ async function run() {
       'src/constants/maintenance.ts',
       'src/constants/dataIntegrity.ts',
       'src/utils/projectedIdentity.ts',
+      'src/utils/validarPuestosCambio.ts',
+      'src/utils/serviciosContraoferta.ts',
+      'src/utils/viabilidadCambio.ts',
+      'src/utils/cuadranteDisplayHelper.ts',
+      'src/utils/firestoreSanitizer.ts',
+      'src/services/cuadranteMetricsService.ts',
+      'src/services/cuadranteUSMetricsService.ts',
+      'src/services/cuadranteUSCalendarHelper.ts',
+      'src/services/diasEspecialesService.ts',
+      'src/services/festivosUSService.ts',
     ];
 
     const violations: string[] = [];
@@ -217,6 +227,16 @@ async function run() {
         'src/constants/maintenance.ts',
         'src/constants/dataIntegrity.ts',
         'src/utils/projectedIdentity.ts',
+      'src/utils/validarPuestosCambio.ts',
+      'src/utils/serviciosContraoferta.ts',
+      'src/utils/viabilidadCambio.ts',
+      'src/utils/cuadranteDisplayHelper.ts',
+      'src/utils/firestoreSanitizer.ts',
+      'src/services/cuadranteMetricsService.ts',
+      'src/services/cuadranteUSMetricsService.ts',
+      'src/services/cuadranteUSCalendarHelper.ts',
+      'src/services/diasEspecialesService.ts',
+      'src/services/festivosUSService.ts',
       ];
 
       const esbuildBin = path.join(

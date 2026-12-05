@@ -14,14 +14,14 @@
  *   de la visualización normal en pantalla.
  */
 
-import { Empleo, Persona, ServicioDia, TipoServicio } from '../types';
-import { ServicioDiaUS } from '../types/usTypes';
+import { Empleo, Persona, ServicioDia, TipoServicio } from '../types/index.js';
+import { ServicioDiaUS } from '../types/usTypes.js';
 import {
   AliasBearingEntity,
   getApprovedVisibleAlias,
   getNeutralTemporaryAlias,
   resolveApprovedAlias,
-} from './aliasHelper';
+} from './aliasHelper.js';
 
 export function getPersonaUnit(
   persona?: Pick<Persona, 'tipoServicio' | 'grupo'> | null

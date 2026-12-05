@@ -109,7 +109,14 @@ export async function aprobarCambioTransaccional(db: Firestore, solicitudId: str
       if (!Number.isInteger(diasEsperados) || diasEsperados < 1 || diasEsperados > 366) fail('Periodo del cuadrante no verificable.');
       const dias = servicios.filter(x => x.cuadranteId === cid).map(x => plan.serviciosActualizados.find(y => y.cuadranteId === cid && y.id === x.id) || x);
       if (dias.length !== diasEsperados || new Set(dias.map(x => x.fecha)).size !== diasEsperados) fail('El cuadrante está incompleto o tiene fechas duplicadas; no se pueden calcular las métricas.');
-      const resultado = unidad === 'US' ? { metricasEquilibrioUS: calcularMetricasCuadranteUS(dias as any, personasUnidad, c.configuracionUS?.ajusteHoras) } : { metricasEquilibrio: calcularMetricasCuadrante(dias as any, personasUnidad) };
+      // El cálculo necesita nombres reales para resolver registros históricos;
+      // solo se guardan etiquetas ordinario-seguras en la colección legible.
+      const calculadas = unidad === 'US' ? calcularMetricasCuadranteUS(dias as any, personasUnidad, c.configuracionUS?.ajusteHoras) : calcularMetricasCuadrante(dias as any, personasUnidad);
+      for (const persona of personasUnidad) {
+        const detalle = calculadas.detallePorPersona?.[persona.id];
+        if (detalle) detalle.nombre = getCuadranteDisplayAlias(persona, unidad);
+      }
+      const resultado = unidad === 'US' ? { metricasEquilibrioUS: calculadas } : { metricasEquilibrio: calculadas };
       return { ref: cuadrante!.ref, data: sanitizeForFirestore({ ...resultado, fechaModificacion: now, modificadoPorUid: actor.uid }) };
     });
     const actualizada: SolicitudCambio = { ...sol, estado: 'APROBADA_ADMIN', fechaResolucionAdmin: now, adminResolucionUid: actor.uid,

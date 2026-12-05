@@ -99,6 +99,8 @@ async function main() {
     assert.equal([...db.docs.keys()].filter(k => k.startsWith('notificaciones/')).length, 3);
     assert.equal([...db.docs.keys()].filter(k => k.startsWith('auditLogs/')).length, 1);
     assert.ok(db.docs.get('cuadrantes/cuad')?.[unit === 'US' ? 'metricasEquilibrioUS' : 'metricasEquilibrio']);
+    const metrics = db.docs.get('cuadrantes/cuad')![unit === 'US' ? 'metricasEquilibrioUS' : 'metricasEquilibrio'];
+    assert.notEqual(metrics.detallePorPersona.a.nombre, 'Nombre a', 'Las métricas visibles no deben exponer el nombre real.');
     assert.notDeepEqual(db.docs, before);
     const failing = fixture(unit); const initial = structuredClone(failing.docs); failing.failCommit = true;
     await assert.rejects(run(failing), /fallo simulado/); assert.deepEqual(failing.docs, initial);
@@ -126,12 +128,48 @@ async function main() {
     const noSign = fixture(unit); delete noSign.docs.get('solicitudes_cambio/sol')!.firmaDestinatario;
     const noSignBefore = structuredClone(noSign.docs);
     await assert.rejects(run(noSign), /aceptaciones/i); assert.deepEqual(noSign.docs, noSignBefore);
+    for (const [field, value] of [['modalidad', 'OTRA'], ['tipoCambio', 'INVALIDO'], ['servicioDevolucionTipo', 'INVALIDO']] as const) {
+      const invalid = fixture(unit);
+      invalid.docs.get('solicitudes_cambio/sol')![field] = value;
+      const invalidBefore = structuredClone(invalid.docs);
+      await assert.rejects(run(invalid), /no (es válida|es válido)/i);
+      assert.deepEqual(invalid.docs, invalidBefore);
+    }
+    const contraSinAceptar = fixture(unit);
+    const contra = contraSinAceptar.docs.get('solicitudes_cambio/sol')!;
+    contra.esContraoferta = true;
+    contra.fechaFirmaSolicitante = '2026-01-01T00:00:00Z';
+    contra.fechaFirmaDestinatario = '2026-01-02T00:00:00Z';
+    const contraBefore = structuredClone(contraSinAceptar.docs);
+    await assert.rejects(run(contraSinAceptar), /aceptación posterior/i);
+    assert.deepEqual(contraSinAceptar.docs, contraBefore);
+    const incomplete = fixture(unit);
+    incomplete.docs.get('solicitudes_cambio/sol')!.modalidad = 'CAMBIO_INDIVIDUAL';
+    delete incomplete.docs.get('solicitudes_cambio/sol')!.servicioDevolucionFecha;
+    const incompleteBefore = structuredClone(incomplete.docs);
+    await assert.rejects(run(incomplete), /devolución está incompleta/i);
+    assert.deepEqual(incomplete.docs, incompleteBefore);
     const absence = fixture(unit);
     absence.docs.set(unit === 'US' ? 'ausencias_us/aus' : 'incidencias_ausencia/aus', unit === 'US'
       ? { personaId: 'b', estado: 'APROBADA', fechaInicio: '2099-01-10', fechaFin: '2099-01-10' }
       : { titularPersonaId: 'b', estado: 'COMUNICADA_PENDIENTE_COBERTURA', fechaServicio: '2099-01-10' });
     const absenceBefore = structuredClone(absence.docs);
     await assert.rejects(run(absence), /ausencia|incidencia/i); assert.deepEqual(absence.docs, absenceBefore);
+  }
+  for (const unit of ['GUARDIA', 'US'] as const) {
+    const cross = fixture(unit);
+    cross.docs.get('cuadrantes/cuad')!.fechaFin = '2099-01-12';
+    cross.docs.set('cuadrantes/cuad2', { id: 'cuad2', tipoServicio: unit, estado: 'CONFIRMADO', fechaInicio: '2099-01-13', fechaFin: '2099-01-15' });
+    for (const n of [13, 14, 15]) {
+      const source = `cuadrantes/cuad/servicios/s${n}`;
+      const service = cross.docs.get(source)!; cross.docs.delete(source);
+      cross.docs.set(`cuadrantes/cuad2/servicios/s${n}`, { ...service, cuadranteId: 'cuad2' });
+    }
+    cross.docs.get('solicitudes_cambio/sol')!.servicioDevolucionCuadranteId = 'cuad2';
+    const result = await run(cross);
+    assert.deepEqual(new Set(result.cuadrantesAfectados), new Set(['cuad', 'cuad2']));
+    assert.equal((unit === 'US' ? cross.docs.get('cuadrantes/cuad2/servicios/s14')!.diurno.titulares[0] : cross.docs.get('cuadrantes/cuad2/servicios/s14')!.titulares.rol1[0]).personaIdReal, 'a');
+    assert.ok(cross.docs.get('cuadrantes/cuad2')?.[unit === 'US' ? 'metricasEquilibrioUS' : 'metricasEquilibrio']);
   }
   const same = fixture('US', true); await run(same);
   assert.equal(same.docs.get('cuadrantes/cuad/servicios/s10')?.diurno.titulares[0].personaIdReal, 'b');

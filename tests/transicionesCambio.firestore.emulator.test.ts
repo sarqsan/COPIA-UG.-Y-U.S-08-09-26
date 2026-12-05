@@ -37,6 +37,20 @@ async function main() {
     assert.ok(state === 'CANCELADA' || state === 'PENDIENTE_ADMIN');
     assert.equal(await count('race'), state === 'CANCELADA' ? 0 : 3);
 
+    // Un destinatario no puede modificar la devolución y aceptar en una sola
+    // operación, ni un ADMIN alterar unilateralmente los términos acordados.
+    await seed({ ...solicitud('manipulada'), servicioDevolucionFecha: '2099-02-01', servicioDevolucionId: 'original', servicioDevolucionSlot: 'rol1_1' });
+    await assertFails(updateDoc(doc(b, 'solicitudes_cambio', 'manipulada'), {
+      estado: 'PENDIENTE_ADMIN', servicioDevolucionFecha: '2099-03-01',
+      firmaDestinatario: 'firma-b', fechaFirmaDestinatario: '2098-01-01T00:00:00Z',
+    }));
+    assert.equal((await read('manipulada')).estado, 'PENDIENTE_COMPAÑERO');
+    await assertFails(updateDoc(doc(admin, 'solicitudes_cambio', 'manipulada'), { servicioDevolucionFecha: '2099-03-01' }));
+    await assertFails(setDoc(doc(a, 'solicitudes_cambio', 'firma-ajena'), {
+      ...solicitud('firma-ajena'), firmaDestinatario: 'firma-forjada', fechaFirmaDestinatario: '2098-01-01T00:00:00Z',
+    }));
+    await assertFails(setDoc(doc(admin, 'solicitudes_cambio', 'suplantacion-admin'), solicitud('suplantacion-admin')));
+
     await seed(solicitud('wrong'));
     const wrong = await responderSolicitudCompanero({ solicitudId: 'wrong', aceptada: true, firmaDestinatario: 'firma', personaInfo: { id: 'p-b', nombre: 'B' } }, mo);
     assert.equal(wrong.success, false); assert.equal((await read('wrong')).estado, 'PENDIENTE_COMPAÑERO'); assert.equal(await count('wrong'), 0);

@@ -1,4 +1,4 @@
-import type { SlotServicioTipo } from '../types';
+import type { SlotServicioTipo } from '../types/index.js';
 
 export interface ServicioContraoferta {
   key: string;

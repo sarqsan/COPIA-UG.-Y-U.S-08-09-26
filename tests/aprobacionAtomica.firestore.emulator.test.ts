@@ -77,6 +77,26 @@ async function main() {
       assert.equal((unit === 'US' ? unchanged.diurno.titulares[0] : unchanged.titulares.rol1[0]).personaIdReal, `${failed.prefix}-a`);
       assert.equal((await db.collection('notificaciones').get()).size, 0);
       assert.equal((await db.collection('auditLogs').get()).size, 0);
+
+      await clear();
+      const cross = await seed(unit, `${unit.toLowerCase()}-dos-cuadrantes`);
+      const first = db.collection('cuadrantes').doc(cross.cid);
+      const second = db.collection('cuadrantes').doc(`${cross.prefix}-cuad2`);
+      const batch = db.batch();
+      batch.update(first, { fechaFin: '2099-01-12' });
+      batch.set(second, { id: second.id, tipoServicio: unit, estado: 'CONFIRMADO', fechaInicio: '2099-01-13', fechaFin: '2099-01-15' });
+      for (const n of [13,14,15]) {
+        const old = first.collection('servicios').doc(`${cross.prefix}-s${n}`);
+        const oldData = (await old.get()).data()!;
+        batch.set(second.collection('servicios').doc(old.id), { ...oldData, cuadranteId: second.id });
+        batch.delete(old);
+      }
+      batch.update(db.collection('solicitudes_cambio').doc(cross.solId), { servicioDevolucionCuadranteId: second.id });
+      await batch.commit();
+      const across = await aprobarCambioTransaccional(db, cross.solId, actor);
+      assert.deepEqual(new Set(across.cuadrantesAfectados), new Set([first.id, second.id]));
+      const returned = (await second.collection('servicios').doc(`${cross.prefix}-s14`).get()).data()!;
+      assert.equal((unit === 'US' ? returned.diurno.titulares[0] : returned.titulares.rol1[0]).personaIdReal, `${cross.prefix}-a`);
     }
     // Carrera contra alta de ausencia que no existía en la consulta inicial.
     // Si la inserción termina antes del commit, aprobar con la instantánea
@@ -106,7 +126,7 @@ async function main() {
       assert.equal((await db.collection('notificaciones').get()).size, 0);
     }
     console.log(`::notice title=Carrera de ausencia::Insertada antes de liberar la transacción: ${insertedBeforeRelease}; aprobación: ${approval[0].status}; reintentos: ${attempts}.`);
-    console.log('[PASS] Emulador oficial: aprobación U.G./U.S., rollback y carrera de alta de ausencia.');
+    console.log('[PASS] Emulador Firestore: aprobación U.G./U.S., rollback y carrera de alta de ausencia.');
   } finally { await clear(); await deleteApp(app); }
 }
 main().catch(err => { console.error(err); process.exitCode = 1; });

@@ -69,6 +69,9 @@ export function planificarAprobacionCambio(p: DatosPlanAprobacion): { unidad: Ti
   if (s.estado !== 'PENDIENTE_ADMIN') fail('La solicitud ya no está pendiente de autorización.');
   if (!s.firmaSolicitante?.trim() || !s.firmaDestinatario?.trim() || !s.fechaFirmaSolicitante || !s.fechaFirmaDestinatario) fail('Faltan las aceptaciones de ambas personas.');
   if (![s.fechaFirmaSolicitante, s.fechaFirmaDestinatario].every(value => value && Number.isFinite(Date.parse(value)) && Date.parse(value) <= Date.parse(p.ahora))) fail('Las fechas de aceptación no son válidas.');
+  // Una contraoferta requiere una aceptación del solicitante posterior a la
+  // propuesta del destinatario, no la firma de su propuesta inicial.
+  if (s.esContraoferta === true && Date.parse(s.fechaFirmaSolicitante!) < Date.parse(s.fechaFirmaDestinatario!)) fail('La contraoferta no acredita la aceptación posterior del solicitante.');
   if (!s.fechaExpiracion || !Number.isFinite(Date.parse(s.fechaExpiracion)) || Date.parse(s.fechaExpiracion) <= Date.parse(p.ahora)) fail('La solicitud ha caducado o no tiene un plazo válido.');
   if (!s.cuadranteId || !s.servicioId || !s.solicitantePersonaId || !s.destinatarioPersonaId || s.solicitantePersonaId === s.destinatarioPersonaId) fail('La solicitud no identifica inequívocamente los participantes y el servicio.');
   const a = p.personas.find(x => x.id === s.solicitantePersonaId);
@@ -77,8 +80,15 @@ export function planificarAprobacionCambio(p: DatosPlanAprobacion): { unidad: Ti
   const unidad = unit(a!);
   if (!unidad || unidad !== unit(b!) || (s.tipoServicio && s.tipoServicio !== unidad)) fail('Las personas y la solicitud no pertenecen a la misma unidad.');
   if (!(unidad === 'US' ? slotsUS : slotsUG).includes(s.slotTipo)) fail('El puesto principal no corresponde a la unidad.');
+  if (s.modalidad != null && s.modalidad !== 'CAMBIO_INDIVIDUAL' && s.modalidad !== 'PERMUTA') fail('La modalidad de la solicitud no es válida.');
+  if (s.tipoCambio != null && s.tipoCambio !== 'SERVICIO' && s.tipoCambio !== 'IMAGINARIA') fail('El tipo de cambio no es válido.');
+  if (s.servicioDevolucionTipo != null && s.servicioDevolucionTipo !== 'SERVICIO' && s.servicioDevolucionTipo !== 'IMAGINARIA') fail('El tipo de devolución no es válido.');
   if (s.tipoCambio && (s.tipoCambio === 'IMAGINARIA') !== isImag(s.slotTipo)) fail('El tipo y el puesto principal no coinciden.');
   if (s.modalidad === 'PERMUTA' && !s.servicioDevolucionFecha) fail('La permuta no identifica la devolución.');
+  // El alta histórica puede incluir un tipo de devolución por defecto incluso
+  // en cambios individuales. Pero un identificador o puesto sin fecha no
+  // permite saber si se acordó una devolución: no tratarla como unilateral.
+  if (!s.servicioDevolucionFecha && (s.servicioDevolucionId || s.servicioDevolucionCuadranteId || s.servicioDevolucionSlot)) fail('La devolución está incompleta; es necesaria una revisión.');
   if (s.servicioDevolucionFecha) {
     if (!s.servicioDevolucionId || !s.servicioDevolucionSlot || !(unidad === 'US' ? slotsUS : slotsUG).includes(s.servicioDevolucionSlot)) fail('La devolución no identifica un servicio y puesto válidos.');
     if (s.servicioDevolucionTipo && (s.servicioDevolucionTipo === 'IMAGINARIA') !== isImag(s.servicioDevolucionSlot)) fail('El tipo y el puesto de devolución no coinciden.');

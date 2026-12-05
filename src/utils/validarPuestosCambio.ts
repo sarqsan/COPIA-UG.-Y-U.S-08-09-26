@@ -1,5 +1,5 @@
-import type { SlotServicioTipo, SolicitudCambio } from '../types';
-import { personaAsignadaEnSlot } from './serviciosContraoferta';
+import type { SlotServicioTipo, SolicitudCambio } from '../types/index.js';
+import { personaAsignadaEnSlot } from './serviciosContraoferta.js';
 
 const slots: SlotServicioTipo[] = ['rol1_1', 'rol1_2', 'rol2_1', 'rol2_2', 'imaginaria_rol1', 'imaginaria_rol2', 'diurno_1', 'diurno_2', 'nocturno_1', 'nocturno_2', 'imaginaria_us'];
 

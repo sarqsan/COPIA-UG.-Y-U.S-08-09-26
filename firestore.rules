@@ -275,25 +275,24 @@ service cloud.firestore {
         exists(p) && canCuentaListSolicitud(get(p).data, resData);
     }
 
+    // La identidad del solicitante debe proceder de la cuenta autenticada,
+    // también cuando dicha cuenta es ADMIN. No se aceptan firmas o decisiones
+    // ajenas al crear una propuesta.
     function canCuentaCreateSolicitud(cta, reqData) {
       let pid = cuentaPersonaId(cta);
-      return cuentaIsActive(cta) && (
-        cuentaIsAdmin(cta) || (
-          pid != null &&
-          'solicitantePersonaId' in reqData &&
-          'destinatarioPersonaId' in reqData &&
-          'estado' in reqData &&
-          reqData.solicitantePersonaId == pid &&
-          reqData.solicitantePersonaId != reqData.destinatarioPersonaId &&
-          reqData.estado == 'PENDIENTE_COMPAÑERO' &&
-          !reqData.keys().hasAny([
-            'autorizacionAdmin',
-            'aprobadoPorAdminUid',
-            'fechaResolucionAdmin',
-            'documentoFirmadoId'
-          ])
-        )
-      );
+      return cuentaIsActive(cta) && pid != null &&
+        'solicitantePersonaId' in reqData &&
+        'destinatarioPersonaId' in reqData &&
+        'estado' in reqData &&
+        reqData.solicitantePersonaId == pid &&
+        reqData.solicitantePersonaId != reqData.destinatarioPersonaId &&
+        reqData.estado == 'PENDIENTE_COMPAÑERO' &&
+        !reqData.keys().hasAny([
+          'firmaDestinatario', 'fechaFirmaDestinatario', 'esContraoferta',
+          'historialContraofertas', 'autorizacionAdmin', 'aprobadoPorAdminUid',
+          'adminResolucionUid', 'adminResolucionNombre', 'firmaAdmin',
+          'fechaFirmaAdmin', 'fechaResolucionAdmin', 'documentoFirmadoId'
+        ]);
     }
 
     function canCreateSolicitudCambio(reqData) {
@@ -305,46 +304,34 @@ service cloud.firestore {
 
     function canCuentaUpdateSolicitud(cta, resData, reqData) {
       let pid = cuentaPersonaId(cta);
-      return cuentaIsActive(cta) && (
-        cuentaIsAdmin(cta) || (
-          pid != null &&
-          'estado' in resData &&
-          'estado' in reqData && (
-            (
-              'destinatarioPersonaId' in resData &&
-              resData.destinatarioPersonaId == pid &&
-              resData.estado == 'PENDIENTE_COMPAÑERO' &&
-              reqData.estado in ['ACEPTADA_COMPAÑERO', 'CONTRAOFERTA_COMPAÑERO', 'RECHAZADA_COMPAÑERO', 'PENDIENTE_ADMIN'] &&
-              reqData.diff(resData).affectedKeys().hasOnly([
-                'estado',
-                'fechaRespuestaCompanero',
-                'firmaDestinatario',
-                'fechaFirmaDestinatario',
-                'esContraoferta',
-                'servicioDevolucionId',
-                'servicioDevolucionCuadranteId',
-                'servicioDevolucionFecha',
-                'servicioDevolucionSlot',
-                'servicioDevolucionTipo',
-                'historialContraofertas',
-                'motivoRechazoCompanero'
-              ])
-            ) || (
-              'solicitantePersonaId' in resData &&
-              resData.solicitantePersonaId == pid &&
-              resData.estado in ['PENDIENTE_COMPAÑERO', 'CONTRAOFERTA_COMPAÑERO'] &&
-              (reqData.estado == 'CANCELADA' ||
-                (resData.estado == 'CONTRAOFERTA_COMPAÑERO' && reqData.estado in ['PENDIENTE_ADMIN', 'ACEPTADA_COMPAÑERO'])) &&
-              reqData.diff(resData).affectedKeys().hasOnly([
-                'estado',
-                'firmaSolicitante',
-                'fechaFirmaSolicitante',
-                'motivoCancelacion',
-                'fechaRespuestaCompanero'
-              ])
-            )
-          )
-        )
+      return cuentaIsActive(cta) && 'estado' in resData && 'estado' in reqData && (
+        // El rechazo no altera los términos ni las firmas del acuerdo.
+        (cuentaIsAdmin(cta) && resData.estado == 'PENDIENTE_ADMIN' &&
+          reqData.estado == 'RECHAZADA_ADMIN' && reqData.diff(resData).affectedKeys().hasOnly([
+            'estado', 'fechaResolucionAdmin', 'adminResolucionUid',
+            'adminResolucionNombre', 'motivoRechazoAdmin'
+          ])) ||
+        (pid != null && 'destinatarioPersonaId' in resData &&
+          resData.destinatarioPersonaId == pid && resData.estado == 'PENDIENTE_COMPAÑERO' && (
+            // Aceptar o rechazar jamás cambia lo que propuso el solicitante.
+            (reqData.estado in ['ACEPTADA_COMPAÑERO', 'PENDIENTE_ADMIN', 'RECHAZADA_COMPAÑERO'] &&
+              reqData.diff(resData).affectedKeys().hasOnly(['estado', 'fechaRespuestaCompanero', 'firmaDestinatario',
+                'fechaFirmaDestinatario', 'motivoRechazoCompanero'])) ||
+            // Para cambiar la devolución hay que solicitar nueva aceptación.
+            (reqData.estado == 'CONTRAOFERTA_COMPAÑERO' &&
+              'esContraoferta' in reqData && reqData.esContraoferta == true &&
+              reqData.diff(resData).affectedKeys().hasOnly(['estado', 'fechaRespuestaCompanero', 'firmaDestinatario',
+                'fechaFirmaDestinatario', 'esContraoferta', 'servicioDevolucionId',
+                'servicioDevolucionCuadranteId', 'servicioDevolucionFecha',
+                'servicioDevolucionSlot', 'servicioDevolucionTipo', 'historialContraofertas']))
+          )) ||
+        (pid != null && 'solicitantePersonaId' in resData &&
+          resData.solicitantePersonaId == pid &&
+          resData.estado in ['PENDIENTE_COMPAÑERO', 'CONTRAOFERTA_COMPAÑERO'] &&
+          (reqData.estado == 'CANCELADA' ||
+            (resData.estado == 'CONTRAOFERTA_COMPAÑERO' && reqData.estado in ['PENDIENTE_ADMIN', 'ACEPTADA_COMPAÑERO'])) &&
+          reqData.diff(resData).affectedKeys().hasOnly(['estado', 'firmaSolicitante', 'fechaFirmaSolicitante',
+            'motivoCancelacion', 'fechaRespuestaCompanero']))
       );
     }
 

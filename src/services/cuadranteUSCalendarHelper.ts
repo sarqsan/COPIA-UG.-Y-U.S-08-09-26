@@ -1,6 +1,6 @@
-import { DiaEspecialConfig } from '../types';
-import { getDiaEspecialConfig } from './diasEspecialesService';
-import { esFestivoUS } from './festivosUSService';
+import { DiaEspecialConfig } from '../types/index.js';
+import { getDiaEspecialConfig } from './diasEspecialesService.js';
+import { esFestivoUS } from './festivosUSService.js';
 
 export interface InfoDiaUS {
   fecha: string;

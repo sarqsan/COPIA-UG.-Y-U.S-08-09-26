@@ -5,8 +5,8 @@ import {
   MetricasIndividuales,
   MetricasResumenEmpleo,
   Empleo,
-} from '../types';
-import { calcularPuntosEspecialesPersona } from './diasEspecialesService';
+} from '../types/index.js';
+import { calcularPuntosEspecialesPersona } from './diasEspecialesService.js';
 
 /**
  * Calcula la desviación estándar de un arreglo de números

@@ -2,7 +2,7 @@ import {
   CategoriaDiaEspecial,
   DiaEspecialConfig,
   DetalleDiaEspecialAsignado,
-} from '../types';
+} from '../types/index.js';
 
 /**
  * SERVICIO DE DÍAS DE ESPECIAL CONSIDERACIÓN

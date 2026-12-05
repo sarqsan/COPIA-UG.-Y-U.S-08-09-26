@@ -1,6 +1,6 @@
 // Motor puro reutilizable; la aprobación transaccional en servidor sigue pendiente.
-import type { Persona, ServicioDia, SlotServicioTipo, TipoServicio } from '../types';
-import { getApprovedAliasUS } from './aliasHelper';
+import type { Persona, ServicioDia, SlotServicioTipo, TipoServicio } from '../types/index.js';
+import { getApprovedAliasUS } from './aliasHelper.js';
 
 /**
  * Unidad operativa declarada por una persona. Ante datos incompletos se
